@@ -1,0 +1,1198 @@
+-- The background process. It owns every workspace and session: agent turns,
+-- message queues, worktree preparation, dev servers and pull request tracking
+-- all keep going while no UI is attached. UIs talk to it through M.call.
+local common = require("avi.provider.common")
+local config = require("avi.config")
+local devserver = require("avi.devserver")
+local git = require("avi.git")
+local names = require("avi.names")
+local spotlight = require("avi.spotlight")
+local tmux = require("avi.tmux")
+local util = require("avi.util")
+local worktree = require("avi.worktree")
+
+local M = {}
+local api = {}
+local providers = { claude = require("avi.provider.claude"), codex = require("avi.provider.codex") }
+
+local state = { workspaces = {}, sessions = {} }
+local rev = 1
+local runtimes = {}    -- session id -> provider adapter
+local transcripts = {} -- session id -> { items, index, ops, first }
+local requests = {}    -- session id -> { request id -> full request }
+local replays = {}     -- session id -> input to resend if resuming fails
+local idle_ticks = 0 -- seconds of running time since a UI last polled
+local save_scheduled, loaded = false, false
+local op_limit = 4000
+
+M.idle_exit_ms = 5 * 60 * 1000
+M.idle_exit_with_dev_ms = 30 * 60 * 1000
+
+local function state_path() return util.state_dir() .. "/state.json" end
+local function transcript_path(id) return util.state_dir() .. "/transcripts/" .. id .. ".jsonl" end
+
+local function save_now()
+  save_scheduled = false
+  util.write_json(state_path(), state)
+end
+
+local function touch()
+  rev = rev + 1
+  if save_scheduled then return end
+  save_scheduled = true
+  vim.defer_fn(function() if save_scheduled then save_now() end end, 200)
+end
+
+-- Transcripts --------------------------------------------------------------
+
+local function transcript(id)
+  local data = transcripts[id]
+  if data then return data end
+  data = { items = {}, index = {}, ops = {}, first = 0, counter = 0 }
+  local file = io.open(transcript_path(id), "r")
+  if file then
+    for line in file:lines() do
+      local ok, item = pcall(vim.json.decode, line, { luanil = { object = true, array = true } })
+      if ok and type(item) == "table" and item.id then
+        if not data.index[item.id] then
+          data.items[#data.items + 1] = item
+          data.index[item.id] = #data.items
+        else
+          data.items[data.index[item.id]] = item
+        end
+      end
+    end
+    file:close()
+  end
+  transcripts[id] = data
+  return data
+end
+
+local function push_op(data, op)
+  data.ops[#data.ops + 1] = op
+  if #data.ops > op_limit then
+    local keep = {}
+    local drop = #data.ops - op_limit / 2
+    for index = drop + 1, #data.ops do keep[#keep + 1] = data.ops[index] end
+    data.ops, data.first = keep, data.first + drop
+  end
+end
+
+-- Upsert a transcript item and persist it.
+local function emit(id, item)
+  local data = transcript(id)
+  if not item.id then
+    data.counter = data.counter + 1
+    item.id = "avi-" .. os.time() .. "-" .. data.counter .. "-" .. #data.items
+  end
+  local position = data.index[item.id]
+  if position then
+    -- Keep what the user decided when the provider reports the item again.
+    local previous = data.items[position]
+    item.time = previous.time
+    for _, key in ipairs({ "answers", "answer_text", "decision" }) do
+      if item[key] == nil then item[key] = previous[key] end
+    end
+    data.items[position] = item
+  else
+    item.time = os.time()
+    data.items[#data.items + 1] = item
+    data.index[item.id] = #data.items
+  end
+  item.streaming = nil
+  util.append_line(transcript_path(id), vim.json.encode(item))
+  push_op(data, { item = item })
+  return item
+end
+
+local function emit_delta(id, item_id, kind, text, parent)
+  local data = transcript(id)
+  local position = data.index[item_id]
+  if not position then
+    local item = { id = item_id, type = kind, text = "", parent = parent, time = os.time(), streaming = true }
+    data.items[#data.items + 1] = item
+    position = #data.items
+    data.index[item_id] = position
+    push_op(data, { item = vim.deepcopy(item) })
+  end
+  local item = data.items[position]
+  item.text = (item.text or "") .. text
+  push_op(data, { delta = { id = item_id, text = text } })
+end
+
+-- Persist items that were still streaming when a turn stopped.
+local function settle_streaming(id)
+  local data = transcript(id)
+  for _, item in ipairs(data.items) do
+    if item.streaming then emit(id, item) end
+  end
+end
+
+local function notice(id, text, level)
+  return emit(id, { type = "notice", text = text, level = level })
+end
+
+-- Helpers --------------------------------------------------------------------
+
+local function sessions_of(workspace_id)
+  local list = {}
+  for _, session in pairs(state.sessions) do
+    if session.workspace == workspace_id then list[#list + 1] = session end
+  end
+  table.sort(list, function(a, b) return a.created_at < b.created_at or (a.created_at == b.created_at and a.id < b.id) end)
+  return list
+end
+
+local function settings(workspace)
+  return config.load(workspace.repository or workspace.dir, workspace.cwd)
+end
+
+local function fail(message) error({ avi = message }, 0) end
+
+local function get_session(id)
+  return state.sessions[id] or fail("Unknown session: " .. tostring(id))
+end
+
+local function get_workspace(id)
+  return state.workspaces[id] or fail("Unknown workspace: " .. tostring(id))
+end
+
+local function public_request(request)
+  return {
+    id = request.id, kind = request.kind, title = request.title, tool = request.tool, item = request.item,
+    detail = common.trim(request.detail), questions = common.trim(request.questions), plan = request.plan,
+    can_allow_session = request.kind == "approval",
+  }
+end
+
+-- Git and pull requests ----------------------------------------------------------
+
+local refreshing = {}
+
+local function refresh_git(workspace, with_pr)
+  if not workspace.repository or workspace.archived_at or workspace.status ~= "ready" then return end
+  if refreshing[workspace.id] then
+    -- State changed while a refresh was reading it: run once more afterwards.
+    refreshing[workspace.id] = with_pr and "again with pr" or "again"
+    return
+  end
+  refreshing[workspace.id] = "running"
+  util.async(function()
+    local ok, err = pcall(function()
+      if not vim.uv.fs_stat(workspace.dir) then return end
+      local summary = git.summary(workspace.dir, workspace.base_ref)
+      if summary.branch then workspace.branch = summary.branch end
+      if not vim.deep_equal(summary, workspace.git) then
+        workspace.git = summary
+        touch()
+      end
+      if with_pr and (summary.pushed or workspace.pr) then
+        local pr = git.pull_request(workspace.dir)
+        if pr and pr.branch and pr.branch ~= workspace.branch then pr = nil end
+        if pr and pr.state == "closed" then pr = nil end
+        if not vim.deep_equal(pr, workspace.pr) then
+          -- Only a pull request that avi watched go from open to merged counts:
+          -- one that was merged before the session began says nothing about it.
+          if pr and pr.state == "merged" and workspace.pr and workspace.pr.state == "open" then
+            workspace.archive_when_idle = true
+          end
+          workspace.pr = pr
+          touch()
+        end
+      end
+      if workspace.archive_when_idle and workspace.managed and settings(workspace).auto_archive_merged then
+        local idle = true
+        for _, session in ipairs(sessions_of(workspace.id)) do
+          if session.agent == "active" or #session.queue > 0 then idle = false end
+        end
+        if idle then
+          -- Kept on failure (uncommitted work, say), so it is tried again later.
+          local archived = pcall(api.archive, { workspace = workspace.id })
+          if archived then workspace.archive_when_idle = nil end
+        end
+      end
+    end)
+    local again = refreshing[workspace.id]
+    refreshing[workspace.id] = nil
+    if again ~= "running" and state.workspaces[workspace.id] == workspace then
+      refresh_git(workspace, again == "again with pr")
+    end
+    if not ok then vim.notify("avi: git refresh failed: " .. tostring(type(err) == "table" and err.avi or err)) end
+  end)
+end
+
+-- Spotlight ---------------------------------------------------------------------
+
+local syncing = {}
+
+-- Bring spotlighted main checkouts up to the commits of their workspaces.
+local function spotlight_sync(only)
+  for repository, record in pairs(state.spotlights or {}) do
+    local workspace = state.workspaces[record.workspace]
+    if workspace and not record.paused and not syncing[repository] and (not only or only == workspace.id) then
+      syncing[repository] = true
+      util.async(function()
+        local ok, result, why = pcall(spotlight.sync, repository, workspace.dir, record)
+        syncing[repository] = nil
+        if state.spotlights[repository] ~= record then return end
+        if not ok or not result then
+          record.paused, record.error = true, ok and why or tostring(result)
+          touch()
+        elseif result == "synced" then
+          touch()
+        end
+      end)
+    end
+  end
+end
+
+-- Returns false and a reason when the main checkout could not be restored.
+local function spotlight_stop(repository)
+  local record = state.spotlights and state.spotlights[repository]
+  if not record then return true end
+  if syncing[repository] then return false, "Spotlight is updating your main checkout. Try again in a moment." end
+  local ok, err = spotlight.stop(repository, record)
+  if not ok then return false, err end
+  state.spotlights[repository] = nil
+  touch()
+  return true
+end
+
+-- Dev servers ------------------------------------------------------------------
+
+devserver.on_change = function(key)
+  local workspace = state.workspaces[key]
+  if not workspace or workspace.archived_at then return end
+  workspace.dev = devserver.get(key)
+  touch()
+end
+
+local function dev_start(workspace)
+  local command = settings(workspace).dev
+  if not command then return false, "No dev command. Set \"dev\" in .avi.json or ~/.config/avi/config.json." end
+  if workspace.status ~= "ready" then return false, "The workspace is still being prepared." end
+  workspace.dev_stopped = nil
+  -- Keep the number of running servers bounded: stop the least recently opened.
+  local limit = tonumber(settings(workspace).max_dev_servers) or 3
+  local live = {}
+  for id, other in pairs(state.workspaces) do
+    if id ~= workspace.id and devserver.is_live(id) then live[#live + 1] = other end
+  end
+  table.sort(live, function(a, b) return (a.opened_at or 0) < (b.opened_at or 0) end)
+  for index = 1, #live - limit + 1 do devserver.stop(live[index].id) end
+  devserver.start(workspace.id, { command = command, cwd = workspace.cwd })
+  return true
+end
+
+local function dev_autostart(workspace)
+  if workspace.status ~= "ready" or workspace.archived_at or not workspace.managed then return end
+  -- A server that was stopped to make room comes back; one that crashed or
+  -- that the user stopped does not.
+  local existing = devserver.get(workspace.id)
+  if workspace.dev_stopped or devserver.is_live(workspace.id) or (existing and existing.status == "failed") then return end
+  local loaded_settings = settings(workspace)
+  if loaded_settings.dev and loaded_settings.dev_autostart then dev_start(workspace) end
+end
+
+-- Turns --------------------------------------------------------------------------
+
+local drain
+
+local function runtime_for(session)
+  local runtime = runtimes[session.id]
+  if runtime then return runtime end
+  local provider = providers[session.provider] or fail("Unknown provider: " .. tostring(session.provider))
+  local id = session.id
+  local hooks = {}
+  -- A process that outlives its deleted session must not write anything back.
+  local function alive() return state.sessions[id] == session end
+  function hooks.item(item) if alive() then emit(id, item) end end
+  function hooks.delta(item_id, kind, text, parent)
+    if alive() then emit_delta(id, item_id, kind, text, parent) end
+  end
+  function hooks.request(request)
+    if not alive() then return end
+    requests[id] = requests[id] or {}
+    requests[id][request.id] = request
+    table.insert(session.requests, public_request(request))
+    session.unread = true
+    touch()
+  end
+  function hooks.resolved(request_id)
+    if requests[id] then requests[id][request_id] = nil end
+    session.requests = vim.tbl_filter(function(request) return request.id ~= request_id end, session.requests)
+    touch()
+  end
+  function hooks.session(patch)
+    if patch.tool_session_id ~= nil then session.tool_session_id = patch.tool_session_id or nil end
+    if patch.mode then session.mode = patch.mode end
+    if patch.usage then session.usage = patch.usage end
+    if patch.usage_delta then
+      session.usage = session.usage or { input = 0, output = 0, cache_read = 0, cache_write = 0 }
+      for key, value in pairs(patch.usage_delta) do session.usage[key] = (session.usage[key] or 0) + value end
+    end
+    if patch.cost_delta then session.cost = (session.cost or 0) + patch.cost_delta end
+    if patch.context_tokens then session.context_tokens = patch.context_tokens end
+    if patch.context_window then session.context_window = patch.context_window end
+    if patch.title then M.set_title(session, patch.title) end
+    touch()
+  end
+  function hooks.done(result) M.turn_done(session, result) end
+  runtime = provider.new(session, hooks)
+  runtimes[id] = runtime
+  return runtime
+end
+
+-- A title from the agent names the session, its workspace and its branch,
+-- unless the user already chose a name.
+function M.set_title(session, title)
+  title = vim.trim(title:gsub("%s+", " ")):sub(1, 80)
+  if title == "" then return end
+  if not session.renamed then session.name = title end
+  local workspace = state.workspaces[session.workspace]
+  if not workspace or workspace.renamed then return end
+  if workspace.titled_by and workspace.titled_by ~= session.id then return end
+  workspace.titled_by, workspace.name = session.id, title
+  if workspace.managed and not workspace.branch_named and workspace.status == "ready" then
+    workspace.branch_named = true
+    local slug = names.slugify(title)
+    if slug ~= "" then
+      util.async(function()
+        workspace.branch = worktree.rename_branch(workspace.dir, "avi/" .. workspace.slug .. "-" .. slug)
+          or workspace.branch
+        touch()
+      end)
+    end
+  end
+end
+
+local function start_turn(session, message, is_retry)
+  local workspace = state.workspaces[session.workspace]
+  local runtime = runtime_for(session)
+  local input = { text = message.text or "", parts = message.parts }
+  if is_retry then
+    -- The message being retried is already in the transcript: leave it out.
+    local earlier = vim.list_extend({}, transcript(session.id).items)
+    for index = #earlier, 1, -1 do
+      if earlier[index].type == "user" then
+        table.remove(earlier, index)
+        break
+      end
+    end
+    input.history = common.history(earlier)
+  elseif not session.tool_session_id then
+    input.history = common.history(transcript(session.id).items)
+  end
+  if not is_retry then
+    emit(session.id, { type = "user", text = message.text or "", attachments = message.labels })
+    session.last_user_message_at = os.time()
+    if not session.name_set then
+      session.name_set = true
+      local first = vim.trim((message.text or ""):match("^[^\n]*") or "")
+      if first ~= "" and not session.renamed then
+        session.name = first:sub(1, 80)
+        if workspace and not workspace.renamed and not workspace.titled_by then workspace.name = session.name end
+      end
+    end
+  end
+  session.cwd = workspace.cwd
+  if workspace.managed then
+    local loaded_settings = settings(workspace)
+    session.autosave = session.mode ~= "ask" and loaded_settings.autosave or nil
+    session.git_dir = workspace.git_dir
+    session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
+  end
+  session.agent, session.started_at, session.error = "active", os.time(), nil
+  replays[session.id] = not is_retry and message or nil
+  touch()
+  -- A turn that cannot start must still end, or the session stays "active".
+  local called, ok, err = pcall(runtime.send, runtime, input)
+  if not called then ok, err = false, tostring(ok) end
+  if not ok then M.turn_done(session, { status = "failed", error = err }) end
+end
+
+function M.turn_done(session, result)
+  if not state.sessions[session.id] then return end
+  settle_streaming(session.id)
+  local replay = replays[session.id]
+  replays[session.id] = nil
+  if result.resume_failed and replay then
+    -- The CLI lost its conversation: run the same message again with the
+    -- transcript replayed as context.
+    notice(session.id, "The previous " .. session.provider .. " conversation could not be resumed. Replaying the transcript as context.")
+    return start_turn(session, replay, true)
+  end
+  session.requests, requests[session.id] = {}, nil
+  session.started_at, session.last_message_at = nil, os.time()
+  session.idle_since = vim.uv.now()
+  local steering = session.steering
+  session.steering = nil
+  if result.status == "done" then
+    session.agent = "done"
+  elseif result.status == "interrupted" then
+    session.agent = "stopped"
+    if not steering then notice(session.id, "Interrupted") end
+  else
+    session.agent, session.error = "failed", result.error
+    notice(session.id, result.error or "The turn failed.", "error")
+  end
+  session.unread = true
+  local data = transcript(session.id)
+  for index = #data.items, 1, -1 do
+    local item = data.items[index]
+    if item.type == "assistant" and not item.parent then
+      session.preview = vim.trim(item.text):match("^[^\n]*"):sub(1, 200)
+      break
+    end
+  end
+  touch()
+  local workspace = state.workspaces[session.workspace]
+  if workspace then
+    refresh_git(workspace, true)
+    spotlight_sync(workspace.id)
+  end
+  if result.status == "done" or steering then drain(session) end
+end
+
+-- Send the next queued message, if the session is free to take one.
+drain = function(session)
+  if state.sessions[session.id] ~= session then return end -- deleted meanwhile
+  local workspace = state.workspaces[session.workspace]
+  if not workspace or workspace.status ~= "ready" or workspace.archived_at then return end
+  if session.kind ~= "chat" or session.agent == "active" or #session.queue == 0 then return end
+  local message = table.remove(session.queue, 1)
+  touch()
+  start_turn(session, message)
+end
+
+-- Workspaces ------------------------------------------------------------------
+
+local function run_setup(workspace)
+  local command = settings(workspace).setup
+  if not command or not workspace.managed then return end
+  workspace.setup = { status = "running", command = command }
+  touch()
+  local log = util.state_dir() .. "/logs/" .. workspace.id .. "/setup.log"
+  util.mkdir(vim.fs.dirname(log))
+  local result = util.exec({ "/bin/sh", "-c", "exec > " .. vim.fn.shellescape(log) .. " 2>&1; " .. command },
+    { cwd = workspace.cwd, timeout = 10 * 60 * 1000 })
+  if result.ok then
+    workspace.setup = { status = "completed", command = command, log = log }
+  else
+    workspace.setup = {
+      status = "failed", command = command, log = log,
+      error = "Setup exited with status " .. tostring(result.code) .. ". See " .. log,
+    }
+    for _, session in ipairs(sessions_of(workspace.id)) do
+      if session.kind == "chat" then notice(session.id, "Setup failed: " .. command .. "\nLog: " .. log, "error") end
+    end
+  end
+  touch()
+end
+
+local function prepare(workspace, options)
+  options = options or {}
+  local ok, err = pcall(function()
+    local loaded_settings = settings(workspace)
+    if workspace.managed and not (workspace.dir and vim.uv.fs_stat(workspace.dir)) then
+      local tree, create_error = worktree.create({
+        repository = workspace.repository, slug = workspace.slug,
+        base = options.ref or workspace.base or loaded_settings.base, copy = loaded_settings.copy,
+        fetch = options.ref == nil,
+      })
+      if not tree then fail(create_error) end
+      workspace.dir, workspace.branch = tree.path, tree.branch
+      workspace.git_dir = git.common_dir(tree.path)
+      workspace.cwd = workspace.relative and (tree.path .. "/" .. workspace.relative) or tree.path
+      -- The subdirectory avi was started in may not exist on the base branch.
+      if vim.fn.isdirectory(workspace.cwd) ~= 1 then workspace.cwd = tree.path end
+      if not options.ref then workspace.base, workspace.base_ref = tree.base, tree.base_ref end
+      workspace.warning = tree.warning
+    elseif workspace.repository and not workspace.base_ref then
+      workspace.branch = git.current_branch(workspace.dir)
+      workspace.base_ref, workspace.base = git.resolve_base(workspace.repository, workspace.base or loaded_settings.base)
+    end
+    touch()
+    run_setup(workspace)
+  end)
+  if not state.workspaces[workspace.id] then return end
+  if ok then
+    workspace.status, workspace.error = "ready", nil
+  else
+    workspace.status = "failed"
+    workspace.error = type(err) == "table" and err.avi or tostring(err)
+    for _, session in ipairs(sessions_of(workspace.id)) do
+      if session.kind == "chat" then notice(session.id, "Could not prepare the workspace: " .. workspace.error, "error") end
+    end
+  end
+  touch()
+  if not ok then return end
+  refresh_git(workspace, true)
+  dev_autostart(workspace)
+  for _, session in ipairs(sessions_of(workspace.id)) do drain(session) end
+end
+
+local function new_session(workspace, params)
+  local loaded_settings = settings(workspace)
+  local number = (workspace.session_count or 0) + 1
+  workspace.session_count = number
+  local kind = params.kind or "chat"
+  local session = {
+    id = workspace.id .. "-s" .. number, workspace = workspace.id, kind = kind,
+    provider = params.provider or loaded_settings.provider,
+    model = params.model or loaded_settings.model or "", effort = params.effort or loaded_settings.effort or "",
+    mode = params.mode or "code", permission = params.permission or loaded_settings.permission,
+    name = params.name or (kind == "terminal" and "Terminal" or "New session"), renamed = params.name ~= nil or nil,
+    agent = "not_started", requests = {}, queue = {}, created_at = os.time(), cwd = workspace.cwd,
+  }
+  if kind == "chat" and not providers[session.provider] then fail("Unknown provider: " .. tostring(session.provider)) end
+  state.sessions[session.id] = session
+  return session
+end
+
+local function terminal_argv(session, command)
+  if session.provider == "claude" or session.provider == "codex" then
+    local argv = { vim.fn.exepath(session.provider) }
+    if argv[1] == "" then fail("Executable is unavailable: " .. session.provider) end
+    if session.model ~= "" then vim.list_extend(argv, { "--model", session.model }) end
+    if session.effort ~= "" then
+      if session.provider == "claude" then
+        vim.list_extend(argv, { "--effort", session.effort })
+      elseif session.effort:match("^[%w_]+$") then
+        vim.list_extend(argv, { "-c", 'model_reasoning_effort="' .. session.effort .. '"' })
+      end
+    end
+    return argv
+  elseif command and vim.trim(command) ~= "" then
+    return { "/bin/sh", "-c", command }
+  end
+  return { vim.env.SHELL or "/bin/sh", "-l" }
+end
+
+local function stop_session(session)
+  local runtime = runtimes[session.id]
+  if runtime then
+    runtime:close()
+    runtimes[session.id] = nil
+  end
+  if session.kind == "terminal" then tmux.kill(session.id) end
+  if session.agent == "active" then session.agent = "stopped" end
+  session.requests, requests[session.id], replays[session.id] = {}, nil, nil
+end
+
+local function forget_session(session)
+  stop_session(session)
+  state.sessions[session.id] = nil
+  transcripts[session.id] = nil
+  os.remove(transcript_path(session.id))
+end
+
+-- API ----------------------------------------------------------------------------
+
+local running_version
+
+function api.hello()
+  return { version = running_version or M.version(), pid = vim.fn.getpid() }
+end
+
+-- Changed state and new transcript operations since the client's cursors.
+function api.poll(params)
+  idle_ticks = 0
+  local result = { rev = rev }
+  if params.rev ~= rev then
+    result.state = state
+    if not next(state.workspaces) then result.state = { workspaces = vim.empty_dict(), sessions = vim.empty_dict() } end
+  end
+  for id, cursor in pairs(params.cursors or {}) do
+    if state.sessions[id] then
+      local data = transcript(id)
+      local last = data.first + #data.ops
+      if cursor == vim.NIL or type(cursor) ~= "number" or cursor < data.first or cursor > last then
+        result.transcripts = result.transcripts or {}
+        result.transcripts[id] = { reset = true, items = data.items, cursor = last }
+      elseif cursor < last then
+        local ops = {}
+        for index = cursor - data.first + 1, #data.ops do ops[#ops + 1] = data.ops[index] end
+        result.transcripts = result.transcripts or {}
+        result.transcripts[id] = { ops = ops, cursor = last }
+      end
+    end
+  end
+  return result
+end
+
+-- Create a workspace with its first session, optionally with a first prompt.
+function api.start(params)
+  local directory = util.realpath(vim.fn.fnamemodify(vim.fn.expand(params.directory or "."), ":p"):gsub("/$", ""))
+  if vim.fn.isdirectory(directory) ~= 1 then fail("Directory does not exist: " .. directory) end
+  local toplevel = git.repository(directory)
+  local repository = toplevel and git.main_repository(directory) or nil
+  local loaded_settings = config.load(repository or directory)
+  local managed = repository ~= nil and (params.worktree == nil and loaded_settings.worktree or params.worktree == true)
+  local used = {}
+  for id in pairs(state.workspaces) do used[id] = true end
+  local slug = repository and worktree.new_slug(repository, used) or names.pick(used)
+  local workspace = {
+    id = slug, slug = slug, name = params.name or slug, renamed = params.name ~= nil or nil,
+    repository = repository, managed = managed or nil, base = params.base, base_ref = params.base_ref,
+    forked_from = params.forked_from, status = "preparing", created_at = os.time(), opened_at = os.time(),
+  }
+  if managed then
+    if toplevel ~= directory and vim.startswith(directory, toplevel .. "/") then
+      workspace.relative = directory:sub(#toplevel + 2)
+    end
+  else
+    workspace.dir, workspace.cwd = toplevel or directory, directory
+  end
+  state.workspaces[slug] = workspace
+  local session = new_session(workspace, params)
+  if params.kind == "terminal" then session.command = params.command end
+  if params.text and vim.trim(params.text) ~= "" or (params.parts and #params.parts > 0) then
+    table.insert(session.queue, { text = params.text or "", parts = params.parts, labels = params.labels })
+    -- Named after the prompt right away, rather than only once the turn starts.
+    local first = vim.trim((params.text or ""):match("^[^\n]*") or "")
+    if first ~= "" and not params.name and session.kind == "chat" then
+      session.name, session.name_set, workspace.name = first:sub(1, 80), true, first:sub(1, 80)
+    end
+  end
+  touch()
+  util.async(function()
+    prepare(workspace, { ref = params.ref })
+    if session.kind == "terminal" and workspace.status == "ready" and state.sessions[session.id] then
+      local ok, err = pcall(function()
+        local created, why = tmux.create(session.id, workspace.cwd, terminal_argv(session, session.command))
+        if not created then fail(why) end
+      end)
+      if not ok then
+        vim.notify("avi: " .. (type(err) == "table" and err.avi or tostring(err)))
+        pcall(api.delete, { workspace = workspace.id, force = true })
+      else
+        session.agent = "active"
+      end
+      touch()
+    end
+  end)
+  return { workspace = workspace.id, session = session.id }
+end
+
+-- Add a session to an existing workspace.
+function api.session_create(params)
+  local workspace = get_workspace(params.workspace)
+  if workspace.archived_at then fail("The workspace is archived.") end
+  local session = new_session(workspace, params)
+  if session.kind == "terminal" then
+    if workspace.status ~= "ready" then
+      state.sessions[session.id] = nil
+      fail("The workspace is still being prepared.")
+    end
+    local ok, err = pcall(function()
+      local created, why = tmux.create(session.id, workspace.cwd, terminal_argv(session, params.command))
+      if not created then fail(why) end
+    end)
+    if not ok then
+      state.sessions[session.id] = nil
+      error(err, 0)
+    end
+    session.agent, session.command = "active", params.command
+  else
+    local source = params.source and state.sessions[params.source]
+    if source then
+      -- Carry the conversation over as context for the new session.
+      for _, item in ipairs(transcript(source.id).items) do
+        if item.type == "user" or item.type == "assistant" then emit(session.id, vim.deepcopy(item)) end
+      end
+    end
+    if params.text and vim.trim(params.text) ~= "" then
+      table.insert(session.queue, { text = params.text, parts = params.parts, labels = params.labels })
+    end
+  end
+  touch()
+  drain(session)
+  return { session = session.id }
+end
+
+function api.send(params)
+  local session = get_session(params.session)
+  if session.kind ~= "chat" then fail("Not a chat session.") end
+  local workspace = get_workspace(session.workspace)
+  if workspace.archived_at then fail("The workspace is archived.") end
+  local message = { text = params.text or "", parts = params.parts, labels = params.labels }
+  local runtime = runtimes[session.id]
+  local pending = session.requests[1]
+  if pending and runtime and session.agent == "active" then
+    -- A message while the agent waits on a request answers it in words.
+    emit(session.id, { type = "user", text = message.text, attachments = message.labels })
+    api.respond({ session = session.id, request = pending.id, response = { message = message.text } })
+    return { answered = pending.id }
+  end
+  if session.agent == "active" and params.steer and runtime then
+    runtime:steer(message, function(ok)
+      if state.sessions[session.id] ~= session then return end
+      if ok then
+        emit(session.id, { type = "user", text = message.text, attachments = message.labels })
+      elseif session.agent ~= "active" then
+        -- The turn ended before the steer landed: just run the message.
+        table.insert(session.queue, 1, message)
+        touch()
+        drain(session)
+      else
+        -- No native steering: stop the turn and run this message next.
+        table.insert(session.queue, 1, message)
+        session.steering = true
+        touch()
+        runtime:interrupt()
+      end
+    end)
+    return { steered = true }
+  end
+  if session.agent == "active" or workspace.status ~= "ready" or #session.queue > 0 then
+    table.insert(session.queue, message)
+    touch()
+    if session.agent ~= "active" then drain(session) end
+    return { queued = #session.queue }
+  end
+  start_turn(session, message)
+  return { started = true }
+end
+
+function api.queue_set(params)
+  local session = get_session(params.session)
+  local queue = {}
+  for _, message in ipairs(params.queue or {}) do
+    if type(message.text) == "string" then
+      queue[#queue + 1] = { text = message.text, parts = message.parts, labels = message.labels }
+    end
+  end
+  session.queue = queue
+  touch()
+  return true
+end
+
+-- Send one queued message right now, interrupting the running turn.
+function api.queue_steer(params)
+  local session = get_session(params.session)
+  local message = table.remove(session.queue, params.index or 1)
+  if not message then fail("No such queued message.") end
+  touch()
+  if session.agent ~= "active" then
+    table.insert(session.queue, 1, message)
+    drain(session)
+    return true
+  end
+  return api.send({ session = session.id, text = message.text, parts = message.parts, labels = message.labels, steer = true })
+end
+
+function api.interrupt(params)
+  local session = get_session(params.session)
+  local runtime = runtimes[session.id]
+  if runtime and session.agent == "active" then runtime:interrupt() end
+  return true
+end
+
+function api.respond(params)
+  local session = get_session(params.session)
+  local request = requests[session.id] and requests[session.id][params.request]
+  local runtime = runtimes[session.id]
+  if not request or not runtime then fail("That request is no longer pending.") end
+  local response = params.response or {}
+  if not runtime:respond(request, response) then fail("Could not deliver the response.") end
+  requests[session.id][request.id] = nil
+  session.requests = vim.tbl_filter(function(pending) return pending.id ~= request.id end, session.requests)
+  local data = transcript(session.id)
+  local item = request.item and data.index[request.item] and vim.deepcopy(data.items[data.index[request.item]])
+  if request.kind == "question" then
+    if item then
+      item.answers, item.answer_text = response.answers, response.message
+      emit(session.id, item)
+    end
+  elseif request.kind == "plan" then
+    if item then
+      item.decision = response.decision == "approve" and "approved" or "revise"
+      emit(session.id, item)
+    end
+  elseif response.decision ~= "allow" and response.decision ~= "allow_session" then
+    local what = request.detail and (request.detail.command or request.detail.file_path) or request.title
+    notice(session.id, "Declined: " .. tostring(what or "request"))
+  end
+  touch()
+  return true
+end
+
+-- Approve a plan by implementing it in a fresh session of the same workspace.
+function api.plan_new_session(params)
+  local session = get_session(params.session)
+  local request = requests[session.id] and requests[session.id][params.request]
+  if not request or request.kind ~= "plan" then fail("That plan is no longer pending.") end
+  local plan = request.plan or ""
+  local runtime = runtimes[session.id]
+  if runtime then runtime:interrupt() end
+  return api.session_create({
+    workspace = session.workspace, provider = session.provider, model = session.model, effort = session.effort,
+    permission = session.permission, mode = "code", text = "Implement the following plan:\n\n" .. plan,
+  })
+end
+
+function api.session_update(params)
+  local session = get_session(params.session)
+  local fields = params.fields or {}
+  if fields.name then
+    session.name, session.renamed = vim.trim(fields.name), true
+  end
+  local changed = false
+  for _, key in ipairs({ "provider", "model", "effort", "mode", "permission" }) do
+    if fields[key] ~= nil and fields[key] ~= session[key] then
+      if session.agent == "active" then fail("Wait for the current turn to finish.") end
+      if key == "provider" then
+        if not providers[fields.provider] then fail("Unknown provider: " .. tostring(fields.provider)) end
+        session.tool_session_id = nil
+      end
+      session[key] = fields[key]
+      changed = true
+    end
+  end
+  if changed and runtimes[session.id] then
+    -- The next turn starts the provider again with the new settings.
+    runtimes[session.id]:close()
+    runtimes[session.id] = nil
+  end
+  if fields.unread ~= nil then session.unread = fields.unread or nil end
+  touch()
+  return true
+end
+
+function api.workspace_update(params)
+  local workspace = get_workspace(params.workspace)
+  local fields = params.fields or {}
+  if fields.name then workspace.name, workspace.renamed = vim.trim(fields.name), true end
+  touch()
+  return true
+end
+
+-- The UI is showing this workspace: mark it used and make sure its dev server runs.
+function api.open(params)
+  local workspace = get_workspace(params.workspace)
+  workspace.opened_at = os.time()
+  if params.session and state.sessions[params.session] then state.sessions[params.session].unread = nil end
+  touch()
+  dev_autostart(workspace)
+  refresh_git(workspace, true)
+  return true
+end
+
+function api.refresh(params)
+  refresh_git(get_workspace(params.workspace), true)
+  return true
+end
+
+function api.dev(params)
+  local workspace = get_workspace(params.workspace)
+  if params.action == "stop" then
+    workspace.dev_stopped = true
+    devserver.stop(workspace.id)
+  else
+    local ok, err = dev_start(workspace)
+    if not ok then fail(err) end
+  end
+  touch()
+  return true
+end
+
+-- Show this workspace's commits in the repository's main checkout, or stop
+-- doing so if it is already the one shown.
+function api.spotlight(params)
+  local workspace = get_workspace(params.workspace)
+  if not workspace.managed or workspace.status ~= "ready" or workspace.archived_at then
+    fail("Spotlight needs a workspace with its own worktree.")
+  end
+  state.spotlights = state.spotlights or {}
+  local repository = workspace.repository
+  if syncing[repository] then fail("Spotlight is updating your main checkout. Try again in a moment.") end
+  local record = state.spotlights[repository]
+  if record and record.workspace == workspace.id and not record.paused then
+    local ok, err = spotlight_stop(repository)
+    if not ok then fail(err) end
+    return { spotlight = false }
+  end
+  -- Reuse the way home only if the checkout is still where Spotlight left it.
+  -- (On a branch the user chose, that branch becomes the new way home.)
+  if record and git.current_branch(repository) then record = nil end
+  local started, err = spotlight.start(repository, workspace.dir, record)
+  if not started then fail(err) end
+  started.workspace, started.paused, started.error = workspace.id, nil, nil
+  state.spotlights[repository] = started
+  touch()
+  return { spotlight = true }
+end
+
+-- Run preparation again after a failure, or just the setup command.
+function api.retry(params)
+  local workspace = get_workspace(params.workspace)
+  if workspace.status == "preparing" or (workspace.setup and workspace.setup.status == "running") then
+    fail("The workspace is already being prepared.")
+  end
+  if workspace.status == "failed" then
+    workspace.status, workspace.error = "preparing", nil
+    touch()
+    util.async(function() prepare(workspace) end)
+  else
+    util.async(function()
+      run_setup(workspace)
+      dev_autostart(workspace)
+    end)
+  end
+  return true
+end
+
+local function has_conversation(workspace)
+  for _, session in ipairs(sessions_of(workspace.id)) do
+    if session.kind == "terminal" or #transcript(session.id).items > 0 or #session.queue > 0 then return true end
+  end
+  return false
+end
+
+local function teardown(workspace, force)
+  if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not force and git.is_dirty(workspace.dir) then
+    error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
+  end
+  local spotlighted = workspace.repository and state.spotlights and state.spotlights[workspace.repository]
+  if spotlighted and spotlighted.workspace == workspace.id then
+    -- Forcing discards the worktree's changes; it never waives putting the
+    -- main checkout back, or the user would be left detached with no way home.
+    local restored, why = spotlight_stop(workspace.repository)
+    if not restored then fail("Spotlight could not restore your main checkout: " .. why) end
+  end
+  for _, session in ipairs(sessions_of(workspace.id)) do
+    -- A terminal has nothing to keep once its process is gone.
+    if session.kind == "terminal" then forget_session(session) else stop_session(session) end
+  end
+  devserver.forget(workspace.id)
+  workspace.dev = nil
+  if workspace.managed and workspace.dir then
+    local repository, directory, branch = workspace.repository, workspace.dir, workspace.branch
+    workspace.worktree_deleted = true
+    util.async(function()
+      -- Give the agent and dev server a moment to let go of the directory.
+      util.sleep(300)
+      local removed, why = worktree.remove(repository, directory, { force = true, branch = branch })
+      if not removed then
+        workspace.worktree_deleted = nil
+        workspace.cleanup_error = "Could not remove the worktree at " .. directory .. ": " .. tostring(why)
+        vim.notify("avi: " .. workspace.cleanup_error)
+        touch()
+      end
+    end)
+  end
+end
+
+local function delete_workspace(workspace)
+  for _, session in ipairs(sessions_of(workspace.id)) do forget_session(session) end
+  state.workspaces[workspace.id] = nil
+end
+
+-- Stop everything in a workspace and remove its worktree. The conversation is kept.
+function api.archive(params)
+  local workspace = get_workspace(params.workspace)
+  if workspace.archived_at then return true end
+  if workspace.status == "preparing" then fail("The workspace is still being prepared.") end
+  local keep = has_conversation(workspace)
+  teardown(workspace, params.force)
+  if keep then
+    workspace.archived_at = os.time()
+  else
+    delete_workspace(workspace)
+  end
+  touch()
+  return true
+end
+
+function api.delete(params)
+  local workspace = get_workspace(params.workspace)
+  if workspace.status == "preparing" then fail("The workspace is still being prepared.") end
+  if not workspace.archived_at then teardown(workspace, params.force) end
+  delete_workspace(workspace)
+  touch()
+  return true
+end
+
+function api.session_delete(params)
+  local session = get_session(params.session)
+  if #sessions_of(session.workspace) <= 1 then
+    fail("This is the workspace's only session. Archive or delete the workspace instead.")
+  end
+  forget_session(session)
+  touch()
+  return true
+end
+
+-- A new workspace that continues a conversation from one of its messages,
+-- on a branch started from the source workspace's current commit.
+function api.fork(params)
+  local source = get_session(params.session)
+  local workspace = get_workspace(source.workspace)
+  local data = transcript(source.id)
+  local last = params.item and data.index[params.item] or #data.items
+  local result = api.start({
+    directory = workspace.cwd or workspace.repository, provider = source.provider, model = source.model,
+    effort = source.effort, permission = source.permission, worktree = workspace.repository ~= nil,
+    name = params.name, forked_from = workspace.id, base = workspace.base, base_ref = workspace.base_ref,
+    ref = workspace.repository and git.head(workspace.dir) or nil,
+  })
+  for index = 1, last do
+    local item = data.items[index]
+    if item.type == "user" or item.type == "assistant" then emit(result.session, vim.deepcopy(item)) end
+  end
+  return result
+end
+
+local busy
+
+function api.busy()
+  return busy()
+end
+
+function api.shutdown()
+  vim.defer_fn(function() vim.cmd.qall({ bang = true }) end, 20)
+  return true
+end
+
+-- Entry points -----------------------------------------------------------------
+
+function M.version()
+  local newest = 0
+  for _, path in ipairs(vim.fn.globpath(vim.env.AVI_ROOT or "", "lua/avi/**/*.lua", false, true)) do
+    local stat = vim.uv.fs_stat(path)
+    if stat then newest = math.max(newest, stat.mtime.sec) end
+  end
+  return tostring(newest)
+end
+
+function M.load()
+  if loaded then return end
+  loaded = true
+  local saved = util.read_json(state_path())
+  if saved and type(saved.workspaces) == "table" and type(saved.sessions) == "table" then state = saved end
+  local live = tmux.available() and tmux.sessions() or {}
+  for id, session in pairs(state.sessions) do
+    session.requests, session.queue = {}, session.queue or {}
+    if session.kind == "terminal" then
+      if not live[id] then state.sessions[id] = nil end
+    elseif session.agent == "active" then
+      session.agent = "stopped"
+      notice(id, "avi's background process restarted during this turn. Send a message to continue.")
+    end
+  end
+  for _, workspace in pairs(state.workspaces) do
+    workspace.dev = nil
+    if workspace.status == "preparing" then
+      workspace.status, workspace.error = "failed", "Preparation was interrupted. Retry from the sidebar."
+    end
+    if workspace.setup and workspace.setup.status == "running" then workspace.setup.status = "failed" end
+  end
+  rev = rev + 1
+end
+
+function M.call(method, params)
+  M.load()
+  local handler = api[method]
+  if not handler then return { error = "Unknown method: " .. tostring(method) } end
+  if params == vim.NIL then params = nil end
+  local ok, result = pcall(handler, params or {})
+  if ok then return { result = result } end
+  if type(result) == "table" and result.avi then return { error = result.avi, dirty = result.dirty } end
+  return { error = tostring(result) }
+end
+
+busy = function()
+  for _, session in pairs(state.sessions) do
+    if session.kind == "chat" and session.agent == "active" then return true end
+  end
+  for _, workspace in pairs(state.workspaces) do
+    if workspace.status == "preparing" then return true end
+  end
+  return false
+end
+
+local ticks = 0
+function M.tick()
+  ticks = ticks + 1
+  local now = vim.uv.now()
+  for id, session in pairs(state.sessions) do
+    local workspace = state.workspaces[session.workspace]
+    if session.kind == "chat" and session.agent == "active" and workspace and ticks % 10 == 0 then
+      refresh_git(workspace)
+    end
+    -- Idle Codex app-servers are closed; the thread resumes on the next message.
+    local runtime = runtimes[id]
+    if runtime and not runtime:busy() and session.agent ~= "active"
+        and now - (session.idle_since or now) > 5 * 60 * 1000 then
+      runtime:close()
+      runtimes[id] = nil
+    end
+  end
+  if ticks % 5 == 0 and tmux.available() then
+    local terminals = false
+    for _, session in pairs(state.sessions) do terminals = terminals or session.kind == "terminal" end
+    if terminals then
+      util.async(function()
+        local live = tmux.sessions()
+        for id, session in pairs(state.sessions) do
+          if session.kind == "terminal" and session.agent == "active" and not live[id]
+              and os.time() - session.created_at > 3 then
+            state.sessions[id] = nil
+            touch()
+          end
+        end
+      end)
+    end
+  end
+  if ticks % 60 == 0 then
+    for _, workspace in pairs(state.workspaces) do refresh_git(workspace, true) end
+  end
+  if ticks % 5 == 0 then spotlight_sync() end
+  local any_dev = false
+  for key in pairs(devserver.all()) do any_dev = any_dev or devserver.is_live(key) end
+  -- Counted in ticks, so time the machine spent asleep is not idle time.
+  idle_ticks = idle_ticks + 1
+  local limit = any_dev and M.idle_exit_with_dev_ms or M.idle_exit_ms
+  if not busy() and idle_ticks * 1000 > limit then
+    if M._quit then return M._quit() end
+    M.shutdown()
+    vim.cmd.qall({ bang = true })
+  end
+end
+
+function M.shutdown()
+  for id, runtime in pairs(runtimes) do
+    runtime:close()
+    runtimes[id] = nil
+  end
+  devserver.stop_all()
+  if save_scheduled then save_now() end
+end
+
+-- Run as the background process (headless Neovim started by avi.client).
+function M.run()
+  -- The code this process loaded; a UI started from newer files replaces it.
+  running_version = M.version()
+  M.load()
+  idle_ticks = 0
+  local timer = vim.uv.new_timer()
+  timer:start(1000, 1000, vim.schedule_wrap(function()
+    local ok, err = pcall(M.tick)
+    if not ok then vim.notify("avi tick: " .. tostring(err)) end
+  end))
+  vim.api.nvim_create_autocmd("VimLeavePre", { callback = M.shutdown })
+end
+
+-- Test hooks.
+function M._reset()
+  M.shutdown()
+  state, rev, loaded, idle_ticks = { workspaces = {}, sessions = {} }, 1, false, 0
+  runtimes, transcripts, requests, replays, refreshing, syncing = {}, {}, {}, {}, {}, {}
+end
+M._state = function() return state end
+M._spotlight_sync = spotlight_sync
+M._transcript = transcript
+M._providers = providers
+
+return M

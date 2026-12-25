@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""A scripted stand-in for `claude -p` that speaks the stream-json protocol."""
+import json, os, sys, time, uuid
+
+args = sys.argv[1:]
+store = os.environ.get("FAKE_CLAUDE_DIR", "/tmp")
+os.makedirs(store, exist_ok=True)
+
+def out(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+def arg(name):
+    return args[args.index(name) + 1] if name in args else None
+
+resume = arg("--resume")
+if resume and not os.path.exists(os.path.join(store, resume)):
+    sys.stderr.write("No conversation found with session ID: %s\n" % resume)
+    sys.exit(1)
+session = resume or str(uuid.uuid4())
+turns = 0
+if resume:
+    turns = int(open(os.path.join(store, session)).read() or 0)
+open(os.path.join(store, session), "w").write(str(turns + 1))
+with open(os.path.join(store, "invocations.jsonl"), "a") as log:
+    log.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
+
+first = json.loads(sys.stdin.readline())
+prompt = "".join(b.get("text", "") for b in first["message"]["content"] if b["type"] == "text")
+images = sum(1 for b in first["message"]["content"] if b["type"] == "image")
+out({"type": "system", "subtype": "init", "session_id": session, "model": "fake"})
+
+counter = [0]
+def message_id():
+    counter[0] += 1
+    return "msg_%s_%d_%d" % (session[:8], turns, counter[0])
+
+def say(text, parent=None, chunks=None):
+    mid = message_id()
+    out({"type": "stream_event", "parent_tool_use_id": parent, "event": {"type": "message_start", "message": {"id": mid}}})
+    for chunk in chunks or [text[: len(text) // 2], text[len(text) // 2 :]]:
+        out({"type": "stream_event", "parent_tool_use_id": parent,
+             "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": chunk}}})
+    out({"type": "assistant", "parent_tool_use_id": parent,
+         "message": {"id": mid, "content": [{"type": "text", "text": text}],
+                     "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 0}}})
+
+def tool(name, tool_input, parent=None):
+    tid = "toolu_%s_%d_%d" % (session[:8], turns, counter[0] + 100)
+    counter[0] += 1
+    out({"type": "assistant", "parent_tool_use_id": parent,
+         "message": {"id": message_id(), "content": [{"type": "tool_use", "id": tid, "name": name, "input": tool_input}]}})
+    return tid
+
+def tool_result(tid, text, is_error=False):
+    out({"type": "user", "message": {"role": "user",
+         "content": [{"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": is_error}]}})
+
+def ask_permission(name, tool_input, tid, suggestions=None):
+    rid = str(uuid.uuid4())
+    out({"type": "control_request", "request_id": rid,
+         "request": {"subtype": "can_use_tool", "tool_name": name, "input": tool_input, "tool_use_id": tid,
+                     "permission_suggestions": suggestions or []}})
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            sys.exit(0)
+        message = json.loads(line)
+        if message.get("type") == "control_response" and message["response"]["request_id"] == rid:
+            return message["response"]["response"]
+        if message.get("type") == "control_request" and message["request"].get("subtype") == "interrupt":
+            finish(error=True)
+
+def finish(text="", error=False):
+    out({"type": "result", "subtype": "error_during_execution" if error else "success", "is_error": error,
+         "result": text, "session_id": session, "total_cost_usd": 0.01,
+         "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 1},
+         "modelUsage": {"fake": {"contextWindow": 200000}}})
+    sys.stdin.readline()  # exits when stdin closes
+    sys.exit(0)
+
+if "HOLD" in prompt:
+    say("Holding")
+    open(os.path.join(store, "hold-started"), "w").write("1")
+    while not os.path.exists(os.path.join(store, "release")):
+        time.sleep(0.05)
+    finish()
+elif "ASKNL" in prompt:
+    tool_input = {"questions": [{"question": "Which approach?\nA keeps the API, B breaks it.", "header": "Approach",
+        "multiSelect": False, "options": [{"label": "A", "description": "safe\nand slow"}, {"label": "B", "description": "fast"}]}]}
+    tid = tool("AskUserQuestion", tool_input)
+    reply = ask_permission("AskUserQuestion", tool_input, tid)
+    tool_result(tid, "answered")
+    say("ok")
+    finish()
+elif "TODONL" in prompt:
+    tool("TodoWrite", {"todos": [{"content": "First\nwith detail", "status": "in_progress"}]})
+    say("Working on it")
+    while True:
+        if not sys.stdin.readline():
+            sys.exit(0)
+elif "TITLEDOC" in prompt:
+    say("The `<avi-title>` tag names a session. Put it first in a reply.")
+    finish()
+elif "TRAILING" in prompt:
+    say("Use the comparison a <")
+    finish()
+elif "NULLFIELDS" in prompt:
+    out({"type": "assistant", "parent_tool_use_id": None, "message": {"id": message_id(), "content": [{"type": "text", "text": "an answer"}],
+         "usage": {"input_tokens": 3, "output_tokens": 1, "cache_read_input_tokens": None, "cache_creation_input_tokens": None}}})
+    finish()
+elif "NULLRESULT" in prompt:
+    say("an answer")
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "an answer", "session_id": session, "total_cost_usd": 0.01,
+         "usage": {"input_tokens": 3, "output_tokens": 1, "cache_read_input_tokens": None, "cache_creation_input_tokens": None}, "modelUsage": {}})
+    sys.stdin.readline()
+    sys.exit(0)
+elif "ECHO" in prompt:
+    say("PROMPT[" + prompt + "] IMAGES[" + str(images) + "] TURN[" + str(turns) + "]")
+    finish()
+elif "FAIL" in prompt:
+    sys.stderr.write("boom: the fake failed\n")
+    sys.exit(3)
+elif "ERROR_RESULT" in prompt:
+    finish("API Error: overloaded", error=True)
+elif "SLOW" in prompt:
+    say("Working on it")
+    open(os.path.join(store, "slow-started"), "w").write("1")
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            sys.exit(0)
+        message = json.loads(line)
+        if message.get("type") == "control_request" and message["request"].get("subtype") == "interrupt":
+            finish(error=True)
+elif "WRITE" in prompt:
+    path = os.path.join(os.getcwd(), "written.txt")
+    tool_input = {"file_path": path, "content": "from the agent\n"}
+    tid = tool("Write", tool_input)
+    reply = ask_permission("Write", tool_input, tid, [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}])
+    if reply["behavior"] == "allow":
+        open(path, "w").write(reply["updatedInput"]["content"])
+        tool_result(tid, "File created")
+        say("Wrote the file. permissions=" + json.dumps(reply.get("updatedPermissions")))
+    else:
+        tool_result(tid, reply.get("message", "denied"), True)
+        say("Skipped: " + reply.get("message", ""))
+    finish()
+elif "ASK" in prompt:
+    tool_input = {"questions": [{"question": "Red or blue?", "header": "Color", "multiSelect": False,
+                                 "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cool"}]}]}
+    tid = tool("AskUserQuestion", tool_input)
+    reply = ask_permission("AskUserQuestion", tool_input, tid)
+    if reply["behavior"] == "allow":
+        tool_result(tid, "answered")
+        say("You chose " + reply["updatedInput"]["answers"]["Red or blue?"])
+    else:
+        tool_result(tid, reply["message"], True)
+        say("You said: " + reply["message"])
+    finish()
+elif "PLAN" in prompt:
+    tool_input = {"plan": "# Plan\n\n1. Do the thing\n2. Test it"}
+    tid = tool("ExitPlanMode", tool_input)
+    reply = ask_permission("ExitPlanMode", tool_input, tid)
+    if reply["behavior"] == "allow":
+        tool_result(tid, "approved")
+        say("Implementing. permissions=" + json.dumps(reply.get("updatedPermissions")))
+    else:
+        tool_result(tid, reply["message"], True)
+        say("Revising: " + reply["message"])
+    finish()
+elif "TOOLS" in prompt:
+    tid = tool("Bash", {"command": "ls -la", "description": "List files"})
+    tool_result(tid, "README.md\n")
+    agent = tool("Task", {"description": "Explore the code", "subagent_type": "Explore", "prompt": "look"})
+    child = tool("Read", {"file_path": "/x/y.lua"}, parent=agent)
+    tool_result(child, "contents")
+    say("child says hi", parent=agent)
+    tool_result(agent, "explored")
+    tool("TodoWrite", {"todos": [{"content": "First", "status": "completed"}, {"content": "Second", "status": "in_progress"}]})
+    say("All done")
+    finish()
+elif "COMMIT" in prompt:
+    open(os.path.join(os.getcwd(), "feature.txt"), "w").write("feature\n")
+    os.system("git add -A >/dev/null 2>&1 && git commit -qm 'add feature' >/dev/null 2>&1")
+    say("Committed")
+    finish()
+else:
+    say("<avi-title>Friendly greeting</avi-title>\nHello there", chunks=["<avi-ti", "tle>Friendly greeting</avi-title>\nHel", "lo there"])
+    finish()

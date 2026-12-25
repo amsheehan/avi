@@ -1,0 +1,226 @@
+# avi
+
+A Neovim cockpit for AI coding sessions. Describe a task; avi creates a git
+worktree for it, installs dependencies, starts a dev server on its own port,
+and runs Claude Code or Codex there, all in the background. You watch,
+steer, review the diff and ship from one keyboard-driven screen, and run as
+many sessions side by side as you like.
+
+Requires Neovim 0.10 or newer, Git, and at least one of `claude` or `codex`.
+tmux is needed only for terminal sessions, and `gh` for pull request status.
+
+```sh
+cd your/project
+avi                              # open the UI
+avi new "fix the login redirect" # start a session without opening the UI
+avi ls                           # list sessions, branches and preview URLs
+avi stop                         # stop the background process and dev servers
+```
+
+From a source checkout run `./avi`. `./avi test` runs the test suite.
+
+## How it works
+
+A **workspace** is one checkout (normally a managed worktree on its own
+branch) with one or more **sessions**: chats with an agent, or terminals.
+A background process owns all of it. Agent turns, queued messages, setup
+commands, dev servers and pull request tracking keep running when you quit
+or suspend the UI, and conversations are saved to disk. The process exits
+by itself after five minutes with no UI and no work (thirty if dev servers
+are running).
+
+## Starting a session
+
+Press `n` in the sidebar, type a prompt, and send it with `Enter` (Normal
+mode) or `Ctrl-S` (Insert mode). Then, automatically:
+
+1. avi fetches `origin` and creates a worktree on a branch `avi/<animal>`
+   from the newest version of the base branch.
+2. Git-ignored `.env` files are copied in from your checkout.
+3. The setup command runs (`pnpm install`, `npm install`, and so on, chosen
+   from the lockfile). The prompt waits for it; a failed setup does not block
+   the agent, and `r` in the sidebar retries it.
+4. The agent starts on your prompt.
+5. The dev server starts with a free port in `$PORT`. The sidebar shows the
+   port once it accepts connections; `o` opens it in the browser.
+
+The agent names the session. The name also becomes the branch name
+(`avi/otter-fix-login-redirect`) until the branch has been pushed.
+
+Before sending, the draft accepts `<Leader>m` (agent, model, effort),
+`Shift-Tab` (mode), `<Leader>P` (permissions), `<Leader>w` (worktree or this
+checkout) and `<Leader>b` (base branch). An empty prompt creates an empty
+session. Outside a Git repository the session runs in the directory itself.
+
+## The sidebar
+
+Workspaces are grouped by repository and sorted by what needs you first.
+
+| Mark | Meaning |
+| --- | --- |
+| `?` | The agent is waiting for an approval, an answer or a plan review. |
+| `✗` | The last turn or the worktree setup failed. |
+| spinner | Working, or preparing the worktree. |
+| `◆` | Has an open pull request (green once merged). |
+| `✓` `■` `○` | Finished, stopped by you, not started. |
+| `●` after the name | Finished or asked for something while you were elsewhere. |
+
+The line under each workspace shows its slug, lines added and removed,
+unpushed commits, the dev server (`▶ :5173`) and the pull request with its
+check status.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `Enter` | Move, open. |
+| `n` | New session in the repository under the cursor. |
+| `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code or Codex terminal, or a custom command. |
+| `d` | Changes: diff, commit, push. |
+| `p` | Pull request: create, open, merge. |
+| `s` / `o` | Dev server log (starts the server if needed) / open the preview. |
+| `S` | Spotlight: show the workspace's commits in your main checkout. |
+| `A` / `D` | Archive (stops everything and removes the worktree, keeps the conversation) / delete. |
+| `R` / `u` / `x` | Rename / toggle unread / close one session. |
+| `r` | Retry a failed setup, or refresh Git and pull request status. |
+| `za` | Show archived workspaces. |
+| `?` / `q` | Help / quit. Work keeps running. |
+
+`Ctrl-P` opens the command palette (in Normal mode, and from the composer in
+any mode); it also lists every session. `Ctrl-]` returns to the sidebar.
+`Ctrl-Z` suspends avi.
+
+Archiving refuses to discard uncommitted work unless you confirm. A branch
+is deleted with its worktree only when avi created it and it has no commits
+of its own. Commits left on a detached HEAD are kept on a branch named
+`avi/<slug>-rescued-<commit>`.
+
+## The conversation
+
+The transcript shows your prompts, the agent's replies and one line per tool
+call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
+
+| Key (transcript) | Action |
+| --- | --- |
+| `Enter` | Expand a tool call (command and output, or the edit as a diff, or a subagent's steps). On the last lines: answer the pending request. |
+| `]]` / `[[` | Next / previous prompt. |
+| `gq` (Visual) | Quote the selection into the composer. |
+| `gy` | Copy the message. |
+| `gF` | Fork: a new workspace branched from this workspace's current commit, with the conversation up to this message. |
+| `ga` / `gI` | Answer the pending request / interrupt. |
+| `gd` / `gs` | Changes / dev server. |
+
+| Key (composer) | Action |
+| --- | --- |
+| `Enter` (Normal), `Ctrl-S` | Send. While the agent works, the message is queued and sent when the turn ends. |
+| `<Leader>Enter` | Send now and steer the running turn. |
+| `Shift-Tab` | Cycle **code → plan → ask**. Plan mode produces a plan for review; ask mode is read-only. |
+| `<Leader>a` | Answer an approval, question or plan. |
+| `<Leader>i` | Interrupt. |
+| `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. |
+| `<Leader>q` | Queued messages: edit, send now, reorder, remove. |
+| `<Leader>h` | Earlier prompts. |
+| `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |
+| `<Leader>@`, `Ctrl-G f` | Mention a file. |
+| `<Leader>f` / `<Leader>F` / `<Leader>p` | Attach a file / remove one / paste files or a screenshot from the clipboard. |
+| `/clear` | Start a fresh session in the same workspace. |
+
+The default leader key is backslash.
+
+**Requests.** When the agent needs you, the sidebar shows `?` and the
+transcript shows what it wants. `<Leader>a` opens the choices: allow once,
+allow for the session or deny; pick answers to a question (number keys work);
+approve a plan, approve it in a new session with fresh context, or revise it.
+Typing a reply instead answers the request in your own words: it declines an
+approval with guidance, answers a question, or sends plan feedback.
+
+**Permissions.** `ask first` asks before edits and commands, `auto-edit`
+(the default) applies edits and asks before other actions, `full auto` never
+asks. Commands you already allow in Claude Code's own settings are not asked
+about again. For Codex, `ask first` and `auto-edit` both use the
+workspace-write sandbox with approvals on request; `full auto` turns the
+sandbox off.
+
+**Switching agents.** `<Leader>m` can move a conversation between Claude and
+Codex. The new agent receives the transcript as context. The same replay
+happens if a CLI loses its saved conversation.
+
+Attachments: PNG, JPEG, GIF and WebP are sent as images. Up to 64 KiB of
+UTF-8 text is inlined per send, and other files are passed by path.
+
+## Changes, commits and pull requests
+
+`d` (or `gd`, `<Leader>d`) shows everything the workspace changed since its
+base branch, committed or not, as a file list above one diff.
+
+| Key | Action |
+| --- | --- |
+| `Enter` | On a file: jump to its diff. On a diff line: open the file there. |
+| `]f` / `[f` | Next / previous file. |
+| `b` | Switch between all changes since the base and uncommitted changes only. |
+| `c` | Commit everything, with your message or the agent's. |
+| `x` | Discard uncommitted changes to the file under the cursor. |
+| `P` | Push the branch. |
+| `p` | Pull request: ask the agent to create or merge it, or open it. |
+| `S` | Ask the agent to merge the latest base branch and fix conflicts. |
+| `gq` (Visual) | Quote the selected diff lines, with file and line, into the composer. |
+| `q` | Back to the conversation. |
+
+In a managed worktree the agent commits its work at the end of each turn
+(set `autosave` to `"push"` to also push, or `"off"`). avi never commits in
+your own checkout. With `gh` installed, avi checks pushed branches for a pull
+request every minute. A merged pull request archives the workspace unless it
+has uncommitted changes or an agent is still working in it.
+
+Files open as normal Neovim buffers (`Ctrl-P` → Find a file), so you can edit
+alongside the agent.
+
+## Dev servers
+
+Each workspace gets its own server, so several branches can be previewed at
+once. The command comes from the config or from `package.json` (`dev`, then
+`start`). avi sets `PORT`, and also reads the URL the server prints, for tools
+that pick their own port. At most three servers run at a time; the one you
+used least recently stops first. `s` shows the log, where `R` restarts and `S`
+stops the server.
+
+## Spotlight
+
+Some projects can only run one dev server (fixed ports, one database). For
+those, press `S` in the sidebar to spotlight a workspace: your main checkout
+is detached at the workspace's latest commit, so the server you already run
+there shows the agent's work, and it follows each new commit. Only committed
+work appears, which the per-turn commits take care of.
+
+Spotlight refuses to start, follow or restore while the main checkout has
+uncommitted changes to tracked files, so it never overwrites your edits; the
+sidebar shows `◉ paused` when it stops following. Press `S` again to return
+the checkout to its original branch. Spotlighting another workspace switches
+over directly, and archiving the workspace restores the checkout.
+
+## Configuration
+
+Settings come from `~/.config/avi/config.json`, then that file's
+`repos["<path>"]` entry, then `.avi.json` in the repository. All keys are
+optional.
+
+```json
+{
+  "provider": "claude",
+  "model": "",
+  "effort": "",
+  "permission": "edits",
+  "worktree": true,
+  "base": "main",
+  "setup": "pnpm install",
+  "dev": "pnpm dev --port $PORT",
+  "dev_autostart": true,
+  "max_dev_servers": 3,
+  "copy": [".env", ".env.*"],
+  "autosave": "commit",
+  "auto_archive_merged": true,
+  "notify": true
+}
+```
+
+`permission` is `ask`, `edits` or `auto`. `setup` and `dev` are detected when
+unset; set them to `false` to turn them off. Sessions, transcripts, logs and
+worktrees live under `~/.local/state/nvim/avi` (`AVI_STATE_DIR` overrides it).

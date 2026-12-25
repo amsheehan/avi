@@ -1,0 +1,876 @@
+local t = require("helpers")
+local daemon = require("avi.daemon")
+local T = {}
+
+local function call(method, params)
+  local reply = daemon.call(method, params)
+  if reply.error then error(method .. ": " .. reply.error, 2) end
+  return reply.result
+end
+
+local function setup(settings)
+  daemon._reset()
+  t.defer(daemon._reset)
+  local fake = t.tmp()
+  vim.env.AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude"
+  vim.env.AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex"
+  vim.env.FAKE_CLAUDE_DIR = fake
+  vim.env.AVI_SOCKET = "avi-test-" .. vim.fn.getpid()
+  t.write(vim.env.AVI_CONFIG, vim.json.encode(vim.tbl_extend("force", { dev_autostart = false }, settings or {})))
+  return fake
+end
+
+local function session(id) return daemon._state().sessions[id] end
+local function workspace(id) return daemon._state().workspaces[id] end
+local function items(id, kind)
+  return vim.tbl_filter(function(item) return not kind or item.type == kind end, daemon._transcript(id).items)
+end
+local function idle(id, timeout)
+  t.wait(function()
+    local s = session(id)
+    return s and s.agent ~= "active" and s.agent ~= "not_started" and #s.queue == 0
+  end, timeout or 10000, "session did not settle: " .. vim.inspect(session(id)))
+end
+local function invocations(fake)
+  local list = {}
+  for line in (t.read(fake .. "/invocations.jsonl") or ""):gmatch("[^\n]+") do list[#list + 1] = vim.json.decode(line) end
+  return list
+end
+local function last_text(id)
+  local list = items(id, "assistant")
+  return list[#list] and list[#list].text
+end
+
+function T.start_creates_a_worktree_runs_the_prompt_and_titles_everything()
+  setup()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "hello" })
+  local ws = workspace(started.workspace)
+  t.eq("preparing", ws.status)
+  idle(started.session)
+  t.eq("ready", ws.status)
+  t.eq(true, ws.managed)
+  t.ok(vim.startswith(ws.dir, vim.env.AVI_STATE_DIR .. "/worktrees/"))
+  t.eq("main", ws.base)
+  local s = session(started.session)
+  t.eq("done", s.agent)
+  t.eq(true, s.unread)
+  t.eq("Friendly greeting", s.name)
+  t.eq("Friendly greeting", ws.name)
+  t.eq("Hello there", s.preview)
+  t.ok(s.tool_session_id)
+  t.eq(200000, s.context_window)
+  t.eq(100, s.context_tokens)
+  t.eq(0.01, s.cost)
+  local list = items(started.session)
+  t.eq("user", list[1].type)
+  t.eq("hello", list[1].text)
+  t.eq("assistant", list[2].type)
+  t.eq("Hello there", list[2].text, "title tag must be stripped")
+  t.eq(2, #list)
+  t.wait(function() return ws.branch == "avi/" .. ws.slug .. "-friendly-greeting" end, 3000,
+    "branch should be renamed after the title: " .. tostring(ws.branch))
+  t.eq(ws.branch, t.sh(ws.dir, "git branch --show-current"))
+end
+
+function T.start_outside_git_and_without_worktree_uses_the_directory()
+  local fake = setup()
+  local dir = t.tmp()
+  local started = call("start", { directory = dir, text = "ECHO" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.eq(nil, ws.managed)
+  t.eq(dir, ws.cwd)
+  t.eq(dir, invocations(fake)[1].cwd)
+
+  local repo = t.repo()
+  t.sh(repo, "mkdir sub")
+  started = call("start", { directory = repo .. "/sub", text = "ECHO", worktree = false })
+  idle(started.session)
+  ws = workspace(started.workspace)
+  t.eq(repo, ws.dir)
+  t.eq(repo .. "/sub", ws.cwd)
+  t.eq(repo, ws.repository)
+  t.eq("main", ws.branch)
+end
+
+function T.subdirectory_is_preserved_inside_a_worktree()
+  local fake = setup()
+  local repo = t.repo({ ["apps/web/index.js"] = "x\n" })
+  local started = call("start", { directory = repo .. "/apps/web", text = "ECHO" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.eq(ws.dir .. "/apps/web", ws.cwd)
+  t.eq(ws.cwd, invocations(fake)[1].cwd)
+end
+
+function T.messages_queue_while_active_and_drain_in_order()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "ECHO one" })
+  local id = started.session
+  call("send", { session = id, text = "ECHO two" })
+  call("send", { session = id, text = "ECHO three" })
+  t.eq(3, #session(id).queue)
+  idle(id)
+  local replies = vim.tbl_map(function(item) return item.text:match("PROMPT%[(.-)%]") end, items(id, "assistant"))
+  t.eq({ "ECHO one", "ECHO two", "ECHO three" }, replies)
+  local users = vim.tbl_map(function(item) return item.text end, items(id, "user"))
+  t.eq({ "ECHO one", "ECHO two", "ECHO three" }, users)
+end
+
+function T.interrupt_stops_the_turn_and_keeps_the_queue()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "SLOW" })
+  local id = started.session
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  call("send", { session = id, text = "ECHO later" })
+  t.eq(1, #session(id).queue)
+  call("interrupt", { session = id })
+  t.wait(function() return session(id).agent == "stopped" end)
+  t.eq(1, #session(id).queue, "a user interrupt must not start queued messages")
+  t.eq("Interrupted", items(id, "notice")[1].text)
+  t.eq("Working on it", items(id, "assistant")[1].text)
+  -- Sending again runs the queue in order.
+  call("send", { session = id, text = "ECHO newest" })
+  idle(id)
+  t.match("ECHO later", items(id, "assistant")[2].text)
+  t.match("ECHO newest", items(id, "assistant")[3].text)
+end
+
+function T.steer_interrupts_and_runs_the_message_next()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "SLOW" })
+  local id = started.session
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  call("send", { session = id, text = "ECHO queued" })
+  call("send", { session = id, text = "ECHO steer", steer = true })
+  idle(id)
+  local replies = vim.tbl_map(function(item) return item.text:match("PROMPT%[(.-)%]") end, items(id, "assistant"))
+  t.eq({ "ECHO steer", "ECHO queued" }, vim.list_slice(replies, 2))
+  t.eq(0, #items(id, "notice"), "steering is not reported as an interruption")
+  t.eq("done", session(id).agent)
+end
+
+function T.approval_allow_deny_and_allow_for_session()
+  setup({ permission = "ask" })
+  local started = call("start", { directory = t.repo(), text = "WRITE" })
+  local id = started.session
+  local ws = workspace(started.workspace)
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  local request = session(id).requests[1]
+  t.eq("approval", request.kind)
+  t.eq("Write", request.tool)
+  t.match("written.txt", request.detail.file_path)
+  t.eq("active", session(id).agent)
+  call("respond", { session = id, request = request.id, response = { decision = "allow" } })
+  idle(id)
+  t.eq("from the agent\n", t.read(ws.cwd .. "/written.txt"))
+  t.eq(0, #session(id).requests)
+  local tool = items(id, "tool")[1]
+  t.eq("done", tool.status)
+  t.eq("File created", tool.output)
+  t.match("permissions=null", last_text(id))
+
+  call("send", { session = id, text = "WRITE again" })
+  t.wait(function() return #session(id).requests == 1 end)
+  call("respond", { session = id, request = session(id).requests[1].id, response = { decision = "deny" } })
+  idle(id)
+  t.match("Skipped: The user declined", last_text(id))
+  t.match("Declined", items(id, "notice")[1].text)
+
+  call("send", { session = id, text = "WRITE third" })
+  t.wait(function() return #session(id).requests == 1 end)
+  call("respond", { session = id, request = session(id).requests[1].id, response = { decision = "allow_session" } })
+  idle(id)
+  t.match("acceptEdits", last_text(id))
+  local stale = daemon.call("respond", { session = id, request = "nope", response = { decision = "allow" } })
+  t.match("no longer pending", stale.error)
+end
+
+function T.a_message_during_a_request_answers_it()
+  setup({ permission = "ask" })
+  local started = call("start", { directory = t.repo(), text = "WRITE" })
+  local id = started.session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  local reply = call("send", { session = id, text = "use another file" })
+  t.ok(reply.answered)
+  idle(id)
+  t.match("Skipped: use another file", last_text(id))
+  t.eq(0, #session(id).queue)
+end
+
+function T.question_is_answered_with_choices_or_text()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "ASK" })
+  local id = started.session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  local request = session(id).requests[1]
+  t.eq("question", request.kind)
+  t.eq("Red or blue?", request.questions[1].question)
+  t.eq("Blue", request.questions[1].options[2].label)
+  t.eq("question", items(id, "question")[1].type)
+  call("respond", { session = id, request = request.id, response = { answers = { ["Red or blue?"] = "Blue" } } })
+  idle(id)
+  t.eq("You chose Blue", last_text(id))
+  t.eq("Blue", items(id, "question")[1].answers["Red or blue?"])
+
+  call("send", { session = id, text = "ASK again" })
+  t.wait(function() return #session(id).requests == 1 end)
+  call("respond", { session = id, request = session(id).requests[1].id, response = { message = "neither, green" } })
+  idle(id)
+  t.eq("You said: neither, green", last_text(id))
+end
+
+function T.plan_review_approve_revise_and_new_session()
+  local fake = setup({ permission = "edits" })
+  local started = call("start", { directory = t.repo(), text = "PLAN", mode = "plan" })
+  local id = started.session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  t.ok(vim.tbl_contains(invocations(fake)[1].args, "plan"))
+  local request = session(id).requests[1]
+  t.eq("plan", request.kind)
+  t.match("Do the thing", request.plan)
+  t.match("Do the thing", items(id, "plan")[1].text)
+  call("respond", { session = id, request = request.id, response = { message = "add tests first" } })
+  idle(id)
+  t.eq("Revising: Please revise the plan: add tests first", last_text(id))
+  t.eq("plan", session(id).mode)
+  t.eq("revise", items(id, "plan")[1].decision)
+
+  call("send", { session = id, text = "PLAN v2" })
+  t.wait(function() return #session(id).requests == 1 end)
+  call("respond", { session = id, request = session(id).requests[1].id, response = { decision = "approve" } })
+  idle(id)
+  t.match("Implementing.*acceptEdits", last_text(id))
+  t.eq("code", session(id).mode, "approving a plan leaves plan mode")
+
+  call("session_update", { session = id, fields = { mode = "plan" } })
+  call("send", { session = id, text = "PLAN v3" })
+  t.wait(function() return #session(id).requests == 1 end)
+  local created = call("plan_new_session", { session = id, request = session(id).requests[1].id })
+  idle(created.session)
+  t.wait(function() return session(id).agent == "stopped" end)
+  t.eq(started.workspace, session(created.session).workspace)
+  t.match("^Implement the following plan:\n\n# Plan", items(created.session, "user")[1].text)
+  t.eq("code", session(created.session).mode)
+end
+
+function T.turns_resume_and_lost_conversations_replay_history()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "ECHO first" })
+  local id = started.session
+  idle(id)
+  local resume = session(id).tool_session_id
+  call("send", { session = id, text = "ECHO second" })
+  idle(id)
+  local second = invocations(fake)[2].args
+  t.eq(resume, second[#second])
+  t.eq("--resume", second[#second - 1])
+  t.match("TURN%[1%]", last_text(id))
+
+  os.remove(fake .. "/" .. resume)
+  call("send", { session = id, text = "ECHO third" })
+  idle(id)
+  t.eq("done", session(id).agent)
+  local text = last_text(id)
+  t.match("<conversation%-history>", text)
+  t.match("User: ECHO first", text)
+  t.match("ECHO third%]", text)
+  t.ok(session(id).tool_session_id ~= resume)
+  t.eq(3, #items(id, "user"), "the replayed message is not duplicated")
+end
+
+function T.failures_are_reported_and_do_not_drain_the_queue()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "FAIL" })
+  local id = started.session
+  call("send", { session = id, text = "ECHO never" })
+  t.wait(function() return session(id).agent == "failed" end)
+  t.match("boom: the fake failed", session(id).error)
+  t.eq("error", items(id, "notice")[1].level)
+  t.eq(1, #session(id).queue)
+
+  local other = call("start", { directory = t.repo(), text = "ERROR_RESULT" })
+  t.wait(function() return session(other.session).agent == "failed" end)
+  t.match("overloaded", session(other.session).error)
+end
+
+function T.missing_cli_fails_cleanly()
+  setup()
+  vim.env.AVI_CLAUDE = "/nonexistent/claude"
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  t.wait(function() return session(started.session).agent == "failed" end)
+  t.match("not installed", session(started.session).error)
+end
+
+function T.tools_subagents_and_todos_are_normalized()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "TOOLS" })
+  local id = started.session
+  idle(id)
+  local tools = items(id, "tool")
+  t.eq("Bash", tools[1].name)
+  t.eq("ls -la", tools[1].input.command)
+  t.eq("README.md\n", tools[1].output)
+  t.eq("done", tools[1].status)
+  t.eq("Task", tools[2].name)
+  t.eq("Read", tools[3].name)
+  t.eq(tools[2].id, tools[3].parent)
+  local todos = items(id, "todos")
+  t.eq(1, #todos)
+  t.eq({ text = "Second", status = "in_progress" }, todos[1].todos[2])
+  local texts = items(id, "assistant")
+  t.eq(tools[2].id, texts[1].parent)
+  t.eq("All done", session(id).preview, "the preview skips subagent output")
+end
+
+function T.modes_and_permissions_become_cli_flags_and_prefixes()
+  local fake = setup({ permission = "auto", model = "opus", effort = "high" })
+  local started = call("start", { directory = t.repo(), text = "ECHO q", mode = "ask" })
+  idle(started.session)
+  local args = invocations(fake)[1].args
+  t.ok(vim.tbl_contains(args, "bypassPermissions"))
+  t.ok(vim.tbl_contains(args, "--disallowed-tools"))
+  t.eq("opus", args[vim.fn.index(args, "--model") + 2])
+  t.eq("high", args[vim.fn.index(args, "--effort") + 2])
+  t.match("PROMPT%[Do NOT modify any files", last_text(started.session))
+  local busy = daemon.call("session_update", { session = started.session, fields = { mode = "code" } })
+  t.eq(nil, busy.error)
+  call("send", { session = started.session, text = "ECHO again" })
+  idle(started.session)
+  t.match("PROMPT%[ECHO again%]", last_text(started.session))
+end
+
+function T.worktree_sessions_are_told_to_commit_and_allowed_to()
+  local fake = setup({ permission = "ask" })
+  local started = call("start", { directory = t.repo(), text = "ECHO go" })
+  idle(started.session)
+  local args = invocations(fake)[1].args
+  local prompt = args[vim.fn.index(args, "--append-system-prompt") + 2]
+  t.match("avi%-title", prompt)
+  t.match("silently save your work: 1%. git add %-A  2%. Commit", prompt)
+  t.ok(not prompt:find("git push", 1, true), "pushing is opt-in")
+  t.match("created from main", prompt)
+  t.ok(vim.tbl_contains(args, "Bash(git commit:*)"))
+
+  -- The user's own checkout is never committed to automatically.
+  local plain = call("start", { directory = t.repo(), text = "ECHO go", worktree = false })
+  idle(plain.session)
+  args = invocations(fake)[2].args
+  t.ok(not vim.tbl_contains(args, "Bash(git commit:*)"))
+  t.ok(not args[vim.fn.index(args, "--append-system-prompt") + 2]:find("save your work", 1, true))
+
+  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, autosave = "push" }))
+  local pushing = call("start", { directory = t.repo(), text = "ECHO go" })
+  idle(pushing.session)
+  args = invocations(fake)[3].args
+  t.match("git push %-u origin HEAD", args[vim.fn.index(args, "--append-system-prompt") + 2])
+  t.ok(vim.tbl_contains(args, "Bash(git push:*)"))
+end
+
+function T.attachments_reach_the_agent()
+  setup()
+  local dir = t.tmp()
+  local image = dir .. "/pixel.png"
+  t.write(image, "\137PNG\r\n\26\n fake")
+  local started = call("start", {
+    directory = t.repo(), text = "ECHO look", labels = { "pixel.png", "notes.txt" },
+    parts = { { type = "localImage", path = image }, { type = "text", text = "[Avi attachment: \"notes.txt\"]\nremember" } },
+  })
+  idle(started.session)
+  t.match("IMAGES%[1%]", last_text(started.session))
+  t.match("remember", last_text(started.session))
+  t.eq({ "pixel.png", "notes.txt" }, items(started.session, "user")[1].attachments)
+end
+
+function T.setup_runs_before_the_first_prompt_and_env_files_are_copied()
+  local fake = setup({ setup = "sleep 0.3; echo installed > setup-ran.txt" })
+  local repo = t.repo({ [".gitignore"] = ".env\nsetup-ran.txt\n" })
+  t.write(repo .. "/.env", "KEY=1\n")
+  local started = call("start", { directory = repo, text = "ECHO go" })
+  local ws = workspace(started.workspace)
+  t.wait(function() return ws.setup and ws.setup.status == "running" end)
+  t.eq(0, #invocations(fake), "the agent waits for setup")
+  idle(started.session)
+  t.eq("completed", ws.setup.status)
+  t.eq("installed\n", t.read(ws.dir .. "/setup-ran.txt"))
+  t.eq("KEY=1\n", t.read(ws.dir .. "/.env"))
+end
+
+function T.failed_setup_does_not_block_the_prompt_and_can_be_retried()
+  setup({ setup = "echo nope; test -f fixed" })
+  local started = call("start", { directory = t.repo(), text = "ECHO go" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.eq("ready", ws.status)
+  t.eq("failed", ws.setup.status)
+  t.match("nope", t.read(ws.setup.log))
+  t.match("Setup failed", items(started.session, "notice")[1].text)
+  t.eq("done", session(started.session).agent)
+  t.write(ws.dir .. "/fixed", "")
+  call("retry", { workspace = ws.id })
+  t.wait(function() return ws.setup.status == "completed" end)
+end
+
+function T.dev_server_autostarts_and_archive_cleans_up()
+  setup({ dev = "exec python3 -m http.server $PORT --bind 127.0.0.1", dev_autostart = true })
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "ECHO go" })
+  local ws = workspace(started.workspace)
+  t.wait(function() return ws.dev and ws.dev.status == "running" end, 15000)
+  t.match("^http://localhost:%d+$", ws.dev.url)
+  idle(started.session)
+  call("dev", { workspace = ws.id, action = "stop" })
+  t.wait(function() return ws.dev.status == "stopped" end)
+  call("open", { workspace = ws.id })
+  t.eq("stopped", ws.dev.status, "a server the user stopped stays stopped")
+  call("dev", { workspace = ws.id, action = "start" })
+  t.wait(function() return ws.dev.status == "running" end, 15000)
+
+  t.write(ws.dir .. "/wip.txt", "wip\n")
+  local refused = daemon.call("archive", { workspace = ws.id })
+  t.match("uncommitted", refused.error)
+  t.eq(true, refused.dirty)
+  t.eq(nil, ws.archived_at)
+  t.ok(vim.uv.fs_stat(ws.dir))
+  call("archive", { workspace = ws.id, force = true })
+  t.ok(ws.archived_at)
+  t.eq(nil, ws.dev)
+  t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 5000, "worktree should be removed")
+  t.wait(function() return t.sh(repo, "git worktree list --porcelain | grep -c avi/ || true") == "0" end, 5000)
+  t.match("archived", daemon.call("send", { session = started.session, text = "x" }).error)
+  call("delete", { workspace = ws.id })
+  t.eq(nil, workspace(ws.id))
+  t.eq(nil, session(started.session))
+end
+
+function T.only_a_bounded_number_of_dev_servers_run()
+  setup({ dev = "exec python3 -m http.server $PORT --bind 127.0.0.1", dev_autostart = true, max_dev_servers = 1 })
+  local repo = t.repo()
+  local first = workspace(call("start", { directory = repo }).workspace)
+  t.wait(function() return first.dev and first.dev.status == "running" end, 15000)
+  local second = workspace(call("start", { directory = repo }).workspace)
+  t.wait(function() return second.dev and second.dev.status == "running" end, 15000)
+  t.wait(function() return first.dev.status == "stopped" end)
+end
+
+function T.spotlight_mirrors_commits_into_the_main_checkout()
+  setup()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "COMMIT" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.eq(true, call("spotlight", { workspace = ws.id }).spotlight)
+  t.eq("feature\n", t.read(repo .. "/feature.txt"))
+  t.eq(ws.id, daemon._state().spotlights[repo].workspace)
+  -- The next commit in the workspace follows without being asked.
+  t.write(ws.dir .. "/feature.txt", "feature v2\n")
+  t.sh(ws.dir, "git commit -qam v2")
+  daemon._spotlight_sync()
+  t.wait(function()
+    return daemon._state().spotlights[repo].synced_commit == t.sh(ws.dir, "git rev-parse HEAD")
+  end, 5000)
+  t.eq("feature v2\n", t.read(repo .. "/feature.txt"))
+  -- Editing the main checkout pauses following instead of overwriting the edit.
+  t.write(repo .. "/README.md", "my edit\n")
+  t.write(ws.dir .. "/feature.txt", "feature v3\n")
+  t.sh(ws.dir, "git commit -qam v3")
+  daemon._spotlight_sync()
+  t.wait(function() return daemon._state().spotlights[repo].paused end, 5000)
+  t.eq("feature v2\n", t.read(repo .. "/feature.txt"))
+  t.eq("my edit\n", t.read(repo .. "/README.md"))
+  t.match("Spotlight could not restore", daemon.call("archive", { workspace = ws.id }).error)
+  t.sh(repo, "git checkout -q README.md")
+  call("archive", { workspace = ws.id })
+  t.eq("main", t.sh(repo, "git branch --show-current"), "archiving puts the main checkout back")
+  t.eq(nil, daemon._state().spotlights[repo])
+
+  local plain = call("start", { directory = t.repo(), worktree = false })
+  t.match("own worktree", daemon.call("spotlight", { workspace = plain.workspace }).error)
+end
+
+function T.archiving_an_empty_workspace_deletes_it()
+  setup()
+  local started = call("start", { directory = t.repo() })
+  local ws = workspace(started.workspace)
+  t.wait(function() return ws.status == "ready" end)
+  t.eq("not_started", session(started.session).agent)
+  call("archive", { workspace = ws.id })
+  t.eq(nil, workspace(ws.id))
+  t.wait(function() return not vim.uv.fs_stat(ws.dir) end)
+end
+
+function T.git_summary_follows_the_agent()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "COMMIT" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.wait(function()
+    local summary = ws.git
+    return summary and summary.ahead == 1 and summary.files == 1 and summary.added == 1 and summary.dirty == false
+  end, 5000, vim.inspect(ws.git))
+end
+
+function T.fork_branches_from_the_source_commit_with_history()
+  setup()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "COMMIT" })
+  idle(started.session)
+  call("send", { session = started.session, text = "ECHO more" })
+  idle(started.session)
+  local first_reply = items(started.session, "assistant")[1]
+  local forked = call("fork", { session = started.session, item = first_reply.id })
+  local ws = workspace(forked.workspace)
+  t.wait(function() return ws.status == "ready" end)
+  t.eq("feature\n", t.read(ws.dir .. "/feature.txt"), "fork starts from the source workspace's commit")
+  t.eq(started.workspace, ws.forked_from)
+  t.eq("main", ws.base)
+  t.eq(2, #items(forked.session), "history up to the chosen message")
+  call("send", { session = forked.session, text = "ECHO continue" })
+  idle(forked.session)
+  t.match("<conversation%-history>.*User: COMMIT.*Assistant: Committed", last_text(forked.session))
+  t.ok(not last_text(forked.session):find("ECHO more", 1, true))
+end
+
+function T.switching_provider_or_adding_a_session_carries_context()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "ECHO one" })
+  idle(started.session)
+  local second = call("session_create", { workspace = started.workspace, source = started.session, text = "ECHO two" })
+  idle(second.session)
+  t.eq(started.workspace, session(second.session).workspace)
+  t.match("<conversation%-history>.*User: ECHO one", last_text(second.session))
+  t.eq(session(started.session).cwd, session(second.session).cwd)
+  local only = daemon.call("session_delete", { session = second.session })
+  t.eq(nil, only.error)
+  t.match("only session", daemon.call("session_delete", { session = started.session }).error)
+end
+
+function T.poll_returns_state_once_and_transcript_increments()
+  setup()
+  local first = call("poll", { rev = 0 })
+  t.ok(first.state)
+  t.eq(nil, call("poll", { rev = first.rev }).state)
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  local id = started.session
+  local snapshot = call("poll", { rev = first.rev, cursors = { [id] = vim.NIL } })
+  t.ok(snapshot.state.sessions[id])
+  t.eq(true, snapshot.transcripts[id].reset)
+  local cursor = snapshot.transcripts[id].cursor
+  idle(id)
+  local update = call("poll", { rev = snapshot.rev, cursors = { [id] = cursor } })
+  local ops = update.transcripts[id].ops
+  t.ok(#ops >= 3)
+  local streamed = ""
+  for _, op in ipairs(ops) do
+    if op.delta then streamed = streamed .. op.delta.text end
+  end
+  t.eq("Hello there", streamed, "streamed text hides the title tag")
+  t.eq(nil, call("poll", { rev = update.rev, cursors = { [id] = update.transcripts[id].cursor } }).transcripts)
+  t.eq(true, call("poll", { rev = update.rev, cursors = { [id] = 99999 } }).transcripts[id].reset)
+end
+
+function T.state_survives_a_restart()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local slow = call("start", { directory = t.repo(), text = "SLOW" })
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  vim.wait(300)
+  daemon._reset()
+  t.eq(nil, session(started.session))
+  call("poll", { rev = 0 })
+  t.eq("done", session(started.session).agent)
+  t.eq("Friendly greeting", workspace(started.workspace).name)
+  t.eq(2, #items(started.session))
+  t.eq("stopped", session(slow.session).agent)
+  t.match("restarted", items(slow.session, "notice")[1].text)
+  call("send", { session = started.session, text = "ECHO back" })
+  idle(started.session)
+  t.match("TURN%[1%]", last_text(started.session))
+end
+
+function T.terminal_sessions_run_in_tmux()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local tmux = require("avi.tmux")
+  t.defer(function() tmux.run({ "kill-server" }) end)
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local created = call("session_create", {
+    workspace = started.workspace, kind = "terminal", provider = "custom", command = "sleep 300",
+  })
+  t.ok(tmux.sessions()[created.session])
+  t.eq("terminal", session(created.session).kind)
+  call("session_delete", { session = created.session })
+  t.eq(nil, tmux.sessions()[created.session])
+
+  local shell = call("session_create", { workspace = started.workspace, kind = "terminal", provider = "shell" })
+  t.eq("off", vim.trim(tmux.run({ "show-options", "-t", shell.session, "-v", "status" }).stdout))
+  call("archive", { workspace = started.workspace })
+  t.eq(nil, tmux.sessions()[shell.session], "archiving ends the workspace's terminals")
+  t.eq(nil, session(shell.session), "and drops them from the list")
+  t.ok(session(started.session), "the conversation is kept")
+end
+
+-- Regression tests from review ---------------------------------------------------
+
+function T.text_mentioning_the_title_tag_is_not_lost()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "TITLEDOC" })
+  idle(started.session)
+  t.eq("The `<avi-title>` tag names a session. Put it first in a reply.", last_text(started.session))
+  t.eq("TITLEDOC", session(started.session).name, "a mention is not a title")
+  call("send", { session = started.session, text = "TRAILING" })
+  idle(started.session)
+  t.eq("Use the comparison a <", last_text(started.session))
+end
+
+function T.title_filter_only_hides_a_leading_tag()
+  local common = require("avi.provider.common")
+  local feed = common.title_filter()
+  local shown, title = "", nil
+  for _, chunk in ipairs({ " <avi-", "title>Fix it</avi", "-title>\n\nDone. Use `<avi-title>` like <", "so." }) do
+    local fresh, found = feed(chunk)
+    shown, title = shown .. fresh, found or title
+  end
+  t.eq("Done. Use `<avi-title>` like <so.", shown)
+  t.eq("Fix it", title)
+  feed = common.title_filter()
+  t.eq("", (feed("<avi")))
+  t.eq("<avify> x", (feed("fy> x")))
+  t.eq("unclosed <avi-title>x", (common.strip_title("unclosed <avi-title>x")))
+  t.eq("<avi-title>never closed", (common.strip_title("<avi-title>never closed")))
+end
+
+function T.a_turn_in_a_deleted_directory_fails_cleanly()
+  for _, provider in ipairs({ "claude", "codex" }) do
+    setup({ provider = provider })
+    local dir = t.tmp()
+    local started = call("start", { directory = dir, text = "ECHO one", worktree = false })
+    local id = started.session
+    idle(id)
+    call("session_update", { session = id, fields = { permission = "auto" } })
+    vim.fn.delete(dir, "rf")
+    daemon.call("send", { session = id, text = "ECHO two" })
+    t.wait(function() return session(id).agent == "failed" end, 3000, provider .. " session is stuck " .. session(id).agent)
+    t.ok(session(id).error)
+  end
+end
+
+function T.null_token_counts_do_not_break_or_hang_a_turn()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "NULLFIELDS" })
+  local id = started.session
+  idle(id)
+  t.eq({}, vim.tbl_filter(function(item) return item.level == "error" end, items(id, "notice")))
+  t.eq(3, session(id).context_tokens)
+  call("send", { session = id, text = "NULLRESULT" })
+  t.wait(function() return session(id).agent == "active" end)
+  t.wait(function() return session(id).agent ~= "active" end, 4000, "the turn never ended")
+  t.eq("done", session(id).agent)
+end
+
+function T.history_stays_valid_utf8_when_truncated()
+  local common = require("avi.provider.common")
+  local text = "a" .. string.rep("é", 7000)
+  local history = common.history({ { type = "user", text = text }, { type = "assistant", text = "ok" } })
+  t.eq(history, vim.fn.list2str(vim.fn.str2list(history, true), true), "history must be valid UTF-8")
+  local trimmed = common.trim("a" .. string.rep("é", 12000))
+  t.eq(trimmed, vim.fn.list2str(vim.fn.str2list(trimmed, true), true))
+end
+
+function T.a_subdirectory_missing_from_the_base_branch_does_not_strand_the_first_prompt()
+  local fake = setup()
+  local repo = t.repo()
+  t.sh(repo, "mkdir -p apps/new")
+  local started = call("start", { directory = repo .. "/apps/new", text = "ECHO go" })
+  idle(started.session)
+  t.eq("done", session(started.session).agent)
+  t.eq(workspace(started.workspace).dir, invocations(fake)[1].cwd)
+end
+
+-- A `gh` that reports a merged pull request for the current branch once the
+-- file named by $FAKE_GH_MERGED exists, and an open one before that if
+-- $FAKE_GH_OPEN exists.
+local function fake_gh()
+  local bin = t.tmp()
+  t.write(bin .. "/gh", table.concat({
+    "#!/bin/sh",
+    'state=OPEN; [ -f "$FAKE_GH_MERGED" ] && state=MERGED',
+    '[ -f "$FAKE_GH_MERGED" ] || [ -f "$FAKE_GH_OPEN" ] || exit 1',
+    [[printf '{"url":"https://example.com/pr/1","state":"%s","number":1,"title":"t","headRefName":"%s"}\n' "$state" "$(git branch --show-current)"]],
+    "",
+  }, "\n"))
+  vim.fn.setfperm(bin .. "/gh", "rwxr-xr-x")
+  local path = vim.env.PATH
+  vim.env.PATH = bin .. ":" .. path
+  vim.env.FAKE_GH_MERGED, vim.env.FAKE_GH_OPEN = bin .. "/merged", bin .. "/open"
+  t.defer(function() vim.env.PATH, vim.env.FAKE_GH_MERGED, vim.env.FAKE_GH_OPEN = path, nil, nil end)
+  return bin .. "/merged", bin .. "/open"
+end
+
+function T.a_pull_request_that_was_already_merged_does_not_archive_a_new_workspace()
+  local fake = setup()
+  local merged = fake_gh()
+  local repo = t.repo()
+  t.sh(repo, "git switch -q -c feature && git update-ref refs/remotes/origin/feature HEAD")
+  t.write(merged, "1")
+  local started = call("start", { directory = repo, text = "SLOW", worktree = false })
+  local ws = workspace(started.workspace)
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  t.wait(function() return ws.pr ~= nil end, 5000, "the pull request should be noticed")
+  vim.wait(300)
+  t.eq(nil, ws.archived_at, "a session just started in the user's checkout must not be archived")
+  t.eq("active", session(started.session).agent, "the first turn must keep running")
+end
+
+function T.a_merge_archives_only_once_the_agent_is_idle()
+  local fake = setup()
+  local merged, open = fake_gh()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "SLOW" })
+  local ws = workspace(started.workspace)
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  t.sh(repo, "git update-ref refs/remotes/origin/" .. ws.branch .. " " .. ws.branch)
+  t.write(open, "1")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr and ws.pr.state == "open" end, 5000, "the open pull request should be noticed")
+  t.write(merged, "1")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr.state == "merged" end, 5000)
+  vim.wait(300)
+  t.eq("active", session(started.session).agent, "the running turn must not be stopped")
+  t.eq(nil, ws.archived_at)
+  t.ok(vim.uv.fs_stat(ws.dir), "the worktree must stay while the agent uses it")
+  call("interrupt", { session = started.session })
+  t.wait(function() return ws.archived_at ~= nil end, 5000, "an idle merged workspace is archived")
+end
+
+function T.opening_a_workspace_restarts_the_dev_server_that_was_stopped_to_make_room()
+  setup({ dev = "exec python3 -m http.server $PORT --bind 127.0.0.1", dev_autostart = true, max_dev_servers = 1 })
+  local repo = t.repo()
+  local first = workspace(call("start", { directory = repo }).workspace)
+  t.wait(function() return first.dev and first.dev.status == "running" end, 15000)
+  local second = workspace(call("start", { directory = repo }).workspace)
+  t.wait(function() return second.dev and second.dev.status == "running" end, 15000)
+  t.wait(function() return first.dev.status == "stopped" end)
+  call("open", { workspace = first.id })
+  t.wait(function() return first.dev and first.dev.status == "running" end, 15000,
+    "opening the workspace should start its dev server again: " .. vim.inspect(first.dev))
+end
+
+function T.deleting_a_workspace_while_a_tool_runs_leaves_no_transcript_behind()
+  setup({ permission = "ask" })
+  local started = call("start", { directory = t.repo(), text = "WRITE" })
+  local id = started.session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  local path = vim.env.AVI_STATE_DIR .. "/transcripts/" .. id .. ".jsonl"
+  t.ok(vim.uv.fs_stat(path))
+  call("delete", { workspace = started.workspace, force = true })
+  vim.wait(1000)
+  t.eq(nil, vim.uv.fs_stat(path), "the deleted session's transcript file came back")
+end
+
+function T.an_archived_workspace_shows_no_dev_server()
+  setup({ dev = "exec python3 -m http.server $PORT --bind 127.0.0.1", dev_autostart = true })
+  local started = call("start", { directory = t.repo(), text = "ECHO go" })
+  local ws = workspace(started.workspace)
+  t.wait(function() return ws.dev and ws.dev.status == "running" end, 15000)
+  idle(started.session)
+  call("archive", { workspace = ws.id })
+  vim.wait(1500)
+  t.eq(nil, ws.dev)
+end
+
+function T.idle_time_is_counted_in_ticks_not_wall_clock()
+  setup()
+  call("poll", { rev = 0 })
+  local quit = false
+  daemon._quit = function() quit = true end
+  t.defer(function() daemon._quit = nil end)
+  daemon.idle_exit_ms = 3000
+  t.defer(function() daemon.idle_exit_ms = 5 * 60 * 1000 end)
+  -- A laptop that slept for an hour: wall time jumped, but only two ticks ran.
+  daemon.tick()
+  daemon.tick()
+  t.eq(false, quit)
+  daemon.tick()
+  daemon.tick()
+  t.eq(true, quit)
+end
+
+function T.forced_archive_does_not_waive_the_spotlight_restore()
+  setup()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "COMMIT" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local branch = t.sh(ws.dir, "git branch --show-current")
+  call("spotlight", { workspace = ws.id })
+  t.write(repo .. "/README.md", "my edit\n")
+  t.write(ws.dir .. "/scratch.txt", "wip\n")
+  t.eq(true, daemon.call("archive", { workspace = ws.id }).dirty)
+  local forced = daemon.call("archive", { workspace = ws.id, force = true })
+  t.match("Spotlight could not restore", forced.error)
+  t.eq(nil, ws.archived_at)
+  t.ok(vim.uv.fs_stat(ws.dir))
+  t.ok(daemon._state().spotlights[repo], "the way home is kept")
+  t.eq(branch, t.sh(repo, "git branch --list " .. branch .. " --format='%(refname:short)'"))
+end
+
+function T.spotlight_cannot_be_toggled_while_it_is_updating_the_checkout()
+  setup()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "COMMIT" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.eq(true, call("spotlight", { workspace = ws.id }).spotlight)
+  t.write(repo .. "/.git/hooks/post-checkout", "#!/bin/sh\nsleep 1\n")
+  t.sh(repo, "chmod +x .git/hooks/post-checkout")
+  t.write(ws.dir .. "/feature.txt", "feature v2\n")
+  t.sh(ws.dir, "git commit -qam v2")
+  local tip = t.sh(ws.dir, "git rev-parse HEAD")
+  daemon._spotlight_sync()
+  t.wait(function() return t.sh(repo, "git rev-parse HEAD") == tip end, 5000)
+  local reply = daemon.call("spotlight", { workspace = ws.id })
+  t.match("updating", reply.error)
+  t.ok(daemon._state().spotlights[repo], "a refused stop keeps the record")
+  t.wait(function() return daemon._state().spotlights[repo].synced_commit == tip end, 5000)
+  t.eq(false, call("spotlight", { workspace = ws.id }).spotlight)
+  t.eq("main", t.sh(repo, "git branch --show-current"))
+end
+
+function T.title_filter_handles_whitespace_before_the_tag()
+  local common = require("avi.provider.common")
+  local feed = common.title_filter()
+  local shown, title = "", nil
+  for _, delta in ipairs({ "\n", "<avi-title>Fix login</avi-title>\n\n", "Hello there" }) do
+    local fresh, found = feed(delta)
+    shown, title = shown .. fresh, title or found
+  end
+  t.eq("Fix login", title)
+  t.eq("Hello there", shown)
+end
+
+function T.cli_writes_to_stdout()
+  setup({ setup = false })
+  local root = vim.env.AVI_ROOT
+  local repo = t.repo()
+  local env = {
+    AVI_STATE_DIR = t.tmp(), AVI_CONFIG = vim.env.AVI_CONFIG,
+    AVI_CLAUDE = root .. "/tests/bin/claude", FAKE_CLAUDE_DIR = t.tmp(),
+  }
+  local function avi(...)
+    return vim.system({ root .. "/avi", ... }, { cwd = repo, env = env, text = true }):wait(30000)
+  end
+  t.defer(function() avi("stop") end)
+  local started = avi("new", "ECHO", "hi")
+  t.eq(0, started.code, started.stderr)
+  t.match("started", started.stdout, "avi new must report on stdout")
+  local listed = avi("ls")
+  t.match("ECHO hi", listed.stdout, "avi ls must list on stdout so it can be piped")
+  t.eq("\n", listed.stdout:sub(-1))
+end
+
+return T

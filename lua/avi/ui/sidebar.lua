@@ -1,0 +1,307 @@
+-- The session list: repositories, their workspaces, and each workspace's
+-- sessions, with live status, git, dev server and pull request details.
+local client = require("avi.client")
+local M = {}
+
+local namespace = vim.api.nvim_create_namespace("avi-sidebar")
+local rows = {}
+local spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local frame = 1
+M.show_archived = false
+M.selected = nil -- session id shown in the main pane
+
+local ranks = { needs_input = 1, failed = 2, active = 3, preparing = 3, review = 4, done = 5, stopped = 5, idle = 5, merged = 6, archived = 7 }
+local looks = {
+  needs_input = { "?", "AviWarn" }, failed = { "✗", "AviError" }, active = { nil, "AviInfo" },
+  preparing = { nil, "AviInfo" }, review = { "◆", "AviAccent" }, merged = { "◆", "AviOk" },
+  done = { "✓", "AviOk" }, stopped = { "■", "AviDim" }, idle = { "○", "AviDim" }, archived = { "▫", "AviDim" },
+}
+
+local function session_status(session)
+  if session.kind == "terminal" then return "idle" end
+  if session.requests and #session.requests > 0 then return "needs_input" end
+  if session.agent == "active" then return "active" end
+  if session.agent == "failed" then return "failed" end
+  if session.agent == "stopped" then return "stopped" end
+  if session.agent == "done" then return "done" end
+  return "idle"
+end
+M.session_status = session_status
+
+-- Overall state of a workspace: archived > merged > needs input > failed >
+-- active > preparing > in review > the most recent session's own state.
+function M.workspace_status(workspace, sessions)
+  if workspace.archived_at then return "archived" end
+  if workspace.pr and workspace.pr.state == "merged" then return "merged" end
+  local found = {}
+  for _, session in ipairs(sessions) do found[session_status(session)] = true end
+  if found.needs_input then return "needs_input" end
+  if workspace.status == "failed" or found.failed then return "failed" end
+  if found.active then return "active" end
+  if workspace.status == "preparing" or (workspace.setup and workspace.setup.status == "running") then return "preparing" end
+  if workspace.pr then return "review" end
+  if found.done then return "done" end
+  if found.stopped then return "stopped" end
+  return "idle"
+end
+
+local function ago(time)
+  if not time then return "" end
+  local seconds = math.max(0, os.time() - time)
+  if seconds < 60 then return "now" end
+  if seconds < 3600 then return math.floor(seconds / 60) .. "m" end
+  if seconds < 86400 then return math.floor(seconds / 3600) .. "h" end
+  return math.floor(seconds / 86400) .. "d"
+end
+
+local function recency(workspace, sessions)
+  local latest = workspace.created_at or 0
+  for _, session in ipairs(sessions) do
+    latest = math.max(latest, session.last_message_at or 0, session.last_user_message_at or 0)
+  end
+  return latest
+end
+
+local function truncate(text, width)
+  if vim.fn.strdisplaywidth(text) <= width then return text end
+  return vim.fn.strcharpart(text, 0, math.max(1, width - 1)) .. "…"
+end
+
+local function detail_segments(workspace)
+  local segments = {}
+  local function add(text, group) segments[#segments + 1] = { text, group or "AviDim" } end
+  if workspace.status == "preparing" then
+    add(workspace.setup and workspace.setup.status == "running" and "running setup…" or "preparing worktree…", "AviInfo")
+    return segments
+  elseif workspace.status == "failed" then
+    add("worktree failed · r retry", "AviError")
+    return segments
+  end
+  if workspace.setup and workspace.setup.status == "running" then add("setup…", "AviInfo") end
+  if workspace.setup and workspace.setup.status == "failed" then add("setup failed", "AviError") end
+  local git = workspace.git
+  -- A managed branch is avi/<slug>-<title>; the title is already on the line above.
+  if workspace.managed then add(workspace.slug) elseif workspace.branch then add(workspace.branch) end
+  if git and (git.files or 0) > 0 then
+    add("+" .. git.added, "AviAdd")
+    add("−" .. git.deleted, "AviDel")
+  end
+  if git and git.unpushed and git.unpushed > 0 then add("↑" .. git.unpushed) end
+  local dev = workspace.dev
+  if dev then
+    if dev.status == "running" then
+      add(dev.port and dev.url and ("▶ :" .. dev.port) or "▶ dev", "AviOk")
+    elseif dev.status == "starting" then
+      add("◌ dev", "AviInfo")
+    elseif dev.status == "failed" then
+      add("✗ dev", "AviError")
+    end
+  end
+  local spotlighted = workspace.repository and (client.state.spotlights or {})[workspace.repository]
+  if spotlighted and spotlighted.workspace == workspace.id then
+    add(spotlighted.paused and "◉ paused" or "◉ spotlight", spotlighted.paused and "AviWarn" or "AviAccent")
+  end
+  local pr = workspace.pr
+  if pr then
+    local checks = pr.checks == "passing" and "✓" or pr.checks == "failing" and "✗" or pr.checks == "pending" and "…" or ""
+    local group = pr.checks == "failing" and "AviError" or pr.state == "merged" and "AviOk" or "AviAccent"
+    add("#" .. tostring(pr.number) .. checks .. (pr.review == "approved" and " approved" or ""), group)
+  end
+  return segments
+end
+
+function M.setup(buffer, window)
+  M.buffer, M.window = buffer, window
+end
+
+local function width()
+  return vim.api.nvim_win_is_valid(M.window) and vim.api.nvim_win_get_width(M.window) or 36
+end
+
+function M.current()
+  if not vim.api.nvim_win_is_valid(M.window) then return nil end
+  return rows[vim.api.nvim_win_get_cursor(M.window)[1]]
+end
+
+function M.rows()
+  return rows
+end
+
+local function same(a, b)
+  return a and b and a.workspace == b.workspace and a.session == b.session and a.repository == b.repository
+end
+
+-- Redraw; `prefer` is a session or workspace id to put the cursor on.
+function M.draw(prefer)
+  if not M.buffer or not vim.api.nvim_buf_is_valid(M.buffer) then return end
+  local state = client.state
+  local previous = M.current()
+  local groups, order = {}, {}
+  for _, workspace in pairs(state.workspaces) do
+    if M.show_archived or not workspace.archived_at then
+      local key = workspace.repository or workspace.dir or "?"
+      if not groups[key] then
+        groups[key] = {}
+        order[#order + 1] = key
+      end
+      local sessions = client.sessions_of(workspace.id)
+      table.insert(groups[key], {
+        workspace = workspace, sessions = sessions, status = M.workspace_status(workspace, sessions),
+        recency = recency(workspace, sessions),
+      })
+    end
+  end
+  table.sort(order)
+  local lines, marks = {}, {}
+  rows = {}
+  local cursor_row, selected_row
+  local columns = width()
+  local function mark(line, col_start, col_end, group)
+    marks[#marks + 1] = { line, col_start, col_end, group }
+  end
+  local function icon_for(status)
+    local look = looks[status] or looks.idle
+    return look[1] or spinner[frame], look[2]
+  end
+  for _, key in ipairs(order) do
+    if #lines > 0 then lines[#lines + 1] = "" end
+    lines[#lines + 1] = truncate(vim.fn.fnamemodify(key, ":~"), columns - 1)
+    mark(#lines, 0, -1, "AviTitle")
+    rows[#lines] = { repository = key }
+    local entries = groups[key]
+    table.sort(entries, function(a, b)
+      if ranks[a.status] ~= ranks[b.status] then return ranks[a.status] < ranks[b.status] end
+      if a.recency ~= b.recency then return a.recency > b.recency end
+      return a.workspace.id < b.workspace.id
+    end)
+    for _, entry in ipairs(entries) do
+      local workspace, sessions = entry.workspace, entry.sessions
+      local unread = false
+      for _, session in ipairs(sessions) do unread = unread or session.unread == true end
+      local icon, group = icon_for(entry.status)
+      local time = ago(entry.recency)
+      local dot = unread and " ●" or ""
+      local name_width = columns - 4 - vim.fn.strdisplaywidth(time) - vim.fn.strdisplaywidth(dot) - 2
+      local name = truncate(workspace.name or workspace.id, math.max(6, name_width))
+      local text = " " .. icon .. " " .. name .. dot
+      local padding = math.max(1, columns - 1 - vim.fn.strdisplaywidth(text) - vim.fn.strdisplaywidth(time))
+      lines[#lines + 1] = text .. string.rep(" ", padding) .. time
+      local row = #lines
+      local first = sessions[1]
+      rows[row] = { workspace = workspace.id, session = #sessions == 1 and first.id or nil, repository = key }
+      mark(row, 1, 1 + #icon, group)
+      if unread then
+        mark(row, 2 + #icon, 2 + #icon + #name, "AviBold")
+        mark(row, 2 + #icon + #name, 2 + #icon + #name + #dot, "AviUnread")
+      end
+      mark(row, #text, -1, "AviDim")
+      local is_selected = false
+      for _, session in ipairs(sessions) do is_selected = is_selected or session.id == M.selected end
+      if is_selected and #sessions == 1 then selected_row = row end
+      if prefer and (prefer == workspace.id or (#sessions == 1 and first.id == prefer)) then cursor_row = row end
+
+      local segments = detail_segments(workspace)
+      if #segments > 0 then
+        local detail, spans = "   ", {}
+        for index, segment in ipairs(segments) do
+          local piece = segment[1]
+          if index == 1 then piece = truncate(piece, math.max(8, columns - 18)) end
+          if vim.fn.strdisplaywidth(detail .. piece) > columns - 1 then break end
+          spans[#spans + 1] = { #detail, #detail + #piece, segment[2] }
+          detail = detail .. piece .. " "
+        end
+        lines[#lines + 1] = detail
+        rows[#lines] = rows[row]
+        for _, span in ipairs(spans) do mark(#lines, span[1], span[2], span[3]) end
+      end
+      if #sessions > 1 then
+        for _, session in ipairs(sessions) do
+          local status = session_status(session)
+          local session_icon, session_group = icon_for(status)
+          if session.kind == "terminal" then session_icon, session_group = "$", "AviDim" end
+          local session_dot = session.unread and " ●" or ""
+          local label = "   └ " .. session_icon .. " " .. truncate(session.name or session.id, math.max(6, columns - 10)) .. session_dot
+          lines[#lines + 1] = label
+          rows[#lines] = { workspace = workspace.id, session = session.id, repository = key }
+          local offset = #"   └ "
+          mark(#lines, offset, offset + #session_icon, session_group)
+          if session.unread then mark(#lines, #label - #session_dot, #label, "AviUnread") end
+          if session.id == M.selected then selected_row = #lines end
+          if prefer == session.id then cursor_row = #lines end
+        end
+      end
+    end
+  end
+  if #lines == 0 then
+    lines = { "", "  No sessions yet", "", "  n   New session", "  ?   Help" }
+    marks = { { 2, 0, -1, "AviDim" }, { 4, 0, -1, "AviDim" }, { 5, 0, -1, "AviDim" } }
+  end
+  vim.bo[M.buffer].modifiable = true
+  vim.api.nvim_buf_set_lines(M.buffer, 0, -1, false, lines)
+  vim.bo[M.buffer].modifiable = false
+  vim.api.nvim_buf_clear_namespace(M.buffer, namespace, 0, -1)
+  for _, entry in ipairs(marks) do
+    local text = lines[entry[1]] or ""
+    pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, entry[1] - 1, math.min(entry[2], #text), {
+      end_col = entry[3] >= 0 and math.min(entry[3], #text) or #text, hl_group = entry[4],
+    })
+  end
+  if selected_row then
+    pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, selected_row - 1, 0, { line_hl_group = "CursorLine" })
+  end
+  if not vim.api.nvim_win_is_valid(M.window) then return end
+  local target = cursor_row
+  if not target and previous then
+    for row = 1, #lines do
+      if same(rows[row], previous) then
+        target = row
+        break
+      end
+    end
+  end
+  if not target then
+    target = selected_row
+    for row = 1, #lines do
+      if target then break end
+      if rows[row] and rows[row].workspace then target = row end
+    end
+  end
+  if target then vim.api.nvim_win_set_cursor(M.window, { math.min(target, #lines), 0 }) end
+end
+
+-- Move the cursor to the next or previous row that holds a workspace or session.
+function M.move(direction, count)
+  local row = vim.api.nvim_win_get_cursor(M.window)[1]
+  local total = vim.api.nvim_buf_line_count(M.buffer)
+  for _ = 1, count or 1 do
+    local candidate = row + direction
+    while candidate >= 1 and candidate <= total do
+      local target = rows[candidate]
+      if target and target.workspace and not same(target, rows[row]) then
+        -- Land on the first line of a two-line entry.
+        while candidate > 1 and same(rows[candidate - 1], target) do candidate = candidate - 1 end
+        row = candidate
+        break
+      end
+      candidate = candidate + direction
+    end
+  end
+  vim.api.nvim_win_set_cursor(M.window, { row, 0 })
+end
+
+function M.any_active()
+  for _, workspace in pairs(client.state.workspaces) do
+    if not workspace.archived_at then
+      local status = M.workspace_status(workspace, client.sessions_of(workspace.id))
+      if status == "active" or status == "preparing" then return true end
+    end
+  end
+  return false
+end
+
+function M.tick()
+  frame = frame % #spinner + 1
+  if M.any_active() then M.draw() end
+end
+
+return M

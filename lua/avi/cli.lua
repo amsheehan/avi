@@ -1,0 +1,83 @@
+-- Non-interactive commands: avi new | ls | stop. Run with `nvim -l`.
+vim.opt.runtimepath:prepend(assert(vim.env.AVI_ROOT, "AVI_ROOT is not set"))
+local client = require("avi.client")
+local sidebar = require("avi.ui.sidebar")
+
+-- print() goes to stderr under `nvim -l`; output must be pipeable.
+local function say(line)
+  io.stdout:write(line, "\n")
+end
+
+local function die(message)
+  io.stderr:write("avi: " .. tostring(message) .. "\n")
+  os.exit(1)
+end
+
+local usage = [[
+Usage:
+  avi                         Open the UI in the current directory
+  avi new [options] <prompt>  Start a session in the background
+      --codex | --claude      Agent (default: from config)
+      --model <id>            Model
+      --plan | --ask          Start in plan or ask mode
+      --no-worktree           Work in this checkout instead of a new worktree
+      --base <branch>         Base branch for the worktree
+  avi ls                      List sessions
+  avi stop                    Stop the background process and its dev servers
+]]
+
+local command = arg[1]
+if command == "help" or command == "--help" or command == "-h" then
+  io.stdout:write(usage)
+  os.exit(0)
+end
+local ok, err = client.connect()
+if not ok then die(err) end
+
+if command == "new" then
+  local params = { directory = vim.env.AVI_WORKSPACE or vim.fn.getcwd() }
+  local words, index = {}, 2
+  while arg[index] do
+    local word = arg[index]
+    if word == "--codex" or word == "--claude" then
+      params.provider = word:sub(3)
+    elseif word == "--plan" or word == "--ask" then
+      params.mode = word:sub(3)
+    elseif word == "--no-worktree" then
+      params.worktree = false
+    elseif word == "--model" or word == "--base" then
+      index = index + 1
+      params[word:sub(3)] = arg[index] or die(word .. " needs a value")
+    else
+      words[#words + 1] = word
+    end
+    index = index + 1
+  end
+  params.text = table.concat(words, " ")
+  if vim.trim(params.text) == "" then die("Give a prompt, e.g. avi new \"fix the login redirect\"") end
+  local result, start_error = client.call("start", params)
+  if not result then die(start_error) end
+  say(result.session .. "  started; run `avi` to follow along")
+elseif command == "ls" then
+  client.poll()
+  local workspaces = vim.tbl_values(client.state.workspaces)
+  table.sort(workspaces, function(a, b) return (a.created_at or 0) > (b.created_at or 0) end)
+  for _, workspace in ipairs(workspaces) do
+    if not workspace.archived_at then
+      local sessions = client.sessions_of(workspace.id)
+      local status = sidebar.workspace_status(workspace, sessions)
+      local extra = {}
+      if workspace.branch then extra[#extra + 1] = workspace.branch end
+      if workspace.dev and workspace.dev.url then extra[#extra + 1] = workspace.dev.url end
+      if workspace.pr then extra[#extra + 1] = workspace.pr.url end
+      say(string.format("%-12s %-11s %s  %s", workspace.id, status, workspace.name or "", table.concat(extra, "  ")))
+    end
+  end
+elseif command == "stop" then
+  client.call("shutdown")
+  say("Stopped the avi background process.")
+else
+  io.stderr:write(usage)
+  os.exit(64)
+end
+os.exit(0)

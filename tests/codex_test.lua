@@ -1,0 +1,238 @@
+local t = require("helpers")
+local daemon = require("avi.daemon")
+local T = {}
+
+local function call(method, params)
+  local reply = daemon.call(method, params)
+  if reply.error then error(method .. ": " .. reply.error, 2) end
+  return reply.result
+end
+
+local function setup(settings)
+  daemon._reset()
+  t.defer(daemon._reset)
+  local fake = t.tmp()
+  vim.env.AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex"
+  vim.env.FAKE_CLAUDE_DIR = fake
+  t.write(vim.env.AVI_CONFIG, vim.json.encode(vim.tbl_extend("force", { dev_autostart = false, provider = "codex" }, settings or {})))
+  return fake
+end
+
+local function session(id) return daemon._state().sessions[id] end
+local function items(id, kind)
+  return vim.tbl_filter(function(item) return not kind or item.type == kind end, daemon._transcript(id).items)
+end
+local function idle(id)
+  t.wait(function()
+    local s = session(id)
+    return s and s.agent ~= "active" and s.agent ~= "not_started" and #s.queue == 0
+  end, 10000, "session did not settle: " .. vim.inspect(session(id)))
+end
+local function log(fake)
+  local list = {}
+  for line in (t.read(fake .. "/codex.jsonl") or ""):gmatch("[^\n]+") do list[#list + 1] = vim.json.decode(line) end
+  return list
+end
+local function last_text(id)
+  local list = items(id, "assistant")
+  return list[#list] and list[#list].text
+end
+
+function T.a_turn_streams_text_tools_todos_and_usage()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "hi" })
+  local id = started.session
+  idle(id)
+  local s = session(id)
+  t.eq("done", s.agent)
+  t.eq("Codex says hi", s.name)
+  t.eq("Hello from Codex", last_text(id))
+  t.eq(120, s.context_tokens)
+  t.eq(400000, s.context_window)
+  t.eq(100, s.usage.input)
+  t.eq("Edit", items(id, "tool")[1].name)
+  t.eq({ "a.txt" }, items(id, "tool")[1].input.files)
+  t.eq({ text = "Fix", status = "in_progress" }, items(id, "todos")[1].todos[2])
+  local start = log(fake)[1]["thread/start"]
+  t.eq("workspace-write", start.sandbox)
+  t.eq("on-request", start.approvalPolicy)
+  t.match("avi%-title", start.developerInstructions)
+  t.eq(session(id).cwd, start.cwd)
+  local ws = daemon._state().workspaces[started.workspace]
+  t.eq({ ws.repository .. "/.git" }, start.config["sandbox_workspace_write.writable_roots"],
+    "the sandbox may write the main repository's git data, or commits fail in a worktree")
+  t.match("silently save your work", start.developerInstructions)
+
+  call("send", { session = id, text = "ECHO again" })
+  idle(id)
+  t.eq("PROMPT[ECHO again]", last_text(id))
+  t.eq(2, #vim.tbl_filter(function(entry) return entry.turn end, log(fake)), "one app-server serves both turns")
+end
+
+function T.command_approval_accept_session_and_decline()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "CMD" })
+  local id = started.session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  local request = session(id).requests[1]
+  t.eq("approval", request.kind)
+  t.eq("touch made.txt", request.detail.command)
+  call("respond", { session = id, request = request.id, response = { decision = "allow_session" } })
+  idle(id)
+  t.eq("Ran it (acceptForSession)", last_text(id))
+  t.eq("done", items(id, "tool")[1].status)
+  t.eq(0, items(id, "tool")[1].exit_code)
+
+  call("send", { session = id, text = "CMD" })
+  t.wait(function() return #session(id).requests == 1 end)
+  call("respond", { session = id, request = session(id).requests[1].id, response = { decision = "deny" } })
+  idle(id)
+  t.eq("Declined", last_text(id))
+  t.eq("error", items(id, "tool")[1].status)
+end
+
+function T.declining_with_feedback_steers_the_turn()
+  setup()
+  vim.env.FAKE_CODEX_WAIT_AFTER_DECLINE = "1"
+  t.defer(function() vim.env.FAKE_CODEX_WAIT_AFTER_DECLINE = nil end)
+  local started = call("start", { directory = t.repo(), text = "CMD" })
+  local id = started.session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  call("send", { session = id, text = "use mkdir instead" })
+  idle(id)
+  t.eq("STEERED[use mkdir instead]", last_text(id))
+end
+
+function T.questions_are_answered_by_id()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "ASK" })
+  local id = started.session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  local request = session(id).requests[1]
+  t.eq("question", request.kind)
+  call("respond", { session = id, request = request.id, response = { answers = { ["Red or blue?"] = "Blue" } } })
+  idle(id)
+  t.eq("You chose Blue", last_text(id))
+end
+
+function T.interrupt_and_native_steer()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "SLOW" })
+  local id = started.session
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  call("send", { session = id, text = "go left", steer = true })
+  idle(id)
+  t.eq("STEERED[go left]", last_text(id))
+  t.eq("go left", items(id, "user")[2].text)
+
+  os.remove(fake .. "/slow-started")
+  call("send", { session = id, text = "SLOW" })
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  call("interrupt", { session = id })
+  t.wait(function() return session(id).agent == "stopped" end)
+end
+
+function T.failure_and_missing_thread_recovery()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "ECHO one" })
+  local id = started.session
+  idle(id)
+  call("send", { session = id, text = "FAIL" })
+  t.wait(function() return session(id).agent == "failed" end)
+  t.eq("model exploded", session(id).error)
+
+  -- Changing a setting restarts the app-server; the saved thread has vanished.
+  local thread = session(id).tool_session_id
+  os.remove(fake .. "/" .. thread)
+  call("session_update", { session = id, fields = { permission = "auto" } })
+  call("send", { session = id, text = "ECHO two" })
+  idle(id)
+  t.eq("done", session(id).agent)
+  t.match("<conversation%-history>.*User: ECHO one.*ECHO two%]", last_text(id))
+  t.ok(session(id).tool_session_id ~= thread)
+  local starts = vim.tbl_filter(function(entry) return entry["thread/start"] end, log(fake))
+  t.eq("danger-full-access", starts[#starts]["thread/start"].sandbox)
+  t.eq("never", starts[#starts]["thread/start"].approvalPolicy)
+end
+
+function T.modes_use_prompt_prefixes_and_a_read_only_sandbox()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "ECHO q", mode = "ask" })
+  idle(started.session)
+  t.match("PROMPT%[Do NOT modify any files", last_text(started.session))
+  t.eq("read-only", log(fake)[1]["thread/start"].sandbox)
+  call("session_update", { session = started.session, fields = { mode = "plan" } })
+  call("send", { session = started.session, text = "ECHO p" })
+  idle(started.session)
+  t.match("PROMPT%[Before implementing, first create a detailed plan", last_text(started.session))
+end
+
+function T.switching_from_claude_to_codex_replays_the_conversation()
+  setup({ provider = "claude" })
+  vim.env.AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude"
+  local started = call("start", { directory = t.repo(), text = "ECHO from claude" })
+  local id = started.session
+  idle(id)
+  call("session_update", { session = id, fields = { provider = "codex" } })
+  call("send", { session = id, text = "ECHO from codex" })
+  idle(id)
+  t.match("^PROMPT%[<conversation%-history>.*User: ECHO from claude.*ECHO from codex%]$", last_text(id))
+end
+
+function T.codex_text_mentioning_the_title_tag_and_errors_reported_once()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "TITLEDOC" })
+  local id = started.session
+  idle(id)
+  t.match("Put it first in a reply%.$", last_text(id))
+  call("send", { session = id, text = "ERRNOTE" })
+  t.wait(function() return session(id).agent == "failed" end)
+  local errors = vim.tbl_filter(function(item) return item.level == "error" end, items(id, "notice"))
+  t.eq(1, #errors, vim.inspect(errors))
+  t.eq("usage limit reached", errors[1].text)
+end
+
+function T.switching_to_codex_after_a_long_non_ascii_message()
+  setup({ provider = "claude" })
+  vim.env.AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude"
+  local started = call("start", { directory = t.repo(), text = "ECHO " .. string.rep("é", 7000) })
+  local id = started.session
+  idle(id)
+  call("session_update", { session = id, fields = { provider = "codex" } })
+  call("send", { session = id, text = "ECHO from codex" })
+  idle(id)
+  t.eq("done", session(id).agent, tostring(session(id).error))
+end
+
+function T.a_steer_that_arrives_as_the_turn_ends_still_runs()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "ECHO one" })
+  local id = started.session
+  t.wait(function() return session(id).agent == "active" end)
+  call("send", { session = id, text = "ECHO steer", steer = true })
+  t.wait(function() return session(id).agent ~= "active" end)
+  vim.wait(2500)
+  local s = session(id)
+  local replies = vim.tbl_map(function(item) return item.text:match("PROMPT%[(.-)%]") or item.text end, items(id, "assistant"))
+  t.eq(0, #s.queue, "the steered message is stranded in the queue; replies: " .. vim.inspect(replies))
+  t.eq(nil, s.steering, "a stale steering flag would make the next interrupt drain the queue")
+  t.eq({ "ECHO one", "ECHO steer" }, replies)
+end
+
+function T.a_steer_pending_when_its_session_is_closed_does_not_start_a_turn()
+  setup()
+  local started = call("start", { directory = t.repo() })
+  local ws = daemon._state().workspaces[started.workspace]
+  t.wait(function() return ws.status == "ready" end)
+  call("session_create", { workspace = ws.id })
+  local stale = session(started.session)
+  call("send", { session = stale.id, text = "SLOW" })
+  call("send", { session = stale.id, text = "ECHO steer", steer = true })
+  call("session_delete", { session = stale.id })
+  vim.wait(3000, function() return false end, 50)
+  t.eq(nil, session(stale.id))
+  t.ok(stale.agent ~= "active", "a turn was started for a session that no longer exists")
+  t.eq(nil, vim.uv.fs_stat(vim.env.AVI_STATE_DIR .. "/transcripts/" .. stale.id .. ".jsonl"), "its transcript came back")
+end
+
+return T

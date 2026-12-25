@@ -1,0 +1,342 @@
+-- Codex adapter. One `codex app-server` process per session holds the thread;
+-- it is started on the first send and closed by the daemon when idle.
+local common = require("avi.provider.common")
+local rpc = require("avi.rpc")
+local M = {}
+M.__index = M
+
+function M.new(session, hooks)
+  return setmetatable({ session = session, hooks = hooks, requests = {}, filters = {}, texts = {} }, M)
+end
+
+local statuses = { inProgress = "running", completed = "done", failed = "error", declined = "error" }
+
+function M.thread_params(session)
+  local params = {
+    threadId = session.tool_session_id, cwd = session.cwd,
+    model = session.model ~= "" and session.model or nil,
+    approvalPolicy = "on-request", sandbox = "workspace-write",
+    developerInstructions = session.instructions or common.title_instruction,
+  }
+  if session.git_dir then
+    -- A worktree's git data lives in the main repository; without this the
+    -- sandbox blocks every commit.
+    params.config = { ["sandbox_workspace_write.writable_roots"] = { session.git_dir } }
+  end
+  if session.mode == "ask" then
+    params.sandbox = "read-only"
+  elseif session.permission == "auto" then
+    params.approvalPolicy, params.sandbox = "never", "danger-full-access"
+  end
+  return params
+end
+
+function M:text(id, kind, text, parent, final)
+  if kind == "assistant" then
+    if final then
+      local clean, title = common.strip_title(text)
+      if title then self.hooks.session({ title = title }) end
+      if vim.trim(clean) ~= "" then self.hooks.item({ id = id, type = kind, text = clean, parent = parent }) end
+      return
+    end
+    self.filters[id] = self.filters[id] or common.title_filter()
+    local title
+    text, title = self.filters[id](text)
+    if title then self.hooks.session({ title = title }) end
+  elseif final then
+    if vim.trim(text) ~= "" then self.hooks.item({ id = id, type = kind, text = text, parent = parent }) end
+    return
+  end
+  if text ~= "" then self.hooks.delta(id, kind, text, parent) end
+end
+
+function M:thread_item(item, completed)
+  local kind = item.type
+  if kind == "agentMessage" then
+    if completed then self:text(item.id, "assistant", item.text or "", nil, true) end
+  elseif kind == "plan" then
+    if completed then self:text(item.id, "plan", item.text or "", nil, true) end
+  elseif kind == "reasoning" then
+    local summary = type(item.summary) == "table" and table.concat(item.summary, "\n\n") or ""
+    if completed and summary ~= "" then self:text(item.id, "thinking", summary, nil, true) end
+  elseif kind == "commandExecution" then
+    local output = type(item.aggregatedOutput) == "string" and item.aggregatedOutput or nil
+    self.hooks.item({
+      id = item.id, type = "tool", name = "Bash", input = { command = item.command },
+      output = output and common.trim(output), status = statuses[item.status] or "running",
+      exit_code = type(item.exitCode) == "number" and item.exitCode or nil,
+    })
+  elseif kind == "fileChange" then
+    local files, diffs = {}, {}
+    for _, change in ipairs(item.changes or {}) do
+      files[#files + 1] = change.path
+      if type(change.diff) == "string" then diffs[#diffs + 1] = change.path .. "\n" .. change.diff end
+    end
+    self.hooks.item({
+      id = item.id, type = "tool", name = "Edit", input = { files = files },
+      output = common.trim(table.concat(diffs, "\n")), status = statuses[item.status] or "running",
+    })
+  elseif kind == "mcpToolCall" or kind == "dynamicToolCall" then
+    self.hooks.item({
+      id = item.id, type = "tool", name = (item.server and (item.server .. "/") or "") .. tostring(item.tool),
+      input = common.trim(item.arguments ~= vim.NIL and item.arguments or {}),
+      status = statuses[item.status] or "running",
+    })
+  elseif kind == "webSearch" then
+    self.hooks.item({
+      id = item.id, type = "tool", name = "WebSearch", input = { query = item.query },
+      status = completed and "done" or "running",
+    })
+  elseif kind == "contextCompaction" then
+    self.hooks.item({ id = item.id, type = "notice", text = "Context compacted" })
+  end
+end
+
+local approvals = {
+  ["item/commandExecution/requestApproval"] = "Command",
+  ["item/fileChange/requestApproval"] = "File change",
+  ["item/permissions/requestApproval"] = "Permissions",
+}
+
+function M:server_request(message)
+  local method, params = message.method, message.params or {}
+  local pending
+  if approvals[method] then
+    local detail = {}
+    for _, key in ipairs({ "command", "cwd", "reason" }) do
+      if type(params[key]) == "string" then detail[key] = params[key] end
+    end
+    pending = { kind = "approval", title = approvals[method], tool = approvals[method], detail = detail }
+    if method == "item/permissions/requestApproval" then pending.permissions = params.permissions end
+  elseif method == "item/tool/requestUserInput" then
+    local questions = {}
+    for _, question in ipairs(params.questions or {}) do
+      questions[#questions + 1] = {
+        id = question.id, header = question.header, question = question.question,
+        options = question.options ~= vim.NIL and question.options or {},
+      }
+    end
+    pending = { kind = "question", title = "Question", questions = questions }
+  else
+    self.client:send({ id = message.id, error = { code = -32601, message = "Unsupported avi request: " .. method } })
+    return
+  end
+  pending.id, pending.rpc_id, pending.method = "codex-" .. tostring(message.id), message.id, method
+  self.requests[pending.id] = pending
+  self.hooks.request(pending)
+end
+
+function M:respond(request, response)
+  if not self.requests[request.id] or not self.client then return false end
+  local allow = response.decision == "allow" or response.decision == "allow_session"
+  local result
+  if request.kind == "question" then
+    local answers = {}
+    for _, question in ipairs(request.questions) do
+      local answer = response.answers and response.answers[question.question] or response.message or ""
+      answers[question.id] = { answers = { answer } }
+    end
+    result = { answers = answers }
+  elseif request.method == "item/permissions/requestApproval" then
+    result = { permissions = allow and request.permissions or vim.empty_dict(),
+      scope = response.decision == "allow_session" and "session" or "turn" }
+  else
+    result = { decision = response.decision == "allow_session" and "acceptForSession" or allow and "accept" or "decline" }
+  end
+  self.requests[request.id] = nil
+  local sent = self.client:send({ id = request.rpc_id, result = result })
+  -- Codex has no "decline with a reason", so follow up with the feedback.
+  if sent and not allow and request.kind == "approval" and response.message and self.turn then
+    self:steer({ text = response.message }, function() end)
+  end
+  return sent
+end
+
+function M:notification(message)
+  local method, params = message.method, message.params or {}
+  if params.threadId and params.threadId ~= self.session.tool_session_id then return end
+  if method == "item/started" or method == "item/completed" then
+    self:thread_item(params.item, method == "item/completed")
+  elseif method == "item/agentMessage/delta" then
+    self:text(params.itemId, "assistant", params.delta or "")
+  elseif method == "item/plan/delta" then
+    self:text(params.itemId, "plan", params.delta or "")
+  elseif method == "item/reasoning/summaryTextDelta" then
+    self:text(params.itemId, "thinking", params.delta or "")
+  elseif method == "turn/plan/updated" then
+    local todos = {}
+    for _, step in ipairs(params.plan or {}) do
+      local status = step.status == "inProgress" and "in_progress" or step.status
+      todos[#todos + 1] = { text = step.step, status = status }
+    end
+    self.hooks.item({ id = "todos", type = "todos", todos = todos })
+  elseif method == "thread/tokenUsage/updated" then
+    local usage = params.tokenUsage or {}
+    local total, last = usage.total or {}, usage.last or {}
+    self.hooks.session({
+      usage = {
+        input = total.inputTokens or 0, output = total.outputTokens or 0,
+        cache_read = total.cachedInputTokens or 0, cache_write = total.cacheWriteInputTokens or 0,
+      },
+      context_tokens = last.totalTokens,
+      context_window = type(usage.modelContextWindow) == "number" and usage.modelContextWindow or nil,
+    })
+  elseif method == "serverRequest/resolved" then
+    local id = "codex-" .. tostring(params.requestId)
+    if self.requests[id] then
+      self.requests[id] = nil
+      self.hooks.resolved(id)
+    end
+  elseif method == "turn/started" then
+    self.turn = params.turn.id
+  elseif method == "turn/completed" then
+    self:finish(params.turn)
+  end
+end
+
+function M:finish(turn)
+  if not self.running then return end
+  self.running, self.turn = false, nil
+  for id in pairs(self.requests) do self.hooks.resolved(id) end
+  self.requests = {}
+  local err = type(turn.error) == "table" and turn.error.message or nil
+  if turn.status == "interrupted" then
+    self.hooks.done({ status = "interrupted" })
+  elseif turn.status == "failed" or err then
+    self.hooks.done({ status = "failed", error = err or "The turn failed." })
+  else
+    self.hooks.done({ status = "done" })
+  end
+end
+
+-- Start the app-server and open the thread, then call back.
+function M:ensure(callback)
+  if self.ready then return callback() end
+  self.waiting = self.waiting or {}
+  table.insert(self.waiting, callback)
+  if self.client then return end
+  local function settle(err)
+    local waiting = self.waiting or {}
+    self.waiting = nil
+    if err and self.client then
+      local failed = self.client
+      self.client = nil
+      vim.fn.jobstop(failed.job)
+    end
+    for _, waiter in ipairs(waiting) do waiter(err) end
+  end
+  local client, start_error
+  client, start_error = rpc.start(self.session.cwd, function(_, message)
+    local ok, err = xpcall(function()
+      if message.id ~= nil then self:server_request(message) else self:notification(message) end
+    end, debug.traceback)
+    if not ok then self.hooks.item({ type = "notice", level = "error", text = "avi: " .. err }) end
+  end, function(code, stderr)
+    if self.client ~= client then return end
+    local was_ready = self.ready
+    self.client, self.ready = nil, false
+    local text = "Codex app-server exited (" .. code .. "). " .. stderr
+    if not was_ready then return settle(text) end
+    if self.running then self:finish({ status = "failed", error = { message = text } }) end
+  end)
+  if not client then return settle(start_error) end
+  self.client = client
+  client:request("initialize", { clientInfo = { name = "avi", version = "0.2.0" } }, function(_, init_error)
+    if init_error then return settle(init_error.message) end
+    client:send({ method = "initialized" })
+    local params = M.thread_params(self.session)
+    local function opened(result, thread_error)
+      if thread_error then
+        if params.threadId then
+          -- The saved thread is gone: start fresh and let the daemon replay history.
+          params.threadId = nil
+          self.hooks.session({ tool_session_id = false })
+          self.lost_thread = true
+          return client:request("thread/start", params, opened)
+        end
+        return settle(thread_error.message)
+      end
+      self.session.tool_session_id = result.thread.id
+      self.hooks.session({ tool_session_id = result.thread.id })
+      self.ready = true
+      settle()
+    end
+    client:request(params.threadId and "thread/resume" or "thread/start", params, opened)
+  end)
+end
+
+local function turn_input(session, input)
+  local parts = vim.list_extend({}, input.parts or {})
+  local text = input.text or ""
+  if not text:match("^/") and common.mode_prefix[session.mode] then text = common.mode_prefix[session.mode] .. text end
+  text = (input.history or "") .. text
+  if text ~= "" then table.insert(parts, 1, { type = "text", text = text }) end
+  return parts
+end
+
+function M:send(input)
+  if self.running then return false, "A turn is already running" end
+  if vim.fn.executable(vim.env.AVI_CODEX or "codex") ~= 1 then return false, "Codex is not installed (`codex` not found)." end
+  self.running, self.filters = true, {}
+  self.token = (self.token or 0) + 1
+  self:ensure(function(err)
+    if err then
+      self.running = false
+      return self.hooks.done({ status = "failed", error = err })
+    end
+    if self.lost_thread then
+      self.lost_thread = nil
+      self.running = false
+      return self.hooks.done({ status = "failed", error = "The saved Codex thread is gone.", resume_failed = true })
+    end
+    self.client:request("turn/start", {
+      threadId = self.session.tool_session_id,
+      effort = self.session.effort ~= "" and self.session.effort or nil,
+      input = turn_input(self.session, input),
+    }, function(_, turn_error)
+      if turn_error and self.running then
+        self.running = false
+        self.hooks.done({ status = "failed", error = turn_error.message })
+      end
+    end)
+  end)
+  return true
+end
+
+function M:steer(input, callback, attempt, token)
+  attempt, token = attempt or 1, token or self.token
+  -- A retry must not land on a later turn than the one it was meant for.
+  if token ~= self.token then return callback(false) end
+  if self.running and not self.turn and attempt <= 15 then
+    -- The turn was just requested and its id has not arrived yet.
+    return vim.defer_fn(function() self:steer(input, callback, attempt + 1, token) end, 100)
+  end
+  if not self.turn or not self.client then return callback(false) end
+  self.client:request("turn/steer", {
+    threadId = self.session.tool_session_id, expectedTurnId = self.turn, input = turn_input({}, input),
+  }, function(_, err) callback(not err) end)
+end
+
+function M:interrupt(token)
+  token = token or self.token
+  if not self.client or not self.running or token ~= self.token then return end
+  if not self.turn then
+    -- Not started yet: retry once the turn id is known.
+    return vim.defer_fn(function() self:interrupt(token) end, 200)
+  end
+  self.client:request("turn/interrupt", { threadId = self.session.tool_session_id, turnId = self.turn }, function() end)
+end
+
+function M:busy()
+  return self.running == true
+end
+
+function M:close()
+  if self.client then
+    local client = self.client
+    self.client, self.ready = nil, false
+    vim.fn.jobstop(client.job)
+  end
+end
+
+return M

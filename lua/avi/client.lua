@@ -1,0 +1,212 @@
+-- The UI's connection to the background daemon: starts it if needed, calls
+-- its API, and polls for state and transcript changes.
+local util = require("avi.util")
+local M = {}
+
+M.state = { workspaces = {}, sessions = {} }
+M.transcripts = {} -- session id -> { items, index, cursor }
+M.on_state = function() end
+M.on_transcript = function() end -- (session id, changed item ids or nil for a reset)
+
+local channel, rev, timer, failed
+local watching = {}
+local in_process = vim.env.AVI_INPROCESS == "1"
+
+local function socket_path()
+  local uid = vim.uv.os_get_passwd().uid
+  local directory = "/tmp/avi-" .. uid
+  vim.uv.fs_mkdir(directory, 448)
+  local stat = vim.uv.fs_lstat(directory)
+  if not stat or stat.type ~= "directory" or stat.uid ~= uid or bit.band(stat.mode, 63) ~= 0 then
+    return nil, "avi needs a private socket directory at " .. directory
+  end
+  return directory .. "/" .. vim.fn.sha256(util.state_dir()):sub(1, 24) .. ".sock"
+end
+
+local function launch(path)
+  os.remove(path)
+  local script = "vim.opt.runtimepath:prepend(vim.env.AVI_ROOT); require('avi.daemon').run()"
+  local log = util.mkdir(util.state_dir()) .. "/daemon.log"
+  local out = vim.uv.fs_open(log, "a", 384)
+  local handle = vim.uv.spawn(vim.v.progpath, {
+    args = { "--headless", "-u", "NONE", "-i", "NONE", "--listen", path, "-c", "lua " .. script },
+    cwd = util.state_dir(), detached = true, stdio = { nil, out, out },
+  }, function() end)
+  if out then vim.uv.fs_close(out) end
+  if handle then handle:unref() end
+  return handle ~= nil
+end
+
+local function raw_call(method, params)
+  if in_process then return require("avi.daemon").call(method, params) end
+  if not channel then return { error = "Not connected to the avi background process." } end
+  local ok, reply = pcall(vim.rpcrequest, channel, "nvim_exec_lua",
+    "return require('avi.daemon').call(...)", { method, params or vim.empty_dict() })
+  if not ok then
+    pcall(vim.fn.chanclose, channel)
+    channel = nil
+    return { error = "Lost the avi background process." }
+  end
+  return reply
+end
+
+-- Call a daemon method. Returns result, or nil plus an error (and details).
+function M.call(method, params)
+  local reply = raw_call(method, params)
+  if type(reply) ~= "table" then return nil, "Bad reply from the avi background process." end
+  if reply.error then return nil, reply.error, reply end
+  return reply.result == nil and true or reply.result
+end
+
+local function connect_channel(path)
+  local ok, id = pcall(vim.fn.sockconnect, "pipe", path, { rpc = true })
+  if ok and id > 0 then
+    channel = id
+    return true
+  end
+  return false
+end
+
+-- Connect, starting the daemon when none is running. A daemon left over from
+-- older avi code is replaced as soon as it has no work in flight.
+function M.connect()
+  if in_process then return true end
+  local path, err = socket_path()
+  if not path then return false, err end
+  if not connect_channel(path) then
+    if not launch(path) then return false, "Could not start the avi background process." end
+    if not vim.wait(5000, function() return connect_channel(path) end, 50) then
+      return false, "The avi background process did not start. See " .. util.state_dir() .. "/daemon.log"
+    end
+  end
+  local hello = M.call("hello")
+  if hello and hello.version ~= require("avi.daemon").version() then
+    local busy = M.call("busy")
+    if busy == false then
+      M.call("shutdown")
+      pcall(vim.fn.chanclose, channel)
+      channel = nil
+      -- Wait for the old process to be gone, so it cannot unlink the new socket.
+      vim.wait(10000, function() return vim.uv.kill(hello.pid, 0) ~= 0 end, 50)
+      if not launch(path) or not vim.wait(5000, function() return connect_channel(path) end, 50) then
+        return false, "Could not restart the avi background process."
+      end
+    else
+      M.stale = true
+    end
+  end
+  return true
+end
+
+local function apply_transcript(id, update)
+  local data = M.transcripts[id]
+  if update.reset or not data then
+    data = { items = update.items or {}, index = {}, cursor = update.cursor }
+    for position, item in ipairs(data.items) do data.index[item.id] = position end
+    M.transcripts[id] = data
+    return M.on_transcript(id, nil)
+  end
+  local changed, seen = {}, {}
+  for _, op in ipairs(update.ops or {}) do
+    local item_id
+    if op.item then
+      item_id = op.item.id
+      local position = data.index[item_id]
+      if position then
+        data.items[position] = op.item
+      else
+        data.items[#data.items + 1] = op.item
+        data.index[item_id] = #data.items
+      end
+    elseif op.delta then
+      item_id = op.delta.id
+      local item = data.items[data.index[item_id]]
+      if item then item.text = (item.text or "") .. op.delta.text end
+    end
+    if item_id and not seen[item_id] then
+      seen[item_id] = true
+      changed[#changed + 1] = item_id
+    end
+  end
+  data.cursor = update.cursor
+  M.on_transcript(id, changed)
+end
+
+function M.poll()
+  if failed then return end
+  local cursors = {}
+  for id in pairs(watching) do
+    local data = M.transcripts[id]
+    cursors[id] = data and data.cursor or vim.NIL
+  end
+  local result, err = M.call("poll", { rev = rev or 0, cursors = next(cursors) and cursors or nil })
+  if not result and not in_process and not channel then
+    -- The background process exited (it does after a while with no UI, for
+    -- example while avi is suspended). Start it again and reload everything.
+    if M.connect() then
+      rev = nil
+      for id in pairs(watching) do
+        M.transcripts[id] = nil
+        cursors[id] = vim.NIL
+      end
+      result, err = M.call("poll", { rev = 0, cursors = next(cursors) and cursors or nil })
+    end
+  end
+  if not result then
+    failed = true
+    vim.notify("avi: " .. tostring(err) .. " Restart avi to reconnect.", vim.log.levels.ERROR)
+    return
+  end
+  rev = result.rev
+  if result.state then
+    M.state = result.state
+    M.state.workspaces, M.state.sessions = M.state.workspaces or {}, M.state.sessions or {}
+    M.on_state()
+  end
+  for id, update in pairs(result.transcripts or {}) do apply_transcript(id, update) end
+end
+
+function M.watch(id)
+  watching[id] = true
+end
+
+function M.unwatch(id)
+  watching[id] = nil
+  M.transcripts[id] = nil
+end
+
+function M.start_polling(interval)
+  M.poll()
+  timer = vim.uv.new_timer()
+  timer:start(interval or 100, interval or 100, vim.schedule_wrap(function()
+    local ok, err = pcall(M.poll)
+    if not ok then vim.notify("avi: " .. tostring(err), vim.log.levels.ERROR) end
+  end))
+end
+
+function M.stop()
+  if timer then
+    timer:stop()
+    timer:close()
+    timer = nil
+  end
+end
+
+function M.sessions_of(workspace_id)
+  local list = {}
+  for _, session in pairs(M.state.sessions) do
+    if session.workspace == workspace_id then list[#list + 1] = session end
+  end
+  table.sort(list, function(a, b)
+    return a.created_at < b.created_at or (a.created_at == b.created_at and a.id < b.id)
+  end)
+  return list
+end
+
+function M._reset()
+  M.stop()
+  M.state, M.transcripts = { workspaces = {}, sessions = {} }, {}
+  rev, failed, watching = nil, nil, {}
+end
+
+return M

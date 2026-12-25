@@ -1,0 +1,628 @@
+local t = require("helpers")
+vim.env.AVI_INPROCESS = "1"
+vim.o.columns, vim.o.lines = 140, 45
+local daemon = require("avi.daemon")
+local client = require("avi.client")
+local chat = require("avi.ui.chat")
+local sidebar = require("avi.ui.sidebar")
+local changes = require("avi.ui.changes")
+local avi = require("avi")
+local T = {}
+local started = false
+
+-- Over RPC every reply is a copy; in-process it would be the daemon's live
+-- tables, which hides bugs that come from holding a stale snapshot.
+do
+  local raw = daemon.call
+  daemon.call = function(method, params) return vim.deepcopy(raw(method, params and vim.deepcopy(params))) end
+end
+
+local function keys(text)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(text, true, false, true), "x", false)
+end
+
+local function setup(settings)
+  daemon._reset()
+  client._reset()
+  t.defer(function()
+    client._reset()
+    daemon._reset()
+  end)
+  local fake = t.tmp()
+  vim.env.AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude"
+  vim.env.AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex"
+  vim.env.FAKE_CLAUDE_DIR = fake
+  vim.env.AVI_SOCKET = "avi-test-" .. vim.fn.getpid()
+  t.write(vim.env.AVI_CONFIG, vim.json.encode(vim.tbl_extend("force", { dev_autostart = false, notify = false }, settings or {})))
+  local repo = t.repo({ ["src/app.lua"] = "local a = 1\nreturn a\n" })
+  vim.env.AVI_WORKSPACE = repo
+  if started then
+    vim.cmd("silent! only!")
+    for _, buffer in ipairs(vim.api.nvim_list_bufs()) do pcall(vim.api.nvim_buf_delete, buffer, { force = true }) end
+    for name in pairs(package.loaded) do
+      if name:match("^avi%.ui") or name == "avi" then package.loaded[name] = nil end
+    end
+    chat, sidebar, changes, avi = require("avi.ui.chat"), require("avi.ui.sidebar"), require("avi.ui.changes"), require("avi")
+  end
+  started = true
+  avi.setup()
+  vim.wait(50)
+  return repo, fake
+end
+
+local function buffer_text(buffer)
+  return table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n")
+end
+local function transcript() return buffer_text(chat.active().transcript) end
+local function sidebar_text() return buffer_text(sidebar.buffer) end
+local function session(id) return client.state.sessions[id] end
+local function type_prompt(text)
+  local view = chat.active()
+  vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, vim.split(text, "\n"))
+end
+local function send(text)
+  type_prompt(text)
+  chat._send(chat.active())
+end
+local function settled(id)
+  t.wait(function()
+    local s = session(id)
+    return s and s.agent ~= "active" and s.agent ~= "not_started" and #s.queue == 0
+  end, 10000, "session did not settle")
+  vim.wait(250)
+end
+local function active_id()
+  return t.wait(function() return chat.active() and chat.active().id end, 5000, "no session opened")
+end
+
+function T.new_session_from_a_draft_streams_into_the_transcript()
+  setup()
+  t.match("No sessions yet", sidebar_text())
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("n")
+  local view = chat.active()
+  t.ok(view.draft, "n opens a draft")
+  t.match("Write a prompt below", transcript())
+  local _, composer = chat.windows()
+  t.match("new worktree", vim.wo[vim.fn.bufwinid(view.transcript)].winbar)
+  t.match("code", vim.wo[composer].winbar)
+  send("hello")
+  local id = active_id()
+  settled(id)
+  local text = transcript()
+  t.match("┃ hello", text)
+  t.match("Hello there", text)
+  t.ok(not text:find("avi-title", 1, true))
+  t.match("Friendly greeting", sidebar_text())
+  local workspace = client.state.workspaces[session(id).workspace]
+  t.match("\n   " .. workspace.slug, sidebar_text(), "the workspace slug is shown under its name")
+  t.wait(function()
+    return vim.wo[vim.fn.bufwinid(chat.active().transcript)].winbar:find("%-friendly%-gre")
+  end, 3000, "the renamed branch reaches the header")
+  t.eq("", buffer_text(chat.active().composer))
+  t.match("Friendly greeting", vim.wo[vim.fn.bufwinid(chat.active().transcript)].winbar)
+  t.wait(function() return session(id).unread ~= true end, 3000, "viewing a session marks it read")
+end
+
+function T.tools_expand_and_collapse_and_prompts_can_be_jumped()
+  setup()
+  avi.new_session()
+  send("TOOLS")
+  local id = active_id()
+  settled(id)
+  local text = transcript()
+  t.match("Explored  ls %-la", text)
+  t.match("Agent  Explore: Explore the code  · 1 step", text)
+  t.ok(not text:find("child says hi", 1, true), "subagent output is folded away")
+  t.ok(not text:find("README.md", 1, true), "tool output is collapsed")
+  local view = chat.active()
+  local window = vim.fn.bufwinid(view.transcript)
+  vim.api.nvim_set_current_win(window)
+  local lines = vim.api.nvim_buf_get_lines(view.transcript, 0, -1, false)
+  for index, line in ipairs(lines) do
+    if line:find("Explored", 1, true) then vim.api.nvim_win_set_cursor(window, { index, 0 }) end
+  end
+  keys("<CR>")
+  t.match("%$ ls %-la\n%s+README.md", transcript())
+  keys("<CR>")
+  t.ok(not transcript():find("README.md", 1, true))
+  for index, line in ipairs(vim.api.nvim_buf_get_lines(view.transcript, 0, -1, false)) do
+    if line:find("Agent  Explore", 1, true) then vim.api.nvim_win_set_cursor(window, { index, 0 }) end
+  end
+  keys("<CR>")
+  t.match("Read  /x/y.lua", transcript())
+  t.match("child says hi", transcript())
+  chat.focus_composer()
+  send("ECHO second")
+  settled(id)
+  vim.api.nvim_set_current_win(window)
+  vim.api.nvim_win_set_cursor(window, { 1, 0 })
+  keys("]]")
+  t.match("┃ ECHO second", vim.api.nvim_get_current_line())
+  keys("[[")
+  t.match("┃ TOOLS", vim.api.nvim_get_current_line())
+end
+
+function T.approval_request_is_shown_and_answered_from_the_picker()
+  setup({ permission = "ask" })
+  avi.new_session()
+  send("WRITE")
+  local id = active_id()
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  vim.wait(200)
+  t.match("Approval needed: Write", transcript())
+  t.match("written.txt", transcript())
+  local _, composer = chat.windows()
+  t.match("Approval needed", vim.wo[composer].winbar)
+  t.match(" %? ", sidebar_text())
+  chat._answer(chat.active())
+  t.match("y  Allow once", buffer_text(vim.api.nvim_get_current_buf()))
+  keys("y")
+  settled(id)
+  t.match("Wrote the file", transcript())
+  t.ok(not transcript():find("Approval needed", 1, true))
+  t.match("Write  written.txt  %+1", transcript())
+end
+
+function T.questions_and_plans_are_answered_in_floats()
+  setup()
+  avi.new_session()
+  send("ASK")
+  local id = active_id()
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  vim.wait(200)
+  t.match("%? Color: Red or blue%?", transcript())
+  t.match("2%. Blue  — cool", transcript())
+  chat._answer(chat.active())
+  keys("2")
+  settled(id)
+  t.match("You chose Blue", transcript())
+  t.match("→ Blue", transcript())
+
+  chat.focus_composer()
+  keys("<S-Tab>")
+  t.eq("plan", session(id).mode)
+  send("PLAN")
+  t.wait(function() return #session(id).requests == 1 end)
+  vim.wait(200)
+  t.match("╭─ Plan  · awaiting review", transcript())
+  t.match("│ 1%. Do the thing", transcript())
+  t.match("Plan ready for review", transcript())
+  send("more tests please")
+  settled(id)
+  t.match("Revising: Please revise the plan: more tests please", transcript())
+  t.match("Plan  · revision requested", transcript())
+end
+
+function T.queue_is_visible_and_editable_while_the_agent_works()
+  local _, fake = setup()
+  avi.new_session()
+  send("SLOW")
+  local id = active_id()
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  send("ECHO queued one")
+  send("ECHO queued two")
+  vim.wait(200)
+  t.eq(2, #session(id).queue)
+  t.match("Queued %(2%)", transcript())
+  t.match("1%. ECHO queued one", transcript())
+  t.match("is working", transcript())
+  local _, composer = chat.windows()
+  t.match("2 queued", vim.wo[composer].winbar)
+  client.call("queue_set", { session = id, queue = { { text = "ECHO only" } } })
+  client.call("interrupt", { session = id })
+  t.wait(function() return session(id).agent == "stopped" end)
+  vim.wait(200)
+  t.match("Interrupted", transcript())
+  t.match("Queued %(1%)", transcript())
+end
+
+function T.sidebar_groups_sorts_and_navigates()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "hello" })
+  local other = t.repo()
+  local second = client.call("start", { directory = other, text = "ASK" })
+  t.wait(function() return session(second.session) and #session(second.session).requests == 1 end)
+  t.wait(function() return session(first.session).agent == "done" end)
+  client.poll()
+  vim.wait(200)
+  local text = sidebar_text()
+  t.match(vim.pesc(vim.fn.fnamemodify(repo, ":~"):sub(1, 20)), text)
+  t.match("✓ Friendly greeting ●", text, "done and unread")
+  t.match("%? ASK", text)
+  vim.api.nvim_set_current_win(sidebar.window)
+  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  keys("j")
+  local row = sidebar.current()
+  t.ok(row.workspace)
+  keys("j")
+  t.ok(sidebar.current().workspace ~= row.workspace, "j moves a whole entry at a time")
+  keys("k")
+  t.eq(row.workspace, sidebar.current().workspace)
+  keys("<CR>")
+  t.eq(row.session, active_id())
+  -- A second session in the workspace is listed under it.
+  local tab = client.call("session_create", { workspace = row.workspace, text = "ECHO tab" })
+  t.wait(function() return session(tab.session) and session(tab.session).agent == "done" end)
+  client.poll()
+  vim.wait(200)
+  t.match("└ ✓ ECHO tab", sidebar_text())
+end
+
+function T.changes_view_lists_files_and_drives_git()
+  setup()
+  avi.new_session()
+  send("COMMIT")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  t.write(workspace.dir .. "/src/app.lua", "local a = 2\nreturn a\n")
+  t.write(workspace.dir .. "/notes.txt", "note\n")
+  avi.changes()
+  local view = changes._views[workspace.id]
+  local text = buffer_text(view.buffer)
+  t.match("avi/" .. workspace.slug, text)
+  t.match("→  main", text)
+  t.match("3 files  %+3 −1", text)
+  t.match("A  feature.txt", text)
+  t.match("M  src/app.lua", text)
+  t.match("A  notes.txt", text)
+  t.match("%+local a = 2", text)
+  -- Enter on a diff line opens the file at that line.
+  local window = vim.fn.bufwinid(view.buffer)
+  for index, line in ipairs(vim.api.nvim_buf_get_lines(view.buffer, 0, -1, false)) do
+    if line == "+local a = 2" then vim.api.nvim_win_set_cursor(window, { index, 0 }) end
+  end
+  local path, line = changes.locate(view, vim.api.nvim_win_get_cursor(window)[1])
+  t.eq("src/app.lua", path)
+  t.eq(1, line)
+  keys("b")
+  text = buffer_text(view.buffer)
+  t.match("2 files", text)
+  t.match("uncommitted changes", text)
+  t.ok(not text:find("feature.txt", 1, true))
+  keys("q")
+  t.eq(chat.active().transcript, vim.api.nvim_win_get_buf(window), "q returns to the conversation")
+end
+
+function T.quoting_a_diff_puts_it_in_the_composer()
+  setup()
+  avi.new_session()
+  send("COMMIT")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  avi.changes()
+  local view = changes._views[workspace.id]
+  local window = vim.fn.bufwinid(view.buffer)
+  for index, line in ipairs(vim.api.nvim_buf_get_lines(view.buffer, 0, -1, false)) do
+    if line == "+feature" then vim.api.nvim_win_set_cursor(window, { index, 0 }) end
+  end
+  keys("Vgq")
+  local composer = buffer_text(chat.active().composer)
+  t.match("feature.txt:1\n> %+feature", composer)
+end
+
+function T.reopening_shows_the_saved_conversation()
+  local repo = setup()
+  avi.new_session()
+  send("hello")
+  local id = active_id()
+  settled(id)
+  local other = client.call("start", { directory = repo, text = "ECHO other" })
+  t.wait(function() return session(other.session) and session(other.session).agent == "done" end)
+  avi.open(other.session)
+  vim.wait(200)
+  t.match("PROMPT%[ECHO other%]", transcript())
+  t.ok(not transcript():find("Hello there", 1, true))
+  avi.open(id)
+  vim.wait(200)
+  t.match("Hello there", transcript())
+  t.match("┃ hello", transcript())
+end
+
+-- Regression tests from review ---------------------------------------------------
+
+local function transcript_window() return vim.fn.bufwinid(chat.active().transcript) end
+
+function T.question_and_todo_text_with_newlines_render()
+  setup()
+  avi.new_session()
+  send("ASKNL")
+  local id = active_id()
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  vim.wait(300)
+  t.match("Which approach", transcript())
+  t.match("A keeps the API", transcript())
+  t.match("The agent has a question", transcript())
+  chat._answer(chat.active())
+  keys("1")
+  settled(id)
+  t.match("\nok\n", transcript())
+
+  avi.new_session()
+  send("TODONL")
+  t.wait(function() return chat.active().id and transcript():find("Working on it", 1, true) end)
+  vim.wait(300)
+  t.match("Tasks", transcript())
+  t.match("First with detail", transcript())
+  t.match("is working", transcript())
+end
+
+function T.cancelling_the_command_palette_returns_to_where_you_were()
+  setup()
+  avi.new_session()
+  send("ECHO a")
+  local id = active_id()
+  settled(id)
+  chat.focus_composer()
+  vim.cmd.stopinsert()
+  local _, composer = chat.windows()
+  keys("<C-p>")
+  vim.wait(50)
+  t.ok(vim.api.nvim_win_get_config(0).relative ~= "", "the palette is open")
+  keys("<Esc>")
+  vim.wait(100)
+  t.eq(composer, vim.api.nvim_get_current_win(), "focus returns to the composer")
+end
+
+function T.palette_action_applies_to_the_open_session_not_the_sidebar_cursor()
+  local repo = setup()
+  local other = client.call("start", { directory = repo, text = "ECHO other" })
+  t.wait(function() return session(other.session) and session(other.session).agent == "done" end)
+  avi.new_session()
+  send("ECHO mine")
+  local id = active_id()
+  settled(id)
+  vim.api.nvim_set_current_win(sidebar.window)
+  for row, entry in pairs(sidebar.rows()) do
+    if entry.workspace == other.workspace then
+      vim.api.nvim_win_set_cursor(sidebar.window, { row, 0 })
+      break
+    end
+  end
+  chat.focus_composer()
+  vim.cmd.stopinsert()
+  keys("<C-p>")
+  vim.wait(50)
+  keys("iChanges: diff")
+  vim.api.nvim_exec_autocmds("TextChanged", { buffer = vim.api.nvim_get_current_buf() })
+  keys("<CR>")
+  vim.wait(300)
+  t.ok(changes._views[session(id).workspace], "Changes opened for the workspace of the open session")
+  t.ok(not changes._views[other.workspace])
+end
+
+function T.queue_picker_does_not_resurrect_a_message_that_was_already_sent()
+  local _, fake = setup()
+  avi.new_session()
+  send("HOLD")
+  local id = active_id()
+  t.wait(function() return t.read(fake .. "/hold-started") end)
+  send("SLOW two")
+  send("ECHO three")
+  vim.wait(200)
+  t.eq(2, #session(id).queue)
+  chat.focus_composer()
+  vim.cmd.stopinsert()
+  keys("\\q")
+  vim.wait(100)
+  t.match("2%. ECHO three", buffer_text(vim.api.nvim_get_current_buf()))
+  t.write(fake .. "/release", "1")
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  t.wait(function() return #session(id).queue == 1 end)
+  keys("jd")
+  vim.wait(300)
+  t.eq({}, session(id).queue, "nothing may come back")
+end
+
+function T.diff_rows_locate_non_ascii_files_and_hunk_headers()
+  setup()
+  avi.new_session()
+  send("COMMIT")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  t.write(workspace.dir .. "/zoë.txt", "one\n")
+  t.sh(workspace.dir, "git add -A && git commit -q -m y")
+  avi.changes()
+  local view = changes._views[workspace.id]
+  local found, hunk
+  for index, line in ipairs(vim.api.nvim_buf_get_lines(view.buffer, 0, -1, false)) do
+    if line == "+one" then found, hunk = index, index - 1 end
+  end
+  t.eq("zoë.txt", (changes.locate(view, found)))
+  local path, line = changes.locate(view, hunk)
+  t.eq("zoë.txt", path)
+  t.eq(1, line)
+end
+
+function T.changes_header_is_fresh_after_refresh()
+  setup()
+  avi.new_session()
+  send("COMMIT")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  t.wait(function() return (client.state.workspaces[workspace.id].git or {}).ahead == 1 end)
+  avi.changes()
+  local view = changes._views[workspace.id]
+  t.match("↑1 ↓0", buffer_text(view.buffer))
+  t.write(workspace.dir .. "/more.txt", "more\n")
+  t.sh(workspace.dir, "git add -A && git commit -q -m more")
+  keys("r")
+  t.wait(function() return buffer_text(view.buffer):find("↑2 ↓0", 1, true) end, 3000, "the header never caught up")
+end
+
+function T.transcript_shows_the_whole_request_when_it_arrives()
+  setup({ permission = "ask" })
+  avi.new_session()
+  send("ECHO first")
+  local id = active_id()
+  settled(id)
+  send("WRITE")
+  t.wait(function() return #session(id).requests == 1 end)
+  vim.wait(300)
+  t.match("Approval needed: Write", transcript())
+  local cursor = vim.api.nvim_win_get_cursor(transcript_window())[1]
+  local count = vim.api.nvim_buf_line_count(chat.active().transcript)
+  t.ok(cursor >= count - 1, "the request is below the cursor: line " .. cursor .. " of " .. count)
+end
+
+function T.clear_from_insert_mode_opens_a_usable_picker()
+  setup()
+  avi.new_session()
+  send("ECHO a")
+  local id = active_id()
+  settled(id)
+  chat.focus_composer()
+  vim.cmd.stopinsert()
+  keys("i/clear<C-s>")
+  t.ok(vim.api.nvim_win_get_config(0).relative ~= "", "the Add picker opened")
+  t.eq("n", vim.fn.mode(), "the menu's keys are Normal-mode keys")
+  keys("1")
+  t.wait(function() return chat.active() and chat.active().id and chat.active().id ~= id end, 3000,
+    "picking the first entry starts a fresh session")
+  t.eq(session(id).workspace, session(chat.active().id).workspace)
+end
+
+function T.declining_to_discard_keeps_the_session_open()
+  setup()
+  avi.new_session()
+  send("ECHO a")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  t.write(workspace.dir .. "/dirty.txt", "x\n")
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("A")
+  vim.wait(50)
+  keys("y")
+  vim.wait(200)
+  t.match("uncommitted", vim.inspect(vim.api.nvim_win_get_config(0).title))
+  keys("n")
+  vim.wait(200)
+  t.ok(not client.state.workspaces[workspace.id].archived_at, "not archived")
+  t.ok(chat.active() and chat.active().id == id, "the conversation is still open")
+  -- Confirming does archive, and then the conversation closes.
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("A")
+  vim.wait(50)
+  keys("y")
+  vim.wait(200)
+  keys("y")
+  t.wait(function() return client.state.workspaces[workspace.id].archived_at end, 3000)
+  t.eq(nil, chat.active())
+end
+
+function T.repository_notify_setting_is_respected()
+  local repo = setup({ notify = true })
+  t.write(repo .. "/.avi.json", vim.json.encode({ notify = false }))
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  local other = client.call("start", { directory = repo, text = "ECHO other" })
+  t.wait(function() return session(other.session) and session(other.session).agent == "done" end)
+  vim.wait(300)
+  t.eq({}, messages)
+end
+
+function T.draft_text_survives_looking_at_another_session()
+  local repo = setup()
+  local other = client.call("start", { directory = repo, text = "ECHO other" })
+  t.wait(function() return session(other.session) and session(other.session).agent == "done" end)
+  client.poll()
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("n")
+  type_prompt("a long prompt I was writing")
+  vim.cmd.stopinsert()
+  avi.open(other.session)
+  vim.wait(100)
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("n")
+  t.eq("a long prompt I was writing", buffer_text(chat.active().composer))
+  send("ECHO sent")
+  settled(active_id())
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("n")
+  t.eq("", buffer_text(chat.active().composer), "a sent draft starts clean")
+end
+
+function T.unread_toggle_on_open_session()
+  setup()
+  avi.new_session()
+  send("ECHO a")
+  local id = active_id()
+  settled(id)
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("u")
+  vim.wait(400)
+  t.eq(true, session(id).unread)
+end
+
+function T.actions_on_a_repository_heading_do_not_hit_the_open_session()
+  setup()
+  avi.new_session()
+  send("ECHO a")
+  local id = active_id()
+  settled(id)
+  vim.api.nvim_set_current_win(sidebar.window)
+  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  t.eq(nil, sidebar.current().workspace)
+  keys("A")
+  vim.wait(100)
+  t.eq("", vim.api.nvim_win_get_config(0).relative, "no archive prompt for a heading")
+end
+
+local function answer_input(value)
+  local original = vim.ui.input
+  vim.ui.input = function(_, callback) callback(value) end
+  t.defer(function() vim.ui.input = original end)
+end
+
+function T.renaming_from_the_composer_names_the_session_and_its_workspace()
+  setup()
+  avi.new_session()
+  send("hello")
+  local id = active_id()
+  settled(id)
+  answer_input("  My own name ")
+  chat.focus_composer()
+  vim.cmd.stopinsert()
+  keys("\\r")
+  t.wait(function() return session(id).name == "My own name" end, 3000, "the session takes the new name")
+  t.eq("My own name", client.state.workspaces[session(id).workspace].name, "a lone session names its workspace too")
+  t.wait(function()
+    return vim.wo[vim.fn.bufwinid(chat.active().transcript)].winbar:find("My own name", 1, true)
+  end, 3000, "the header shows the new name")
+  send("hello again")
+  t.wait(function() return session(id).agent == "active" end)
+  settled(id)
+  t.eq("My own name", session(id).name, "a title from the agent does not replace a chosen name")
+  t.match("My own name", sidebar_text())
+end
+
+function T.renaming_a_tab_in_the_sidebar_leaves_the_workspace_name()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  t.wait(function() return session(first.session) and session(first.session).agent == "done" end)
+  local tab = client.call("session_create", { workspace = first.workspace, text = "ECHO tab" })
+  t.wait(function() return session(tab.session) and session(tab.session).agent == "done" end)
+  local before = client.state.workspaces[first.workspace].name
+  vim.api.nvim_set_current_win(sidebar.window)
+  t.wait(function()
+    for row, entry in pairs(sidebar.rows()) do
+      if entry.session == tab.session then
+        vim.api.nvim_win_set_cursor(sidebar.window, { row, 0 })
+        return true
+      end
+    end
+  end, 3000, "the tab has its own row")
+  answer_input("Second tab")
+  keys("R")
+  t.wait(function() return session(tab.session).name == "Second tab" end, 3000, "the tab is renamed")
+  t.eq(before, client.state.workspaces[first.workspace].name)
+  t.ok(session(first.session).name ~= "Second tab")
+end
+
+return T

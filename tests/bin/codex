@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""A scripted stand-in for `codex app-server` (JSON-RPC over stdio)."""
+import json, os, sys, uuid
+
+store = os.environ.get("FAKE_CLAUDE_DIR", "/tmp")
+os.makedirs(store, exist_ok=True)
+state = {"thread": None, "turn": None, "pending": None, "request": 0, "turns": 0}
+
+def out(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+def note(method, **params):
+    params["threadId"] = state["thread"]
+    out({"method": method, "params": params})
+
+def log(entry):
+    with open(os.path.join(store, "codex.jsonl"), "a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+def say(text):
+    item = "item-%d-%d" % (state["turns"], state["request"])
+    state["request"] += 1
+    half = len(text) // 2
+    note("item/started", item={"type": "agentMessage", "id": item, "text": ""})
+    note("item/agentMessage/delta", itemId=item, delta=text[:half])
+    note("item/agentMessage/delta", itemId=item, delta=text[half:])
+    note("item/completed", item={"type": "agentMessage", "id": item, "text": text})
+
+def complete(status="completed", error=None):
+    note("thread/tokenUsage/updated", turnId=state["turn"], tokenUsage={
+        "total": {"inputTokens": 100, "outputTokens": 20, "cachedInputTokens": 50, "totalTokens": 120},
+        "last": {"totalTokens": 120}, "modelContextWindow": 400000})
+    note("turn/completed", turn={"id": state["turn"], "status": status, "error": error})
+    state["turn"] = None
+    state["pending"] = None
+
+def ask(method, params):
+    state["request"] += 1
+    rid = 1000 + state["request"]
+    params.update(threadId=state["thread"], turnId=state["turn"])
+    out({"id": rid, "method": method, "params": params})
+    return rid
+
+def start_turn(params):
+    state["turns"] += 1
+    state["turn"] = "turn-%d" % state["turns"]
+    text = "".join(part.get("text", "") for part in params["input"] if part["type"] == "text")
+    log({"turn": params, "text": text})
+    note("turn/started", turn={"id": state["turn"]})
+    if "TITLEDOC" in text:
+        say("The `<avi-title>` tag names a session. Put it first in a reply.")
+        complete()
+    elif "ERRNOTE" in text:
+        note("error", turnId=state["turn"], willRetry=False, error={"message": "usage limit reached"})
+        complete("failed", {"message": "usage limit reached"})
+    elif "ECHO" in text:
+        say("PROMPT[" + text + "]")
+        complete()
+    elif "FAIL" in text:
+        complete("failed", {"message": "model exploded"})
+    elif "SLOW" in text:
+        say("Working on it")
+        open(os.path.join(store, "slow-started"), "w").write("1")
+        state["pending"] = ("slow", None)
+    elif "CMD" in text:
+        note("item/started", item={"type": "commandExecution", "id": "cmd-1", "command": "touch made.txt",
+                                    "status": "inProgress", "aggregatedOutput": None})
+        rid = ask("item/commandExecution/requestApproval", {"itemId": "cmd-1", "command": "touch made.txt", "cwd": os.getcwd(), "reason": "needs write"})
+        state["pending"] = ("cmd", rid)
+    elif "ASK" in text:
+        rid = ask("item/tool/requestUserInput", {"itemId": "q-1", "isBlocking": True, "questions": [
+            {"id": "color", "header": "Color", "question": "Red or blue?", "options": [
+                {"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cool"}]}]})
+        state["pending"] = ("ask", rid)
+    else:
+        note("turn/plan/updated", turnId=state["turn"], plan=[{"step": "Look", "status": "completed"}, {"step": "Fix", "status": "inProgress"}])
+        note("item/completed", item={"type": "fileChange", "id": "fc-1", "status": "completed",
+                                      "changes": [{"path": "a.txt", "kind": "update", "diff": "@@\n-a\n+b"}]})
+        say("<avi-title>Codex says hi</avi-title>Hello from Codex")
+        complete()
+
+for line in sys.stdin:
+    message = json.loads(line)
+    method, mid, params = message.get("method"), message.get("id"), message.get("params") or {}
+    if method == "initialize":
+        out({"id": mid, "result": {}})
+    elif method == "model/list":
+        out({"id": mid, "result": {"data": [{"model": "gpt-fake", "isDefault": True,
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]}], "nextCursor": None}})
+    elif method in ("thread/start", "thread/resume"):
+        log({method: params})
+        if method == "thread/resume" and not os.path.exists(os.path.join(store, params["threadId"])):
+            out({"id": mid, "error": {"code": -1, "message": "thread not found"}})
+            continue
+        state["thread"] = params.get("threadId") or ("thread-" + str(uuid.uuid4()))
+        open(os.path.join(store, state["thread"]), "w").write("1")
+        out({"id": mid, "result": {"thread": {"id": state["thread"], "turns": []}}})
+    elif method == "turn/start":
+        out({"id": mid, "result": {}})
+        start_turn(params)
+    elif method == "turn/interrupt":
+        out({"id": mid, "result": {}})
+        if state["turn"]:
+            complete("interrupted")
+    elif method == "turn/steer":
+        out({"id": mid, "result": {}})
+        text = "".join(part.get("text", "") for part in params["input"] if part["type"] == "text")
+        say("STEERED[" + text + "]")
+        complete()
+    elif method is None and mid is not None and state["pending"] and state["pending"][1] == mid:
+        kind = state["pending"][0]
+        result = message.get("result") or {}
+        note("serverRequest/resolved", requestId=mid)
+        if kind == "cmd":
+            if result.get("decision") in ("accept", "acceptForSession"):
+                open("made.txt", "w").write("")
+                note("item/completed", item={"type": "commandExecution", "id": "cmd-1", "command": "touch made.txt",
+                                              "status": "completed", "aggregatedOutput": "ok", "exitCode": 0})
+                say("Ran it (" + result["decision"] + ")")
+                complete()
+            else:
+                note("item/completed", item={"type": "commandExecution", "id": "cmd-1", "command": "touch made.txt",
+                                              "status": "declined", "aggregatedOutput": None})
+                state["pending"] = ("declined", None)
+                if not os.environ.get("FAKE_CODEX_WAIT_AFTER_DECLINE"):
+                    say("Declined")
+                    complete()
+        elif kind == "ask":
+            say("You chose " + result["answers"]["color"]["answers"][0])
+            complete()
