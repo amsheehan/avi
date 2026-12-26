@@ -6,6 +6,7 @@ local changes = require("avi.ui.changes")
 local chat = require("avi.ui.chat")
 local client = require("avi.client")
 local config = require("avi.config")
+local explore = require("avi.ui.explore")
 local git = require("avi.git")
 local models = require("avi.ui.models")
 local picker = require("avi.ui.picker")
@@ -441,6 +442,7 @@ local help_lines = {
   "  A          archive                 D       delete",
   "  R          rename                  u       toggle unread",
   "  r          retry setup / refresh   x       close a session",
+  "  f          find a file             /       find text",
   "  za         show archived           q       quit (work keeps running)",
   "",
   "Composer",
@@ -464,6 +466,7 @@ local help_lines = {
   "",
   "Everywhere",
   "  Ctrl-P     commands and sessions   Ctrl-]  sidebar   Ctrl-Z  suspend",
+  "  Ctrl-F     look around: find a file, Tab switches to text search",
 }
 
 local function help()
@@ -510,7 +513,8 @@ local function palette()
     end },
     { "Open preview in the browser", function() M.preview() end },
     { "Spotlight: show this workspace in the main checkout (toggle)", spotlight },
-    { "Find a file in this workspace", M.find_file },
+    { "Find a file in this workspace", function() M.explore("files") end },
+    { "Find text in this workspace", function() M.explore("text") end },
     { "Rename session", rename },
     { "Archive workspace", function() archive() end },
     { "Delete workspace", function() archive(true) end },
@@ -539,14 +543,13 @@ local function palette()
   })
 end
 
-function M.find_file()
+-- Look around the workspace under the cursor or, with none, the repository.
+function M.explore(mode)
   local workspace = current_workspace()
-  if not workspace or not workspace.cwd then return vim.notify("Select a workspace first.") end
-  local files = git.files(workspace.dir)
-  if #files == 0 then return vim.notify("No files found.") end
-  picker.open({
-    title = "Files in " .. (workspace.name or workspace.id), items = files, filter = true,
-    on_choice = function(path) M.edit(workspace.dir .. "/" .. path, 1) end,
+  local directory = workspace and workspace.dir or current_repository()
+  return explore.open({
+    dir = directory, name = workspace and (workspace.name or workspace.id) or vim.fn.fnamemodify(directory, ":t"),
+    mode = mode, on_open = M.edit,
   })
 end
 
@@ -659,6 +662,7 @@ function M.setup()
   chat.setup({
     focus_sidebar = focus_sidebar, changes = M.changes, dev = M.dev, open = M.open, new_tab = M.new_tab,
     start_draft = start_draft, choose_base = choose_base, session_gone = show_home, palette = palette, rename = rename,
+    explore = function() M.explore("files") end,
   })
   changes.setup({
     prompt = prompt_agent, back = chat.restore, focus_sidebar = focus_sidebar, edit = M.edit, quote = chat.quote,
@@ -667,7 +671,7 @@ function M.setup()
   local commands = {
     AviSessions = focus_sidebar, AviNew = function() M.new_session() end, AviAdd = function() M.new_tab() end,
     AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviCommands = palette,
-    AviHelp = help, AviFiles = M.find_file,
+    AviHelp = help, AviFiles = function() M.explore("files") end, AviGrep = function() M.explore("text") end,
     AviStopDev = function()
       local workspace = current_workspace()
       if workspace then call("dev", { workspace = workspace.id, action = "stop" }) end
@@ -675,6 +679,7 @@ function M.setup()
   }
   for name, action in pairs(commands) do vim.api.nvim_create_user_command(name, action, {}) end
   vim.keymap.set("n", "<C-p>", palette)
+  vim.keymap.set("n", "<C-f>", function() M.explore("files") end)
   vim.keymap.set("n", "<C-]>", focus_sidebar)
   vim.keymap.set({ "n", "i" }, "<C-z>", "<Cmd>suspend<CR>")
 
@@ -695,6 +700,8 @@ function M.setup()
   map("gs", M.dev)
   map("o", function() M.preview() end)
   map("S", spotlight)
+  map("f", function() M.explore("files") end)
+  map("/", function() M.explore("text") end)
   map("p", function()
     local workspace = current_workspace()
     if workspace then changes.pull_request(workspace.id) end

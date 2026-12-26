@@ -747,6 +747,10 @@ local function create(key, draft)
     vim.cmd.stopinsert()
     actions.palette()
   end)
+  cmap("i", "<C-f>", function()
+    vim.cmd.stopinsert()
+    actions.explore()
+  end)
   if draft then
     cmap("n", "<leader>w", function()
       draft.worktree = not draft.worktree

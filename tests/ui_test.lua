@@ -349,6 +349,44 @@ function T.question_and_todo_text_with_newlines_render()
   t.match("is working", transcript())
 end
 
+function T.explore_pane_finds_files_and_text_and_opens_the_match()
+  local repo = setup()
+  t.write(repo .. "/src/other.lua", "-- untracked\n\nlocal Needle = 2\n")
+  local function query(pane, text)
+    vim.api.nvim_buf_set_lines(pane.prompt, 0, -1, false, { text })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = pane.prompt })
+  end
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("f")
+  t.ok(vim.api.nvim_win_get_config(0).relative ~= "", "f opens the pane")
+  keys("<Esc>")
+  vim.wait(50)
+  t.eq(sidebar.window, vim.api.nvim_get_current_win(), "Esc returns to the sidebar")
+
+  local pane = avi.explore("files")
+  t.match("src/app.lua", buffer_text(pane.list))
+  query(pane, "othr")
+  t.eq("  src/other.lua", buffer_text(pane.list), "file names are matched fuzzily")
+  t.match("local Needle = 2", buffer_text(pane.preview))
+  keys("<Tab>")
+  t.wait(function() return buffer_text(pane.list):find("No matches", 1, true) end, 3000,
+    "Tab searches the text of the files for the same query")
+  query(pane, "n")
+  t.match("two characters", buffer_text(pane.list))
+  query(pane, "needle")
+  t.wait(function() return buffer_text(pane.list):find("src/other.lua:3  local Needle = 2", 1, true) end, 3000,
+    "text search finds the line, ignoring case")
+  query(pane, "needlE")
+  t.wait(function() return buffer_text(pane.list):find("No matches", 1, true) end, 3000,
+    "a capital letter makes the search case-sensitive")
+  query(pane, "Needle")
+  t.wait(function() return buffer_text(pane.list):find("other.lua:3", 1, true) end)
+  keys("<CR>")
+  t.wait(function() return vim.api.nvim_buf_get_name(0):find("src/other.lua", 1, true) end, 3000, "Enter opens the file")
+  t.eq(3, vim.api.nvim_win_get_cursor(0)[1], "at the matching line")
+  t.eq("", vim.api.nvim_win_get_config(0).relative, "in the main window")
+end
+
 function T.cancelling_the_command_palette_returns_to_where_you_were()
   setup()
   avi.new_session()

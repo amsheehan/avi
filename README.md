@@ -81,11 +81,13 @@ check status.
 | `A` / `D` | Archive (stops everything and removes the worktree, keeps the conversation) / delete. |
 | `R` / `u` / `x` | Rename / toggle unread / close one session. |
 | `r` | Retry a failed setup, or refresh Git and pull request status. |
+| `f` / `/` | Look around the workspace: find a file / find text. |
 | `za` | Show archived workspaces. |
 | `?` / `q` | Help / quit. Work keeps running. |
 
 `Ctrl-P` opens the command palette (in Normal mode, and from the composer in
-any mode); it also lists every session. `Ctrl-]` returns to the sidebar.
+any mode); it also lists every session. `Ctrl-F` opens the pane for looking
+around the code, from the same places. `Ctrl-]` returns to the sidebar.
 `Ctrl-Z` suspends avi.
 
 Archiving refuses to discard uncommitted work unless you confirm. A branch
@@ -170,8 +172,24 @@ your own checkout. With `gh` installed, avi checks pushed branches for a pull
 request every minute. A merged pull request archives the workspace unless it
 has uncommitted changes or an agent is still working in it.
 
-Files open as normal Neovim buffers (`Ctrl-P` → Find a file), so you can edit
-alongside the agent.
+## Looking around the code
+
+`Ctrl-F` (or `f` in the sidebar) opens a floating pane over the workspace:
+type to find a file by name, with a preview beside the list. `Tab` switches
+to searching the text of every file (`/` in the sidebar starts there) and
+back, keeping what you typed. Text is matched literally, ignoring case unless
+you type a capital letter. Files ignored by Git are left out of both.
+
+| Key | Action |
+| --- | --- |
+| `Ctrl-N` / `Ctrl-P`, arrows | Move through the results. |
+| `Ctrl-D` / `Ctrl-U` | Scroll the preview. |
+| `Enter` | Open the file, at the matching line, in the main window. |
+| `Tab` | Switch between files and text. |
+| `Esc` | Close. |
+
+With no workspace selected the pane looks at the repository itself. Files
+open as normal Neovim buffers, so you can edit alongside the agent.
 
 ## Dev servers
 
