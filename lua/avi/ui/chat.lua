@@ -4,6 +4,7 @@ local client = require("avi.client")
 local models = require("avi.ui.models")
 local picker = require("avi.ui.picker")
 local render = require("avi.ui.render")
+local slash = require("avi.ui.slash")
 
 local M = {}
 local views = {} -- key (session id, or "draft") -> view
@@ -272,13 +273,13 @@ local function set_composer(view, text)
   vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, vim.split(text, "\n", { plain = true }))
 end
 
--- /model: another model for the same agent, at its default effort.
+-- /model: another model, of any agent, at its default effort.
 local function pick_model(view)
   local session = session_of(view)
   local workspace = workspace_of(view)
   local directory = workspace and workspace.cwd or (view.draft and view.draft.directory) or vim.fn.getcwd()
-  models.choose_model(session.provider, directory, function(model)
-    if session_of(view) then update_session(view, { model = model, effort = "" }) end
+  models.choose_model(models.available(session.provider), directory, function(provider, model)
+    if session_of(view) then update_session(view, { provider = provider, model = model, effort = "" }) end
   end)
 end
 
@@ -287,6 +288,29 @@ local function pick_effort(view)
   models.choose_effort(session_of(view).provider, nil, function(effort)
     if session_of(view) then update_session(view, { effort = effort }) end
   end)
+end
+
+local commands = {
+  { name = "/model", description = "Pick another model, of any agent", run = pick_model },
+  { name = "/effort", description = "Pick another effort", run = pick_effort },
+  { name = "/clear", description = "Start a fresh session in this workspace",
+    run = function(view) actions.new_tab(session_of(view).workspace) end },
+}
+
+-- A draft has no session to clear yet.
+local function commands_for(view)
+  return vim.tbl_filter(function(command) return not (view.draft and command.name == "/clear") end, commands)
+end
+
+local function update_menu(view)
+  slash.update(vim.api.nvim_get_current_win(), composer_text(view), commands_for(view))
+end
+
+-- The command highlighted in the menu. Keys typed in a burst arrive before
+-- TextChangedI, so the menu is brought up to date first.
+local function highlighted_command(view)
+  if vim.fn.mode() == "i" then update_menu(view) end
+  return slash.selected()
 end
 
 local function send(view, steer)
@@ -301,13 +325,11 @@ local function send(view, steer)
     end
     return
   end
-  if vim.trim(text) == "/model" or vim.trim(text) == "/effort" then
-    set_composer(view, "")
-    return (vim.trim(text) == "/model" and pick_model or pick_effort)(view)
-  end
-  if vim.trim(text) == "/clear" and not view.draft then
-    set_composer(view, "")
-    return actions.new_tab(session.workspace)
+  for _, command in ipairs(commands_for(view)) do
+    if vim.trim(text) == command.name then
+      set_composer(view, "")
+      return command.run(view)
+    end
   end
   local files = vim.list_extend({}, view.attachments)
   local parts, input_error = attachments.inputs(files)
@@ -769,7 +791,18 @@ local function create(key, draft)
   local function cmap(modes, key_, action, description)
     vim.keymap.set(modes, key_, action, { buffer = view.composer, desc = description })
   end
-  cmap({ "n", "i" }, "<CR>", function() send(view) end, "Send (queues while the agent works)")
+  cmap({ "n", "i" }, "<CR>", function()
+    local command = highlighted_command(view)
+    slash.close()
+    if command then set_composer(view, command) end
+    send(view)
+  end, "Send (queues while the agent works), or run the highlighted slash command")
+  cmap("i", "<Tab>", function()
+    local command = highlighted_command(view)
+    if not command then return vim.api.nvim_feedkeys("\t", "ni", false) end
+    set_composer(view, command)
+    vim.api.nvim_win_set_cursor(0, { 1, #command })
+  end, "Complete the highlighted slash command")
   cmap({ "n", "i" }, "<C-s>", function() send(view) end, "Send")
   cmap("n", "<leader><CR>", function() send(view, true) end, "Send now, steering the running turn")
   cmap("i", "<D-CR>", "<CR>")
@@ -791,8 +824,12 @@ local function create(key, draft)
   cmap("i", "<C-g>p", function() paste(view) end)
   -- The terminal's own paste carries text only; this one reads images and files too.
   cmap("i", "<C-v>", function() paste(view) end, "Paste text, files or images")
-  cmap({ "n", "i" }, "<Up>", function() recall(view, -1) end, "Earlier prompt")
-  cmap({ "n", "i" }, "<Down>", function() recall(view, 1) end, "Later prompt")
+  cmap({ "n", "i" }, "<Up>", function()
+    if slash.selected() then slash.move(-1) else recall(view, -1) end
+  end, "Earlier prompt")
+  cmap({ "n", "i" }, "<Down>", function()
+    if slash.selected() then slash.move(1) else recall(view, 1) end
+  end, "Later prompt")
   cmap({ "n" }, "<leader>@", function() mention_file(view) end, "Mention a file")
   cmap("i", "<C-g>f", function() mention_file(view) end)
   cmap("n", "<leader>s", function() actions.focus_sidebar() end, "Sidebar")
@@ -825,6 +862,11 @@ local function create(key, draft)
     buffer = view.composer,
     callback = function() if active == view then resize_composer(view) end end,
   })
+  vim.api.nvim_create_autocmd("TextChangedI", {
+    buffer = view.composer,
+    callback = function() update_menu(view) end,
+  })
+  vim.api.nvim_create_autocmd({ "InsertLeave", "BufLeave" }, { buffer = view.composer, callback = slash.close })
   return view
 end
 

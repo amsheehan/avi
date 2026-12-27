@@ -715,14 +715,69 @@ function T.projects_are_created_listed_when_empty_renamed_and_deleted()
   t.match("No sessions yet", sidebar_text())
 end
 
+local function wait_for_models()
+  t.wait(function() return vim.inspect(vim.api.nvim_win_get_config(0).title):find("Model") end, 5000,
+    "/model opens the model list, not the agent list")
+end
+
+-- Filter the open picker and take the best match.
+local function pick(query)
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { query })
+  vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+  keys("<CR>")
+end
+
+function T.slash_model_lists_every_agents_models_and_can_switch_agents()
+  setup()
+  avi.new_session()
+  local draft = chat.active().draft
+  draft.model = "opus"
+  send("/model")
+  wait_for_models()
+  local listed
+  for _, window in ipairs(vim.api.nvim_list_wins()) do
+    local text = buffer_text(vim.api.nvim_win_get_buf(window))
+    if text:find("gpt-fake", 1, true) then listed = text end
+  end
+  t.match("claude +opus", listed)
+  t.match("codex +gpt%-fake", listed)
+  pick("fake")
+  t.wait(function() return draft.model == "gpt-fake" end, 3000, "the draft takes the model")
+  t.eq("codex", draft.provider)
+  -- And back, in a session that already has a conversation.
+  send("ECHO one")
+  local id = active_id()
+  settled(id)
+  send("/model")
+  wait_for_models()
+  pick("opus")
+  t.wait(function() return session(id).model == "opus" end, 3000, "the session takes the model")
+  t.eq("claude", session(id).provider)
+  send("ECHO two")
+  settled(id)
+  t.match("ECHO one.*ECHO two", transcript():match("PROMPT%[<conversation.*") or "", "Claude gets the conversation so far")
+end
+
+function T.slash_model_accepts_a_custom_model_of_another_agent()
+  setup()
+  avi.new_session()
+  local draft = chat.active().draft
+  send("/model")
+  wait_for_models()
+  answer_input("gpt-next")
+  pick("codexcustom")
+  t.wait(function() return draft.model == "gpt-next" end, 3000, "the draft takes the typed model")
+  t.eq("codex", draft.provider)
+end
+
 function T.slash_model_and_effort_change_one_setting_each()
   setup()
   avi.new_session()
   local draft = chat.active().draft
   draft.effort = "low"
   send("/model")
-  t.match("Model", vim.inspect(vim.api.nvim_win_get_config(0).title), "/model opens the model list, not the agent list")
-  keys("jj<CR>")
+  wait_for_models()
+  pick("opus")
   t.wait(function() return draft.model == "opus" end, 3000, "the draft takes the model")
   t.eq("", draft.effort, "/model goes back to the default effort")
   t.eq("", buffer_text(chat.active().composer), "the command is not left in the composer")

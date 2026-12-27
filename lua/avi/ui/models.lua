@@ -25,36 +25,50 @@ function M.choose_effort(provider, details, callback)
   })
 end
 
--- Ask for a model; callback(model, details), "" for the CLI's default.
-function M.choose_model(provider, directory, callback)
+local function installed(provider)
+  return vim.fn.executable(vim.env["AVI_" .. provider:upper()] or provider) == 1
+end
+
+-- The installed agents, and `current` even when it is not.
+function M.available(current)
+  return vim.tbl_filter(function(provider) return provider == current or installed(provider) end, { "claude", "codex" })
+end
+
+-- Ask for a model of one of `providers`; callback(provider, model, details),
+-- model "" for the CLI's default.
+function M.choose_model(providers, directory, callback)
+  local several = #providers > 1
   local function show(catalog)
-    local choices, entries, default_model = { default_choice }, {}, nil
-    for _, model in ipairs(catalog or {}) do
-      if model.model and not entries[model.model] then
-        entries[model.model] = model
-        table.insert(choices, model.model)
-        if model.isDefault then default_model = model end
-      end
-    end
-    if provider == "claude" then vim.list_extend(choices, claude_models) end
-    table.insert(choices, custom_choice)
-    picker.open({
-      title = "Model", items = choices, filter = false,
-      on_choice = function(choice)
-        if choice == custom_choice then
-          picker.input({ prompt = "Model ID: " }, function(model)
-            model = vim.trim(model)
-            callback(model, entries[model])
-          end)
-        elseif choice == default_choice then
-          callback("", default_model)
-        else
-          callback(choice, entries[choice])
+    local items = {}
+    for _, provider in ipairs(providers) do
+      local default, seen = { provider = provider, model = "", label = default_choice }, {}
+      items[#items + 1] = default
+      for _, model in ipairs(provider == "codex" and catalog or {}) do
+        if model.model and not seen[model.model] then
+          seen[model.model] = true
+          items[#items + 1] = { provider = provider, model = model.model, label = model.model, details = model }
+          if model.isDefault then default.details = model end
         end
+      end
+      for _, model in ipairs(provider == "claude" and claude_models or {}) do
+        items[#items + 1] = { provider = provider, model = model, label = model }
+      end
+      items[#items + 1] = { provider = provider, label = custom_choice }
+    end
+    picker.open({
+      title = "Model", items = items, filter = several,
+      format = function(item) return several and string.format("%-6s  %s", item.provider, item.label) or item.label end,
+      on_choice = function(choice)
+        if choice.model then return callback(choice.provider, choice.model, choice.details) end
+        picker.input({ prompt = "Model ID: " }, function(model)
+          model = vim.trim(model)
+          local known = vim.tbl_filter(function(item) return item.provider == choice.provider and item.model == model end, items)[1]
+          callback(choice.provider, model, known and known.details)
+        end)
       end,
     })
   end
-  if provider ~= "codex" or vim.fn.executable(vim.env.AVI_CODEX or "codex") ~= 1 then return show() end
+  if not vim.tbl_contains(providers, "codex") or not installed("codex") then return show() end
   vim.api.nvim_echo({ { "Loading Codex models…", "Comment" } }, false, {})
   rpc.list_models(directory, function(models)
     vim.api.nvim_echo({}, false, {})
@@ -64,7 +78,7 @@ end
 
 -- Ask for a model and effort; callback(model, effort).
 function M.choose(provider, directory, callback)
-  M.choose_model(provider, directory, function(model, details)
+  M.choose_model({ provider }, directory, function(_, model, details)
     M.choose_effort(provider, details, function(effort) callback(model, effort) end)
   end)
 end

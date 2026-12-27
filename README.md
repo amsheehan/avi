@@ -148,7 +148,8 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `<Leader>a` | Answer an approval, question or plan. |
 | `<Leader>i` | Interrupt. |
 | `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. Leader keys work in Normal mode; in Insert mode use `Ctrl-G m`. |
-| `/model`, `/effort` | Sent as the whole message: pick another model (at its default effort), or another effort. The agent stays the same. |
+| `/` | Typed first, lists the slash commands. Keep typing to narrow the list, `Up` / `Down` to move, `Tab` to complete, `Enter` to run. |
+| `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the models of every installed agent and switches agent when needed; type to filter. |
 | `<Leader>q` | Queued messages: edit, send now, reorder, remove. |
 | `<Leader>h`, `Up` / `Down` | Earlier prompts: a list, or one at a time. The arrows step through them from the first and last line of the composer, and `Down` past the newest brings back what you were typing. |
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |
@@ -174,7 +175,7 @@ about again. For Codex, `ask first` and `auto-edit` both use the
 workspace-write sandbox with approvals on request; `full auto` turns the
 sandbox off.
 
-**Switching agents.** `<Leader>m` can move a conversation between Claude and
+**Switching agents.** `/model` and `<Leader>m` can move a conversation between Claude and
 Codex. The new agent receives the transcript as context. The same replay
 happens if a CLI loses its saved conversation.
 
