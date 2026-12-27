@@ -70,13 +70,14 @@ work, or a second project on the same repository to keep two lines of work
 apart. A directory inside a repository means the whole repository.
 
 On a project's heading, `n` or `Enter` starts a session in it, `R` renames
-it and `D` deletes it. A project can be deleted only once it has no
-workspaces, archived ones included (`za` shows them), so deleting a project
-never removes work. `b`, on a heading or any of the project's workspaces,
-picks the branch new sessions start from; it takes precedence over `base`
-in the configuration, and `<Leader>b` in a draft still overrides it for one
-session. `avi new` and a new session in an unlisted directory join the
-oldest project for that directory.
+it and `D` deletes it. A project can be deleted only once it has no active
+workspaces. Archived ones (`za` shows them) are deleted with it, along with
+their conversations; the question says how many there are. `b`, on a
+heading or any of the project's workspaces, picks the branch new sessions
+start from; it takes precedence over `base` in the configuration, and
+`<Leader>b` in a draft still overrides it for one session. `avi new` and a
+new session in an unlisted directory join the oldest project for that
+directory.
 
 ## The sidebar
 

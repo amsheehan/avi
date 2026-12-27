@@ -717,6 +717,27 @@ function T.projects_are_created_listed_when_empty_renamed_and_deleted()
   t.match("No sessions yet", sidebar_text())
 end
 
+function T.deleting_a_project_offers_to_delete_its_hidden_archived_workspaces()
+  setup()
+  local id = client.call("project_create", { directory = t.repo(), name = "Old work" }).project
+  local started_session = client.call("start", { project = id, text = "ECHO hi" })
+  client.poll()
+  settled(started_session.session)
+  client.call("archive", { workspace = started_session.workspace })
+  client.poll()
+  vim.api.nvim_set_current_win(sidebar.window)
+  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  keys("D")
+  t.match("1 archived workspace", vim.inspect(vim.api.nvim_win_get_config(0).title), "the question says what goes with it")
+  keys("n")
+  t.ok(client.state.projects[id], "declining keeps the project")
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("D")
+  keys("y")
+  t.wait(function() return client.state.projects[id] == nil end, 3000, "the project is deleted")
+  t.eq(nil, client.state.workspaces[started_session.workspace])
+end
+
 function T.slash_model_and_effort_change_one_setting_each()
   setup()
   avi.new_session()

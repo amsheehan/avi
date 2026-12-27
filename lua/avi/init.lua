@@ -351,8 +351,15 @@ end
 local function delete_project(project)
   project = project or current_project()
   if not project then return vim.notify("Select a project first.") end
-  picker.confirm("Delete the project " .. project.name .. "?", function()
-    call("project_delete", { project = project.id })
+  -- Archived workspaces are usually hidden, so say that they go too.
+  local archived = 0
+  for _, workspace in pairs(client.state.workspaces) do
+    if workspace.project == project.id and workspace.archived_at then archived = archived + 1 end
+  end
+  local explain = archived > 0
+    and (" and its " .. archived .. (archived == 1 and " archived workspace?" or " archived workspaces?")) or "?"
+  picker.confirm("Delete the project " .. project.name .. explain, function()
+    call("project_delete", { project = project.id, archived = archived > 0 })
     focus_sidebar()
   end)
 end

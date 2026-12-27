@@ -974,17 +974,25 @@ function api.project_update(params)
   return true
 end
 
--- Only an empty project can be deleted, so no work is removed with it.
+-- A project with active workspaces cannot be deleted. Archived ones are only
+-- deleted with it when the caller says so with `archived`.
 function api.project_delete(params)
   local project = get_project(params.project)
-  local count = 0
+  local active, archived = 0, {}
   for _, workspace in pairs(state.workspaces) do
-    if workspace.project == project.id then count = count + 1 end
+    if workspace.project == project.id then
+      if workspace.archived_at then archived[#archived + 1] = workspace.id else active = active + 1 end
+    end
   end
-  if count > 0 then
-    fail(project.name .. " still has " .. count .. (count == 1 and " workspace" or " workspaces")
-      .. ", counting archived ones. Delete them first.")
+  if active > 0 then
+    fail(project.name .. " still has " .. active .. (active == 1 and " active workspace" or " active workspaces")
+      .. ". Archive or delete them first.")
   end
+  if #archived > 0 and not params.archived then
+    fail(project.name .. " still has " .. #archived .. (#archived == 1 and " archived workspace" or " archived workspaces")
+      .. ". Delete them first.")
+  end
+  for _, id in ipairs(archived) do api.delete({ workspace = id }) end
   state.projects[project.id] = nil
   touch()
   return true
