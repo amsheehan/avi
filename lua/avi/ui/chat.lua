@@ -89,7 +89,7 @@ local function render_footer(view)
     session = session, workspace = workspace_of(view), todos = todos_of(view), now = os.time(),
   }))
   if #view.blocks == 0 and #rendered.lines == 0 then
-    rendered.lines = { "", "  Write a prompt below. Enter sends it in Normal mode, Ctrl-S from Insert mode." }
+    rendered.lines = { "", "  Write a prompt below. Enter sends it; Cmd-Enter or Ctrl-G Enter adds a line." }
     rendered.marks = { { line = 1, group = "AviDim" } }
   end
   table.insert(rendered.lines, "")
@@ -220,7 +220,7 @@ local function headers(view)
     -- The name takes whatever width the fixed parts leave.
     local rest = vim.fn.strdisplaywidth(table.concat(parts, "  ·  "))
     local room = vim.api.nvim_win_get_width(transcript_window) - rest - 4
-    parts[1] = view.draft and "New session" or clip(session.name or "", math.max(12, room))
+    parts[1] = view.draft and view.draft.name or clip(session.name or "", math.max(12, room))
     vim.wo[transcript_window].winbar = "  " .. escape(table.concat(parts, "  ·  "))
   end
   if valid(composer_window) and vim.api.nvim_win_get_buf(composer_window) == view.composer then
@@ -237,7 +237,7 @@ local function headers(view)
     elseif workspace and workspace.status == "preparing" then
       status = "Preparing · Enter queues"
     else
-      status = inserting and "Ctrl-S sends" or "Enter sends"
+      status = "Enter sends"
     end
     local parts = { names[mode] or "NORMAL", session.mode, permission_labels[session.permission] or session.permission, status }
     if #view.attachments > 0 then parts[#parts + 1] = #view.attachments .. " attached" end
@@ -272,6 +272,23 @@ local function set_composer(view, text)
   vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, vim.split(text, "\n", { plain = true }))
 end
 
+-- /model: another model for the same agent, at its default effort.
+local function pick_model(view)
+  local session = session_of(view)
+  local workspace = workspace_of(view)
+  local directory = workspace and workspace.cwd or (view.draft and view.draft.directory) or vim.fn.getcwd()
+  models.choose_model(session.provider, directory, function(model)
+    if session_of(view) then update_session(view, { model = model, effort = "" }) end
+  end)
+end
+
+-- /effort: another effort for the same agent and model.
+local function pick_effort(view)
+  models.choose_effort(session_of(view).provider, nil, function(effort)
+    if session_of(view) then update_session(view, { effort = effort }) end
+  end)
+end
+
 local function send(view, steer)
   local session = session_of(view)
   if not session then return end
@@ -283,6 +300,10 @@ local function send(view, steer)
       notify_error(not ok and err or nil)
     end
     return
+  end
+  if vim.trim(text) == "/model" or vim.trim(text) == "/effort" then
+    set_composer(view, "")
+    return (vim.trim(text) == "/model" and pick_model or pick_effort)(view)
   end
   if vim.trim(text) == "/clear" and not view.draft then
     set_composer(view, "")
@@ -303,6 +324,7 @@ local function send(view, steer)
   end
   if not ok then return notify_error(err) end
   table.insert(view.history, text)
+  view.recall = nil
   set_composer(view, "")
   view.attachments = {}
   if not view.draft then
@@ -564,14 +586,42 @@ local function mention_file(view)
   })
 end
 
-local function prompt_history(view)
-  local prompts = vim.list_extend({}, view.history)
+-- The conversation's prompts, oldest first, then any sent from this view
+-- that are not in it yet (still queued).
+local function earlier_prompts(view)
+  local prompts, seen = {}, {}
   local data = client.transcripts[view.id]
-  if data and #prompts == 0 then
-    for _, item in ipairs(data.items) do
-      if item.type == "user" and vim.trim(item.text or "") ~= "" then prompts[#prompts + 1] = item.text end
+  for _, item in ipairs(data and data.items or {}) do
+    if item.type == "user" and vim.trim(item.text or "") ~= "" then
+      prompts[#prompts + 1], seen[item.text] = item.text, true
     end
   end
+  for _, text in ipairs(view.history) do
+    if not seen[text] then prompts[#prompts + 1], seen[text] = text, true end
+  end
+  return prompts
+end
+
+-- Up on the first line and Down on the last walk through earlier prompts,
+-- as in a shell; what was being typed comes back after the newest one.
+-- Anywhere else the arrow moves the cursor as usual.
+local function recall(view, direction)
+  local line, column = unpack(vim.api.nvim_win_get_cursor(0))
+  local edge = direction < 0 and 1 or vim.api.nvim_buf_line_count(view.composer)
+  if line ~= edge then return vim.api.nvim_win_set_cursor(0, { line + direction, column }) end
+  local prompts = earlier_prompts(view)
+  local position = view.recall or (#prompts + 1)
+  local target = position + direction
+  if target < 1 or target > #prompts + 1 then return end
+  if not view.recall then view.unsent = composer_text(view) end
+  view.recall = target <= #prompts and target or nil
+  set_composer(view, prompts[target] or view.unsent or "")
+  local last = vim.api.nvim_buf_line_count(view.composer)
+  vim.api.nvim_win_set_cursor(0, { last, #vim.api.nvim_buf_get_lines(view.composer, last - 1, last, false)[1] })
+end
+
+local function prompt_history(view)
+  local prompts = earlier_prompts(view)
   if #prompts == 0 then return vim.notify("No earlier prompts.") end
   local reversed = {}
   for index = #prompts, 1, -1 do reversed[#reversed + 1] = prompts[index] end
@@ -671,7 +721,7 @@ end
 local function resize_composer(view)
   if not valid(composer_window) or not valid(transcript_window) then return end
   local total = vim.api.nvim_win_get_height(transcript_window) + vim.api.nvim_win_get_height(composer_window)
-  local wanted = math.max(3, math.min(vim.api.nvim_buf_line_count(view.composer) + 1, math.floor(total / 2), 14))
+  local wanted = math.max(6, math.min(vim.api.nvim_buf_line_count(view.composer) + 1, math.floor(total / 2), 14))
   if vim.api.nvim_win_get_height(composer_window) ~= wanted then
     pcall(vim.api.nvim_win_set_height, composer_window, wanted)
   end
@@ -719,7 +769,7 @@ local function create(key, draft)
   local function cmap(modes, key_, action, description)
     vim.keymap.set(modes, key_, action, { buffer = view.composer, desc = description })
   end
-  cmap("n", "<CR>", function() send(view) end, "Send (queues while the agent works)")
+  cmap({ "n", "i" }, "<CR>", function() send(view) end, "Send (queues while the agent works)")
   cmap({ "n", "i" }, "<C-s>", function() send(view) end, "Send")
   cmap("n", "<leader><CR>", function() send(view, true) end, "Send now, steering the running turn")
   cmap("i", "<D-CR>", "<CR>")
@@ -730,6 +780,7 @@ local function create(key, draft)
   cmap("n", "ga", function() answer(view) end)
   cmap("n", "<leader>i", function() interrupt(view) end, "Interrupt")
   cmap("n", "<leader>m", function() choose_model(view) end, "Agent, model and effort")
+  cmap("i", "<C-g>m", function() choose_model(view) end)
   cmap("n", "<leader>P", function() cycle(view, "permission", permissions) end, "Cycle permissions")
   cmap("n", "<leader>q", function() edit_queue(view) end, "Queued messages")
   cmap("n", "<leader>h", function() prompt_history(view) end, "Earlier prompts")
@@ -738,6 +789,10 @@ local function create(key, draft)
   cmap("n", "<leader>F", function() remove_attachment(view) end, "Remove an attachment")
   cmap("n", "<leader>p", function() paste(view) end, "Paste files or images")
   cmap("i", "<C-g>p", function() paste(view) end)
+  -- The terminal's own paste carries text only; this one reads images and files too.
+  cmap("i", "<C-v>", function() paste(view) end, "Paste text, files or images")
+  cmap({ "n", "i" }, "<Up>", function() recall(view, -1) end, "Earlier prompt")
+  cmap({ "n", "i" }, "<Down>", function() recall(view, 1) end, "Later prompt")
   cmap({ "n" }, "<leader>@", function() mention_file(view) end, "Mention a file")
   cmap("i", "<C-g>f", function() mention_file(view) end)
   cmap("n", "<leader>s", function() actions.focus_sidebar() end, "Sidebar")
@@ -806,7 +861,7 @@ local function show(view, window)
   vim.wo[window].number, vim.wo[window].signcolumn = false, "no"
   vim.wo[window].conceallevel = 0
   if not valid(composer_window) then
-    vim.cmd("belowright 4split")
+    vim.cmd("belowright 6split")
     composer_window = vim.api.nvim_get_current_win()
     vim.wo[composer_window].winfixheight = true
   end
@@ -844,7 +899,8 @@ end
 function M.open_draft(draft, window)
   local old = views.draft
   -- Coming back to an unsent draft for the same place keeps what was typed.
-  if old and not old.sent and old.draft.directory == draft.directory and vim.api.nvim_buf_is_valid(old.composer) then
+  if old and not old.sent and old.draft.directory == draft.directory and old.draft.project == draft.project
+      and vim.api.nvim_buf_is_valid(old.composer) then
     show(old, window)
     return M.focus_composer(true)
   end

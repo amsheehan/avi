@@ -10,7 +10,9 @@ local efforts = {
   codex = { "none", "minimal", "low", "medium", "high", "xhigh" },
 }
 
-local function choose_effort(provider, details, callback)
+-- Ask for an effort; callback(effort), "" for the CLI's default. `details` is
+-- the model's catalog entry, when known.
+function M.choose_effort(provider, details, callback)
   local choices = { default_choice }
   if details and details.supportedReasoningEfforts then
     for _, effort in ipairs(details.supportedReasoningEfforts) do table.insert(choices, effort.reasoningEffort) end
@@ -23,8 +25,8 @@ local function choose_effort(provider, details, callback)
   })
 end
 
--- Ask for a model and effort; callback(model, effort).
-function M.choose(provider, directory, callback)
+-- Ask for a model; callback(model, details), "" for the CLI's default.
+function M.choose_model(provider, directory, callback)
   local function show(catalog)
     local choices, entries, default_model = { default_choice }, {}, nil
     for _, model in ipairs(catalog or {}) do
@@ -42,12 +44,12 @@ function M.choose(provider, directory, callback)
         if choice == custom_choice then
           picker.input({ prompt = "Model ID: " }, function(model)
             model = vim.trim(model)
-            choose_effort(provider, entries[model], function(effort) callback(model, effort) end)
+            callback(model, entries[model])
           end)
         elseif choice == default_choice then
-          choose_effort(provider, default_model, function(effort) callback("", effort) end)
+          callback("", default_model)
         else
-          choose_effort(provider, entries[choice], function(effort) callback(choice, effort) end)
+          callback(choice, entries[choice])
         end
       end,
     })
@@ -57,6 +59,13 @@ function M.choose(provider, directory, callback)
   rpc.list_models(directory, function(models)
     vim.api.nvim_echo({}, false, {})
     show(models)
+  end)
+end
+
+-- Ask for a model and effort; callback(model, effort).
+function M.choose(provider, directory, callback)
+  M.choose_model(provider, directory, function(model, details)
+    M.choose_effort(provider, details, function(effort) callback(model, effort) end)
   end)
 end
 

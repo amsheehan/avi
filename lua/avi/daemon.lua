@@ -15,7 +15,7 @@ local M = {}
 local api = {}
 local providers = { claude = require("avi.provider.claude"), codex = require("avi.provider.codex") }
 
-local state = { workspaces = {}, sessions = {} }
+local state = { workspaces = {}, sessions = {}, projects = {} }
 local rev = 1
 local runtimes = {}    -- session id -> provider adapter
 local transcripts = {} -- session id -> { items, index, ops, first }
@@ -157,6 +157,50 @@ local function get_workspace(id)
   return state.workspaces[id] or fail("Unknown workspace: " .. tostring(id))
 end
 
+-- Projects -------------------------------------------------------------------
+
+-- A project is a named place to start sessions: one directory (a repository's
+-- main checkout, or a plain directory), an optional base branch, and the
+-- permission level last chosen in it. Several projects may share a
+-- directory; every workspace belongs to one project.
+
+local function get_project(id)
+  return state.projects[id] or fail("Unknown project: " .. tostring(id))
+end
+
+local function project_number(project)
+  return tonumber(project.id:match("%d+$")) or 0
+end
+
+local function new_project(dir, name, base)
+  local number = 1
+  for _, project in pairs(state.projects) do number = math.max(number, project_number(project) + 1) end
+  local project = {
+    id = "project-" .. number, name = name or vim.fs.basename(dir), dir = dir, base = base, created_at = os.time(),
+  }
+  state.projects[project.id] = project
+  return project
+end
+
+-- The oldest project for a directory.
+local function project_for(dir)
+  local found
+  for _, project in pairs(state.projects) do
+    if project.dir == dir and (not found or project_number(project) < project_number(found)) then found = project end
+  end
+  return found
+end
+
+local function project_dir(directory)
+  return git.repository(directory) and git.main_repository(directory) or directory
+end
+
+local function resolve_directory(directory)
+  directory = util.realpath(vim.fn.fnamemodify(vim.fn.expand(directory), ":p"):gsub("/$", ""))
+  if vim.fn.isdirectory(directory) ~= 1 then fail("Directory does not exist: " .. directory) end
+  return directory
+end
+
 local function public_request(request)
   return {
     id = request.id, kind = request.kind, title = request.title, tool = request.tool, item = request.item,
@@ -247,15 +291,17 @@ local function spotlight_sync(only)
 end
 
 -- Returns false and a reason when the main checkout could not be restored.
-local function spotlight_stop(repository)
+-- `resolve` says what to do with local edits in the main checkout; the
+-- third result tells that they are the reason.
+local function spotlight_stop(repository, resolve)
   local record = state.spotlights and state.spotlights[repository]
   if not record then return true end
   if syncing[repository] then return false, "Spotlight is updating your main checkout. Try again in a moment." end
-  local ok, err = spotlight.stop(repository, record)
-  if not ok then return false, err end
+  local ok, note, dirty = spotlight.stop(repository, record, resolve)
+  if not ok then return false, note, dirty end
   state.spotlights[repository] = nil
   touch()
-  return true
+  return true, note
 end
 
 -- Dev servers ------------------------------------------------------------------
@@ -541,7 +587,8 @@ local function new_session(workspace, params)
     id = workspace.id .. "-s" .. number, workspace = workspace.id, kind = kind,
     provider = params.provider or loaded_settings.provider,
     model = params.model or loaded_settings.model or "", effort = params.effort or loaded_settings.effort or "",
-    mode = params.mode or "code", permission = params.permission or loaded_settings.permission,
+    mode = params.mode or "code",
+    permission = params.permission or (state.projects[workspace.project] or {}).permission or loaded_settings.permission,
     name = params.name or (kind == "terminal" and "Terminal" or "New session"), renamed = params.name ~= nil or nil,
     agent = "not_started", requests = {}, queue = {}, created_at = os.time(), cwd = workspace.cwd,
   }
@@ -601,7 +648,9 @@ function api.poll(params)
   local result = { rev = rev }
   if params.rev ~= rev then
     result.state = state
-    if not next(state.workspaces) then result.state = { workspaces = vim.empty_dict(), sessions = vim.empty_dict() } end
+    if not next(state.workspaces) then
+      result.state = { workspaces = vim.empty_dict(), sessions = vim.empty_dict(), projects = state.projects }
+    end
   end
   for id, cursor in pairs(params.cursors or {}) do
     if state.sessions[id] then
@@ -623,18 +672,28 @@ end
 
 -- Create a workspace with its first session, optionally with a first prompt.
 function api.start(params)
-  local directory = util.realpath(vim.fn.fnamemodify(vim.fn.expand(params.directory or "."), ":p"):gsub("/$", ""))
-  if vim.fn.isdirectory(directory) ~= 1 then fail("Directory does not exist: " .. directory) end
+  local project = params.project and get_project(params.project)
+  local directory = resolve_directory(params.directory or (project and project.dir) or ".")
   local toplevel = git.repository(directory)
   local repository = toplevel and git.main_repository(directory) or nil
+  if project and project.dir ~= (repository or directory) then
+    fail(directory .. " is not in the project " .. project.name .. ".")
+  end
+  project = project or project_for(repository or directory) or new_project(repository or directory)
   local loaded_settings = config.load(repository or directory)
+  -- A permission level chosen for a new session becomes the project's.
+  if params.permission and not params.forked_from
+      and params.permission ~= (project.permission or loaded_settings.permission) then
+    project.permission = params.permission
+  end
   local managed = repository ~= nil and (params.worktree == nil and loaded_settings.worktree or params.worktree == true)
   local used = {}
   for id in pairs(state.workspaces) do used[id] = true end
   local slug = repository and worktree.new_slug(repository, used) or names.pick(used)
   local workspace = {
     id = slug, slug = slug, name = params.name or slug, renamed = params.name ~= nil or nil,
-    repository = repository, managed = managed or nil, base = params.base, base_ref = params.base_ref,
+    project = project.id, repository = repository, managed = managed or nil,
+    base = params.base or project.base, base_ref = params.base_ref,
     forked_from = params.forked_from, status = "preparing", created_at = os.time(), opened_at = os.time(),
   }
   if managed then
@@ -846,6 +905,11 @@ function api.session_update(params)
         if not providers[fields.provider] then fail("Unknown provider: " .. tostring(fields.provider)) end
         session.tool_session_id = nil
       end
+      if key == "permission" then
+        -- The project remembers it for its next sessions.
+        local project = state.projects[(state.workspaces[session.workspace] or {}).project or ""]
+        if project then project.permission = fields.permission end
+      end
       session[key] = fields[key]
       changed = true
     end
@@ -864,6 +928,47 @@ function api.workspace_update(params)
   local workspace = get_workspace(params.workspace)
   local fields = params.fields or {}
   if fields.name then workspace.name, workspace.renamed = vim.trim(fields.name), true end
+  touch()
+  return true
+end
+
+function api.project_create(params)
+  local directory = resolve_directory(params.directory or ".")
+  local name = vim.trim(params.name or "")
+  local base = vim.trim(params.base or "")
+  local project = new_project(project_dir(directory), name ~= "" and name or nil, base ~= "" and base or nil)
+  touch()
+  return { project = project.id }
+end
+
+-- The project a new session in this directory would join, if there is one yet.
+function api.project_for(params)
+  local project = project_for(project_dir(resolve_directory(params.directory or ".")))
+  return { project = project and project.id }
+end
+
+function api.project_update(params)
+  local project = get_project(params.project)
+  local fields = params.fields or {}
+  if fields.name and vim.trim(fields.name) ~= "" then project.name = vim.trim(fields.name) end
+  -- An empty base goes back to the repository's own default.
+  if fields.base then project.base = vim.trim(fields.base) ~= "" and vim.trim(fields.base) or nil end
+  touch()
+  return true
+end
+
+-- Only an empty project can be deleted, so no work is removed with it.
+function api.project_delete(params)
+  local project = get_project(params.project)
+  local count = 0
+  for _, workspace in pairs(state.workspaces) do
+    if workspace.project == project.id then count = count + 1 end
+  end
+  if count > 0 then
+    fail(project.name .. " still has " .. count .. (count == 1 and " workspace" or " workspaces")
+      .. ", counting archived ones. Delete them first.")
+  end
+  state.projects[project.id] = nil
   touch()
   return true
 end
@@ -904,24 +1009,30 @@ function api.spotlight(params)
   if not workspace.managed or workspace.status ~= "ready" or workspace.archived_at then
     fail("Spotlight needs a workspace with its own worktree.")
   end
+  local resolve = params.resolve
+  if resolve ~= nil and not vim.tbl_contains({ "stash", "carry", "discard" }, resolve) then
+    fail("Unknown way to resolve changes: " .. tostring(resolve))
+  end
+  -- The UI offers the choices when local edits in the main checkout are in the way.
+  local function refuse(why, dirty) error({ avi = why, main_dirty = dirty or nil }, 0) end
   state.spotlights = state.spotlights or {}
   local repository = workspace.repository
   if syncing[repository] then fail("Spotlight is updating your main checkout. Try again in a moment.") end
   local record = state.spotlights[repository]
   if record and record.workspace == workspace.id and not record.paused then
-    local ok, err = spotlight_stop(repository)
-    if not ok then fail(err) end
-    return { spotlight = false }
+    local ok, note, dirty = spotlight_stop(repository, resolve)
+    if not ok then refuse(note, dirty) end
+    return { spotlight = false, note = note }
   end
   -- Reuse the way home only if the checkout is still where Spotlight left it.
   -- (On a branch the user chose, that branch becomes the new way home.)
   if record and git.current_branch(repository) then record = nil end
-  local started, err = spotlight.start(repository, workspace.dir, record)
-  if not started then fail(err) end
+  local started, note, dirty = spotlight.start(repository, workspace.dir, record, resolve)
+  if not started then refuse(note, dirty) end
   started.workspace, started.paused, started.error = workspace.id, nil, nil
   state.spotlights[repository] = started
   touch()
-  return { spotlight = true }
+  return { spotlight = true, note = note }
 end
 
 -- Run preparation again after a failure, or just the setup command.
@@ -1034,7 +1145,8 @@ function api.fork(params)
   local result = api.start({
     directory = workspace.cwd or workspace.repository, provider = source.provider, model = source.model,
     effort = source.effort, permission = source.permission, worktree = workspace.repository ~= nil,
-    name = params.name, forked_from = workspace.id, base = workspace.base, base_ref = workspace.base_ref,
+    project = workspace.project, name = params.name, forked_from = workspace.id,
+    base = workspace.base, base_ref = workspace.base_ref,
     ref = workspace.repository and git.head(workspace.dir) or nil,
   })
   for index = 1, last do
@@ -1081,7 +1193,13 @@ function M.load()
       notice(id, "avi's background process restarted during this turn. Send a message to continue.")
     end
   end
+  state.projects = type(state.projects) == "table" and state.projects or {}
   for _, workspace in pairs(state.workspaces) do
+    -- Workspaces from before projects existed join one for their directory.
+    if not state.projects[workspace.project or ""] then
+      local dir = workspace.repository or workspace.dir or "?"
+      workspace.project = (project_for(dir) or new_project(dir)).id
+    end
     workspace.dev = nil
     if workspace.status == "preparing" then
       workspace.status, workspace.error = "failed", "Preparation was interrupted. Retry from the sidebar."
@@ -1098,7 +1216,9 @@ function M.call(method, params)
   if params == vim.NIL then params = nil end
   local ok, result = pcall(handler, params or {})
   if ok then return { result = result } end
-  if type(result) == "table" and result.avi then return { error = result.avi, dirty = result.dirty } end
+  if type(result) == "table" and result.avi then
+    return { error = result.avi, dirty = result.dirty, main_dirty = result.main_dirty }
+  end
   return { error = tostring(result) }
 end
 
@@ -1187,7 +1307,7 @@ end
 -- Test hooks.
 function M._reset()
   M.shutdown()
-  state, rev, loaded, idle_ticks = { workspaces = {}, sessions = {} }, 1, false, 0
+  state, rev, loaded, idle_ticks = { workspaces = {}, sessions = {}, projects = {} }, 1, false, 0
   runtimes, transcripts, requests, replays, refreshing, syncing = {}, {}, {}, {}, {}, {}
 end
 M._state = function() return state end

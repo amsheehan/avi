@@ -13,12 +13,13 @@ local picker = require("avi.ui.picker")
 local render = require("avi.ui.render")
 local sidebar = require("avi.ui.sidebar")
 local tmux = require("avi.tmux")
-local util = require("avi.util")
+local welcome = require("avi.ui.welcome")
 
 local function launch_directory()
   return vim.env.AVI_WORKSPACE or vim.fn.getcwd()
 end
 local dashboard, home, sidebar_window, main
+local welcome_entries = {} -- { key, label, action } shown on the welcome screen
 local terminals, dev_logs = {}, {}
 local previous = {}
 local focused = true
@@ -38,15 +39,17 @@ local function call(method, params)
   return result, err, details
 end
 
-local function last_session_path()
-  return util.state_dir() .. "/last-session"
-end
-
 local function focus_sidebar()
   if valid(sidebar_window) then
     vim.cmd.stopinsert()
     vim.api.nvim_set_current_win(sidebar_window)
     sidebar.draw()
+  end
+end
+
+local function draw_home()
+  if valid(main) and vim.api.nvim_win_get_buf(main) == home then
+    welcome.draw(home, vim.api.nvim_win_get_width(main), vim.api.nvim_win_get_height(main), welcome_entries)
   end
 end
 
@@ -56,6 +59,7 @@ local function show_home()
   if valid(main) then
     vim.api.nvim_win_set_buf(main, home)
     vim.wo[main].winbar = "  avi"
+    draw_home()
   end
 end
 
@@ -81,6 +85,21 @@ local function current_repository()
     if row and row.repository then return row.repository end
   end
   return launch_directory()
+end
+
+-- The project the user is pointing at: the sidebar row's (a heading counts),
+-- otherwise the open session's.
+local function current_project()
+  local row = vim.api.nvim_get_current_win() == sidebar_window and sidebar.current()
+  if row and row.project then return client.state.projects[row.project] end
+  local workspace = current_workspace()
+  return workspace and client.state.projects[workspace.project]
+end
+
+-- The project whose heading the sidebar cursor is on.
+local function heading_project()
+  local row = vim.api.nvim_get_current_win() == sidebar_window and sidebar.current()
+  return row and not row.workspace and row.project and client.state.projects[row.project] or nil
 end
 
 -- Terminals -----------------------------------------------------------------------
@@ -128,7 +147,6 @@ function M.open(id)
   local session = id and client.state.sessions[id]
   if not session then return focus_sidebar() end
   sidebar.selected = id
-  util.write_file(last_session_path(), id)
   client.call("open", { workspace = session.workspace, session = id })
   if session.kind == "terminal" then
     attach(session)
@@ -157,22 +175,33 @@ local function open_row()
   if not row then return end
   if row.session then return M.open(row.session) end
   if row.workspace then return open_workspace(row.workspace) end
-  if row.repository then return M.new_session(row.repository) end
+  if row.project then return M.new_session() end
 end
 
 -- Open a draft: the session and its worktree are created by the first prompt.
-function M.new_session(directory)
-  directory = directory or current_repository()
+-- With neither a directory nor a project it goes to the project under the
+-- sidebar cursor, or the directory avi was started in.
+function M.new_session(directory, project)
+  if not directory and not project then
+    local row = vim.api.nvim_get_current_win() == sidebar_window and sidebar.current()
+    project = row and row.project and client.state.projects[row.project]
+  end
+  directory = directory or (project and project.dir) or launch_directory()
   if vim.fn.isdirectory(directory) ~= 1 then return report("Directory does not exist: " .. directory) end
+  if not project then
+    -- The directory's project, if it has one; otherwise the first prompt creates it.
+    local found = client.call("project_for", { directory = directory })
+    project = type(found) == "table" and client.state.projects[found.project or ""] or nil
+  end
   local repository = git.repository(directory) and git.main_repository(directory) or nil
   local settings = config.load(repository or directory)
   sidebar.selected = nil
   sidebar.draw()
   chat.open_draft({
     directory = directory, repository = repository, provider = settings.provider, model = settings.model or "",
-    effort = settings.effort or "", permission = settings.permission, mode = "code",
-    worktree = repository ~= nil and settings.worktree ~= false, base = settings.base,
-    name = "New session",
+    effort = settings.effort or "", permission = project and project.permission or settings.permission, mode = "code",
+    worktree = repository ~= nil and settings.worktree ~= false, base = project and project.base or settings.base,
+    project = project and project.id, name = project and ("New session in " .. project.name) or "New session",
   }, main)
 end
 
@@ -180,7 +209,7 @@ local function start_draft(draft, message)
   local result, err = client.call("start", {
     directory = draft.directory, text = message.text, parts = message.parts, labels = message.labels,
     provider = draft.provider, model = draft.model, effort = draft.effort, mode = draft.mode,
-    permission = draft.permission, worktree = draft.worktree, base = draft.base,
+    permission = draft.permission, worktree = draft.worktree, base = draft.base, project = draft.project,
   })
   if not result then return nil, err end
   client.poll()
@@ -266,6 +295,67 @@ local function prompt_agent(text)
   return result, err
 end
 
+-- Projects -----------------------------------------------------------------------
+
+local function new_project()
+  picker.input({ prompt = "Project directory: ", default = launch_directory() .. "/", completion = "dir" }, function(directory)
+    if vim.trim(directory) == "" then return end
+    directory = (vim.fn.fnamemodify(vim.fn.expand(vim.trim(directory)), ":p"):gsub("/$", ""))
+    picker.input({ prompt = "Project name: ", default = vim.fs.basename(directory) }, function(name)
+      local result = call("project_create", { directory = directory, name = name })
+      if result then
+        focus_sidebar()
+        sidebar.draw(result.project)
+      end
+    end)
+  end)
+end
+
+local function rename_project(project)
+  project = project or current_project()
+  if not project then return vim.notify("Select a project first.") end
+  picker.input({ prompt = "Project name: ", default = project.name }, function(name)
+    if vim.trim(name) ~= "" then call("project_update", { project = project.id, fields = { name = name } }) end
+  end)
+end
+
+-- The branch new sessions in the project start from.
+local function project_base()
+  local project = current_project()
+  if not project then return vim.notify("Select a project first.") end
+  if not git.repository(project.dir) then return vim.notify("Not a git repository.") end
+  local default = "Repository default"
+  local items = git.branches(project.dir)
+  table.insert(items, 1, default)
+  picker.open({
+    title = "Base branch for " .. project.name .. (project.base and (" (now " .. project.base .. ")") or ""), items = items,
+    on_choice = function(branch)
+      call("project_update", { project = project.id, fields = { base = branch == default and "" or branch } })
+    end,
+  })
+end
+
+-- Pick a project and start a session in it.
+local function choose_project()
+  local projects = vim.tbl_values(client.state.projects)
+  if #projects == 0 then return vim.notify("No projects yet. N creates one.") end
+  table.sort(projects, function(a, b) return a.name:lower() < b.name:lower() end)
+  picker.open({
+    title = "New session in", items = projects,
+    format = function(project) return project.name .. "  " .. vim.fn.fnamemodify(project.dir, ":~") end,
+    on_choice = function(project) M.new_session(nil, project) end,
+  })
+end
+
+local function delete_project(project)
+  project = project or current_project()
+  if not project then return vim.notify("Select a project first.") end
+  picker.confirm("Delete the project " .. project.name .. "?", function()
+    call("project_delete", { project = project.id })
+    focus_sidebar()
+  end)
+end
+
 -- Workspace actions ---------------------------------------------------------------
 
 local function ensure_chat(workspace)
@@ -337,16 +427,71 @@ function M.preview(workspace_id)
   vim.ui.open(url)
 end
 
--- Toggle Spotlight for the current workspace.
-local function spotlight()
-  local workspace = current_workspace()
+local spotlight
+
+-- The main checkout has uncommitted changes in Spotlight's way: show them,
+-- with the ways to go on.
+local function resolve_changes(workspace)
+  local repository = workspace.repository
+  local status = git.run(repository, { "status", "--porcelain", "--untracked-files=no" }).stdout
+  local diff = vim.split(git.run(repository, { "diff", "HEAD" }).stdout, "\n", { trimempty = true })
+  local lines = {
+    "", "  Your main checkout has uncommitted changes",
+    "  " .. vim.fn.fnamemodify(repository, ":~") .. "  ·  " .. (git.current_branch(repository) or "detached"), "",
+    "  Spotlight switches this checkout to another commit, so these changes",
+    "  need somewhere to go first.", "",
+    "  s   Stash them and continue. They stay in `git stash list`.",
+    "  r   Reapply them after the switch, still uncommitted.",
+    "  x   Discard them and continue.",
+    "  q   Cancel", "",
+  }
+  for _, line in ipairs(vim.split(status, "\n", { trimempty = true })) do lines[#lines + 1] = "  " .. line end
+  lines[#lines + 1] = ""
+  local limit = 3000
+  for index = 1, math.min(#diff, limit) do lines[#lines + 1] = diff[index] end
+  if #diff > limit then lines[#lines + 1] = "… " .. (#diff - limit) .. " more lines of diff not shown" end
+  ensure_chat(workspace)
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.bo[buffer].bufhidden = "wipe"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
+  vim.bo[buffer].modifiable = false
+  vim.bo[buffer].filetype = "diff"
+  vim.api.nvim_buf_add_highlight(buffer, -1, "AviWarn", 1, 0, -1)
+  vim.api.nvim_buf_add_highlight(buffer, -1, "AviDim", 2, 0, -1)
+  vim.api.nvim_win_set_buf(main, buffer)
+  vim.api.nvim_set_current_win(main)
+  vim.cmd.stopinsert()
+  vim.wo[main].winbar = "  Spotlight  ·  uncommitted changes in the main checkout  ·  s stash · r reapply · x discard · q cancel"
+  local function map(key, action) vim.keymap.set("n", key, action, { buffer = buffer, nowait = true }) end
+  local function go(resolve)
+    chat.restore()
+    spotlight(resolve, workspace.id)
+  end
+  map("s", function() go("stash") end)
+  map("r", function() go("carry") end)
+  map("x", function()
+    picker.confirm("Discard the uncommitted changes in " .. vim.fn.fnamemodify(repository, ":~") .. "?", function() go("discard") end)
+  end)
+  map("q", function() chat.restore() end)
+  map("<C-]>", focus_sidebar)
+end
+
+-- Toggle Spotlight for the current workspace. `resolve` says what to do with
+-- uncommitted changes in the main checkout.
+spotlight = function(resolve, workspace_id)
+  local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
   if not workspace then return vim.notify("Select a workspace first.") end
   local record = (client.state.spotlights or {})[workspace.repository or ""]
-  if record and record.workspace == workspace.id and record.paused then
+  if record and record.workspace == workspace.id and record.paused and not resolve then
     vim.notify("Spotlight was paused: " .. tostring(record.error) .. " Starting again.")
   end
-  local result = call("spotlight", { workspace = workspace.id })
-  if not result then return end
+  local result, err, details = client.call("spotlight", { workspace = workspace.id, resolve = resolve })
+  client.poll()
+  if result == nil then
+    if details and details.main_dirty then return resolve_changes(workspace) end
+    return report(err)
+  end
+  if result.note then vim.notify(result.note, vim.log.levels.WARN) end
   vim.notify(result.spotlight
     and ("Spotlight: your main checkout now shows " .. (workspace.name or workspace.id) .. " and follows its commits.")
     or "Spotlight off: your main checkout is back where it was.")
@@ -382,6 +527,7 @@ end
 -- From the sidebar the row under the cursor is renamed; anywhere else the open
 -- session. A session alone in its workspace shares its name with it.
 local function rename()
+  if heading_project() then return rename_project(heading_project()) end
   local in_sidebar = vim.api.nvim_get_current_win() == sidebar_window
   local row = in_sidebar and sidebar.current()
   local workspace = current_workspace()
@@ -432,41 +578,71 @@ end
 
 -- Help and the command palette --------------------------------------------------
 
+-- One key per line: the key, then what it does.
 local help_lines = {
   "Sidebar",
-  "  j k        move                    Enter   open",
-  "  n          new session             a       add a chat or terminal to the workspace",
-  "  d          changes (diff, commit)  p       pull request",
-  "  s          dev server log          o       open the preview URL",
-  "  S          spotlight: show the workspace's commits in your main checkout",
-  "  A          archive                 D       delete",
-  "  R          rename                  u       toggle unread",
-  "  r          retry setup / refresh   x       close a session",
-  "  f          find a file             /       find text",
-  "  za         show archived           q       quit (work keeps running)",
+  "  j  k        move",
+  "  Enter       open; on a project heading, start a session in it",
+  "  n           new session",
+  "  a           add a chat or terminal to the workspace",
+  "  N           new project",
+  "  b           the project's base branch",
+  "  d           changes: diff, commit, push",
+  "  p           pull request",
+  "  s           dev server log",
+  "  o           open the preview URL",
+  "  S           spotlight: show the workspace's commits in your main checkout",
+  "  A           archive",
+  "  D           delete; on a project heading, the project (once it is empty)",
+  "  R           rename; on a project heading, the project",
+  "  u           toggle unread",
+  "  x           close a session",
+  "  r           retry a failed setup, or refresh",
+  "  f           find a file",
+  "  /           find text",
+  "  za          show archived workspaces",
+  "  Ctrl-W l    go to the composer",
+  "  q           quit (work keeps running)",
   "",
   "Composer",
-  "  Enter      send (queues while the agent works); Ctrl-S sends from Insert mode",
-  "  \\Enter     send now, steering the running turn",
-  "  Shift-Tab  cycle code → plan → ask",
-  "  \\r         rename the session",
-  "  \\a         answer an approval, question or plan    \\i   interrupt",
-  "  \\m         agent, model, effort    \\P   permissions: ask first → auto-edit → full auto",
-  "  \\q         queued messages         \\h   earlier prompts",
-  "  \\f \\F \\p   attach, detach, paste files or images",
-  "  \\@         mention a file (Ctrl-G f in Insert mode)",
-  "  \\d         changes                 \\s   sidebar",
+  "  Enter       send (queues while the agent works)",
+  "  Cmd-Enter   add a line; also Ctrl-G Enter",
+  "  \\Enter      send now, steering the running turn",
+  "  Up  Down    earlier and later prompts",
+  "  \\h          list of earlier prompts",
+  "  Shift-Tab   cycle code → plan → ask",
+  "  \\m          agent, model and effort; Ctrl-G m in Insert mode",
+  "  /model      change the model only",
+  "  /effort     change the effort only",
+  "  \\P          permissions: ask first → auto-edit → full auto",
+  "  \\a          answer an approval, question or plan",
+  "  \\i          interrupt",
+  "  \\q          queued messages",
+  "  \\r          rename the session",
+  "  \\f          attach a file",
+  "  \\F          remove an attachment",
+  "  \\p          paste text, files or images; Ctrl-V in Insert mode",
+  "  \\@          mention a file; Ctrl-G f in Insert mode",
+  "  \\d          changes",
+  "  \\s          sidebar",
+  "  /clear      fresh session in the same workspace",
   "",
   "Transcript",
-  "  Enter      expand a tool call, or answer the pending request",
-  "  ]] [[      next / previous prompt  gy   copy the message",
-  "  gq         (visual) quote into the composer",
-  "  gF         fork a new workspace from this message",
-  "  gd  gs     changes, dev server     ga   answer   gI  interrupt",
+  "  Enter       expand a tool call, or answer the pending request",
+  "  ]]  [[      next and previous prompt",
+  "  gy          copy the message",
+  "  gq          quote the selection into the composer (Visual mode)",
+  "  gF          fork a new workspace from this message",
+  "  ga          answer the pending request",
+  "  gI          interrupt",
+  "  gd          changes",
+  "  gs          dev server",
   "",
   "Everywhere",
-  "  Ctrl-P     commands and sessions   Ctrl-]  sidebar   Ctrl-Z  suspend",
-  "  Ctrl-F     look around: find a file, Tab switches to text search",
+  "  Ctrl-P      commands and sessions",
+  "  Ctrl-F      look around: find a file; Tab switches to text search",
+  "  Ctrl-]      sidebar",
+  "  Ctrl-Z      suspend",
 }
 
 local function help()
@@ -474,7 +650,7 @@ local function help()
   vim.bo[buffer].bufhidden = "wipe"
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, help_lines)
   vim.bo[buffer].modifiable = false
-  local width, height = math.min(92, vim.o.columns - 4), math.min(#help_lines, vim.o.lines - 6)
+  local width, height = math.min(76, vim.o.columns - 4), math.min(#help_lines, vim.o.lines - 6)
   local window = vim.api.nvim_open_win(buffer, true, {
     relative = "editor", width = width, height = height, style = "minimal", border = "rounded",
     row = math.max(0, math.floor((vim.o.lines - height) / 3)), col = math.max(0, math.floor((vim.o.columns - width) / 2)),
@@ -492,6 +668,27 @@ local function quit()
   vim.cmd.qall({ bang = true })
 end
 
+-- Sessions of workspaces that are not archived, most recent first.
+local function recent_sessions()
+  local sessions = {}
+  for _, session in pairs(client.state.sessions) do
+    local workspace = client.state.workspaces[session.workspace]
+    if workspace and not workspace.archived_at then sessions[#sessions + 1] = session end
+  end
+  table.sort(sessions, function(a, b) return (a.last_message_at or a.created_at) > (b.last_message_at or b.created_at) end)
+  return sessions
+end
+
+local function choose_session()
+  local sessions = recent_sessions()
+  if #sessions == 0 then return vim.notify("No sessions yet. n starts one.") end
+  picker.open({
+    title = "Recent sessions", items = sessions,
+    format = function(session) return session.name or session.id end,
+    on_choice = function(session) M.open(session.id) end,
+  })
+end
+
 local function palette()
   local items = {
     { "New session", function() M.new_session() end },
@@ -501,6 +698,10 @@ local function palette()
       end)
     end },
     { "Add a chat or terminal to this workspace", function() M.new_tab() end },
+    { "New project…", new_project },
+    { "Rename project", function() rename_project() end },
+    { "Project base branch", project_base },
+    { "Delete project", function() delete_project() end },
     { "Changes: diff, commit, push", M.changes },
     { "Pull request", function()
       local workspace = current_workspace()
@@ -512,7 +713,7 @@ local function palette()
       if workspace then call("dev", { workspace = workspace.id, action = "stop" }) end
     end },
     { "Open preview in the browser", function() M.preview() end },
-    { "Spotlight: show this workspace in the main checkout (toggle)", spotlight },
+    { "Spotlight: show this workspace in the main checkout (toggle)", function() spotlight() end },
     { "Find a file in this workspace", function() M.explore("files") end },
     { "Find text in this workspace", function() M.explore("text") end },
     { "Rename session", rename },
@@ -526,13 +727,7 @@ local function palette()
     { "Help", help },
     { "Quit avi (work keeps running)", quit },
   }
-  local sessions = {}
-  for _, session in pairs(client.state.sessions) do
-    local workspace = client.state.workspaces[session.workspace]
-    if workspace and not workspace.archived_at then sessions[#sessions + 1] = session end
-  end
-  table.sort(sessions, function(a, b) return (a.last_message_at or a.created_at) > (b.last_message_at or b.created_at) end)
-  for _, session in ipairs(sessions) do
+  for _, session in ipairs(recent_sessions()) do
     local status = sidebar.session_status(session)
     local note = status == "needs_input" and "  (needs input)" or status == "active" and "  (working)" or ""
     items[#items + 1] = { "→ " .. (session.name or session.id) .. note, function() M.open(session.id) end }
@@ -637,17 +832,23 @@ function M.setup()
   render.setup_highlights()
 
   main = vim.api.nvim_get_current_win()
-  vim.bo[home].modifiable = true
-  vim.api.nvim_buf_set_lines(home, 0, -1, false, {
-    "", "  avi", "",
-    "  n        Start a new session: describe the task and press Enter.",
-    "           avi creates a git worktree, installs dependencies, starts the",
-    "           dev server and runs the agent, all in the background.",
-    "  Enter    Open the selected session",
-    "  ?        Keys",
-    "  Ctrl-P   Commands",
-  })
-  vim.bo[home].modifiable = false
+  welcome_entries = {
+    { "n", "New session", function() M.new_session() end },
+    { "N", "New project", new_project },
+    { "p", "Projects", choose_project },
+    { "r", "Recent sessions", choose_session },
+    { "f", "Find file", function() M.explore("files") end },
+    { "t", "Find text", function() M.explore("text") end },
+    { "c", "Configuration", function()
+      vim.fn.mkdir(vim.fs.dirname(config.user_path()), "p")
+      M.edit(config.user_path())
+    end },
+    { "?", "Keys", help },
+    { "q", "Quit", quit },
+  }
+  for _, entry in ipairs(welcome_entries) do
+    vim.keymap.set("n", entry[1], entry[3], { buffer = home, nowait = true })
+  end
   show_home()
   vim.cmd("topleft " .. math.max(24, math.min(40, math.floor(vim.o.columns * 0.3))) .. "vsplit")
   sidebar_window = vim.api.nvim_get_current_win()
@@ -695,11 +896,18 @@ function M.setup()
   map("<Up>", function() sidebar.move(-1, vim.v.count1) end)
   map("<CR>", open_row)
   map("l", open_row)
+  -- Moving right from the sidebar lands in the composer, not the transcript above it.
+  for _, key in ipairs({ "<C-w>l", "<C-w><C-l>", "<C-w>w", "<C-w><C-w>" }) do
+    map(key, function()
+      chat.focus_composer()
+      if vim.api.nvim_get_current_win() == sidebar_window then vim.cmd.wincmd("l") end
+    end)
+  end
   map("d", M.changes)
   map("s", M.dev)
   map("gs", M.dev)
   map("o", function() M.preview() end)
-  map("S", spotlight)
+  map("S", function() spotlight() end)
   map("f", function() M.explore("files") end)
   map("/", function() M.explore("text") end)
   map("p", function()
@@ -707,7 +915,12 @@ function M.setup()
     if workspace then changes.pull_request(workspace.id) end
   end)
   map("A", function() archive() end)
-  map("D", function() archive(true) end)
+  map("D", function()
+    if heading_project() then return delete_project(heading_project()) end
+    archive(true)
+  end)
+  map("N", new_project)
+  map("b", project_base)
   map("R", rename)
   map("u", toggle_unread)
   map("r", retry)
@@ -718,18 +931,17 @@ function M.setup()
   end)
   map("?", help)
   map("q", quit)
-  for _, key in ipairs({ "n", "gn" }) do
-    vim.keymap.set("n", key, function() M.new_session() end, { buffer = home, nowait = true })
-  end
-  vim.keymap.set("n", "?", help, { buffer = home })
-  vim.keymap.set("n", "q", quit, { buffer = home })
+  vim.keymap.set("n", "gn", function() M.new_session() end, { buffer = home, nowait = true })
 
   vim.api.nvim_create_autocmd("FocusGained", { callback = function()
     focused = true
     on_state()
   end })
   vim.api.nvim_create_autocmd("FocusLost", { callback = function() focused = false end })
-  vim.api.nvim_create_autocmd("VimResized", { callback = function() sidebar.draw() end })
+  vim.api.nvim_create_autocmd("VimResized", { callback = function()
+    sidebar.draw()
+    draw_home()
+  end })
 
   local ok, err = client.connect()
   if not ok then
@@ -747,20 +959,17 @@ function M.setup()
   spinner:start(120, 120, vim.schedule_wrap(function() pcall(sidebar.tick) end))
   M._spinner = spinner
 
-  local last = util.read_file(last_session_path())
-  last = last and vim.trim(last)
+  -- Start on the welcome screen, with its keys ready.
   vim.schedule(function()
-    local session = last and client.state.sessions[last]
-    local workspace = session and client.state.workspaces[session.workspace]
-    if session and workspace and not workspace.archived_at and not sidebar.selected then
-      M.open(last)
-    else
-      focus_sidebar()
+    if not sidebar.selected and valid(main) then
+      draw_home()
+      vim.api.nvim_set_current_win(main)
     end
   end)
 end
 
 M._on_state = on_state
+M._show_home = show_home
 M._palette = palette
 
 return M
