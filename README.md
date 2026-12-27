@@ -153,11 +153,11 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `<Leader>Enter` | Send now and steer the running turn. |
 | `Shift-Tab` | Cycle **code → plan → ask**. Plan mode produces a plan for review; ask mode is read-only. |
 | `<Leader>a` | Answer an approval, question or plan. |
-| `<Leader>i` | Interrupt. |
+| `<Leader>i` | Interrupt. Queued messages are held: the next message you send goes first, and the queue follows when its turn ends. |
 | `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. Leader keys work in Normal mode; in Insert mode use `Ctrl-G m`. |
 | `/` | Typed first, lists the slash commands. Keep typing to narrow the list, `Up` / `Down` to move, `Tab` to complete, `Enter` to run. |
 | `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the models of every installed agent and switches agent when needed; type to filter. Add a value to skip the list and stay with the current agent: `/model opus`, `/effort high`, `/model default`. |
-| `<Leader>q` | Queued messages: edit, send now, reorder, remove. |
+| `<Leader>q` | Queued messages: edit, send any of them now (`s`), reorder, remove. |
 | `<Leader>h`, `Up` / `Down` | Earlier prompts: a list, or one at a time. The arrows step through them from the first and last line of the composer, and `Down` past the newest brings back what you were typing. |
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |
 | `<Leader>@`, `Ctrl-G f` | Mention a file. |
