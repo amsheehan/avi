@@ -19,10 +19,19 @@ avi stop                         # stop the background process and dev servers
 
 From a source checkout run `./avi`. `./avi test` runs the test suite.
 
+avi opens on a welcome screen with single-key shortcuts: `n` new session,
+`N` new project, `p` pick a project to start a session in, `r` recent
+sessions, `f` find a file, `t` find text, `c` edit the configuration file,
+`?` keys and `q` quit. `Ctrl-]` goes to the sidebar from anywhere.
+
 ## How it works
 
-A **workspace** is one checkout (normally a managed worktree on its own
+A **project** is a named place to work: one directory (a Git repository, or
+any folder) and, optionally, the branch its sessions start from. It also
+remembers the permission level you last chose in it. A
+**workspace** is one checkout (normally a managed worktree on its own
 branch) with one or more **sessions**: chats with an agent, or terminals.
+Every workspace belongs to one project.
 A background process owns all of it. Agent turns, queued messages, setup
 commands, dev servers and pull request tracking keep running when you quit
 or suspend the UI, and conversations are saved to disk. The process exits
@@ -31,8 +40,8 @@ are running).
 
 ## Starting a session
 
-Press `n` in the sidebar, type a prompt, and send it with `Enter` (Normal
-mode) or `Ctrl-S` (Insert mode). Then, automatically:
+Press `n` in the sidebar, type a prompt, and send it with `Enter`. Then,
+automatically:
 
 1. avi fetches `origin` and creates a worktree on a branch `avi/<animal>`
    from the newest version of the base branch.
@@ -52,9 +61,29 @@ Before sending, the draft accepts `<Leader>m` (agent, model, effort),
 checkout) and `<Leader>b` (base branch). An empty prompt creates an empty
 session. Outside a Git repository the session runs in the directory itself.
 
+## Projects
+
+The first session in a directory creates a project named after it, so you
+never have to set one up. Create one yourself with `N` in the sidebar (a
+directory, then a name) when you want a project listed before it has any
+work, or a second project on the same repository to keep two lines of work
+apart. A directory inside a repository means the whole repository.
+
+On a project's heading, `n` or `Enter` starts a session in it, `R` renames
+it and `D` deletes it. A project can be deleted only once it has no active
+workspaces. Archived ones (`za` shows them) are deleted with it, along with
+their conversations; the question says how many there are. `b`, on a
+heading or any of the project's workspaces, picks the branch new sessions
+start from; it takes precedence over `base` in the configuration, and
+`<Leader>b` in a draft still overrides it for one session. `avi new` and a
+new session in an unlisted directory join the oldest project for that
+directory.
+
 ## The sidebar
 
-Workspaces are grouped by repository and sorted by what needs you first.
+Workspaces are grouped by project, with projects in alphabetical order, and
+sorted within each by what needs you first. A project with no workspaces
+stays listed.
 
 | Mark | Meaning |
 | --- | --- |
@@ -72,14 +101,15 @@ check status.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `Enter` | Move, open. |
-| `n` | New session in the repository under the cursor. |
+| `n` | New session in the project under the cursor. |
+| `N` / `b` | New project / the project's base branch. |
 | `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code or Codex terminal, or a custom command. |
 | `d` | Changes: diff, commit, push. |
 | `p` | Pull request: create, open, merge. |
 | `s` / `o` | Dev server log (starts the server if needed) / open the preview. |
 | `S` | Spotlight: show the workspace's commits in your main checkout. |
-| `A` / `D` | Archive (stops everything and removes the worktree, keeps the conversation) / delete. |
-| `R` / `u` / `x` | Rename / toggle unread / close one session. |
+| `A` / `D` | Archive (stops everything and removes the worktree, keeps the conversation) / delete. On a heading, `D` deletes the project. |
+| `R` / `u` / `x` | Rename (on a heading, the project) / toggle unread / close one session. |
 | `r` | Retry a failed setup, or refresh Git and pull request status. |
 | `f` / `/` | Look around the workspace: find a file / find text. |
 | `za` | Show archived workspaces. |
@@ -97,6 +127,11 @@ of its own. Commits left on a detached HEAD are kept on a branch named
 
 ## The conversation
 
+The prompt that started the session is pinned to the top of the
+transcript, marked 📌, and stays there however far you scroll; a long one
+wraps to at most three lines. Your later messages are bold on a band of
+background, so they stand apart from the agent's replies.
+
 The transcript shows your prompts, the agent's replies and one line per tool
 call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 
@@ -109,22 +144,24 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `gF` | Fork: a new workspace branched from this workspace's current commit, with the conversation up to this message. |
 | `ga` / `gI` | Answer the pending request / interrupt. |
 | `gd` / `gs` | Changes / dev server. |
+| `gS` | Spotlight the workspace (toggle). `<Leader>S` in the composer. |
 
 | Key (composer) | Action |
 | --- | --- |
-| `Enter` (Normal), `Ctrl-S` | Send. While the agent works, the message is queued and sent when the turn ends. |
+| `Enter`, `Ctrl-S` | Send, in Normal or Insert mode. While the agent works, the message is queued and sent when the turn ends. |
+| `Cmd-Enter`, `Ctrl-G Enter` | Add a line (Insert mode). `Cmd-Enter` needs a terminal that passes it on; `Ctrl-G Enter` works everywhere. |
 | `<Leader>Enter` | Send now and steer the running turn. |
 | `Shift-Tab` | Cycle **code → plan → ask**. Plan mode produces a plan for review; ask mode is read-only. |
 | `<Leader>a` | Answer an approval, question or plan. |
 | `<Leader>i` | Interrupt. |
-| `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. |
+| `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. Leader keys work in Normal mode; in Insert mode use `Ctrl-G m`. |
+| `/model`, `/effort` | Sent as the whole message: pick another model (at its default effort), or another effort. Add a value to skip the list: `/model opus`, `/effort high`, `/model default`. The agent stays the same. |
 | `<Leader>q` | Queued messages: edit, send now, reorder, remove. |
-| `<Leader>h` | Earlier prompts. |
+| `<Leader>h`, `Up` / `Down` | Earlier prompts: a list, or one at a time. The arrows step through them from the first and last line of the composer, and `Down` past the newest brings back what you were typing. |
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |
 | `<Leader>@`, `Ctrl-G f` | Mention a file. |
-| `<Leader>f` / `<Leader>F` / `<Leader>p` | Attach a file / remove one / paste files or a screenshot from the clipboard. |
+| `<Leader>f` / `<Leader>F` / `<Leader>p` | Attach a file / remove one / paste files or a screenshot from the clipboard. In Insert mode, `Ctrl-V` pastes the same way. The terminal's own paste (`Cmd-V`) can only deliver text, so it cannot paste an image. |
 | `/clear` | Start a fresh session in the same workspace. |
-| `/model`, `/effort` | Choose from a list, or set directly: `/model opus`, `/effort high`, `/model default`. |
 
 The leader key is Space (in Normal mode).
 
@@ -137,7 +174,11 @@ approval with guidance, answers a question, or sends plan feedback.
 
 **Permissions.** `ask first` asks before edits and commands, `auto-edit`
 (the default) applies edits and asks before other actions, `full auto` never
-asks. Commands you already allow in Claude Code's own settings are not asked
+asks. The level you choose with `<Leader>P`, in a session or in a draft, is
+remembered by the project: its next sessions start with it, also after avi
+restarts. Sessions that are already open keep their own level. Changed
+while the agent is working, the level applies from the end of that turn;
+the composer's status line shows both until then. Commands you already allow in Claude Code's own settings are not asked
 about again. For Codex, `ask first` and `auto-edit` both use the
 workspace-write sandbox with approvals on request; `full auto` turns the
 sandbox off.
@@ -204,14 +245,21 @@ stops the server.
 ## Spotlight
 
 Some projects can only run one dev server (fixed ports, one database). For
-those, press `S` in the sidebar to spotlight a workspace: your main checkout
+those, press `S` in the sidebar (or `gS` in the transcript, `<Leader>S` in
+the composer) to spotlight a workspace: your main checkout
 is detached at the workspace's latest commit, so the server you already run
 there shows the agent's work, and it follows each new commit. Only committed
 work appears, which the per-turn commits take care of.
 
-Spotlight refuses to start, follow or restore while the main checkout has
-uncommitted changes to tracked files, so it never overwrites your edits; the
-sidebar shows `◉ paused` when it stops following. Press `S` again to return
+Spotlight never overwrites uncommitted changes to tracked files in the main
+checkout. When they are in the way of turning it on or off, avi shows them
+(the files, then the diff side by side: the old version on the left, the new
+one on the right, removed lines in red and added lines in green) and asks
+what to do: `s` stashes them, `r`
+reapplies them after the switch so they stay uncommitted, `x` discards them
+after a confirmation, and `q` cancels. If reapplying conflicts, the changes
+stay in the stash instead. Following a new commit never touches your edits:
+the sidebar shows `◉ paused`, and `S` offers the same choices. Press `S` again to return
 the checkout to its original branch. Spotlighting another workspace switches
 over directly, and archiving the workspace restores the checkout.
 

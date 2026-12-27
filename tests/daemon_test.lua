@@ -873,4 +873,154 @@ function T.cli_writes_to_stdout()
   t.eq("\n", listed.stdout:sub(-1))
 end
 
+function T.a_session_joins_the_project_for_its_repository_or_creates_one()
+  setup()
+  local repo = t.repo()
+  local first = call("start", { directory = repo, text = "ECHO one" })
+  local second = call("start", { directory = repo, text = "ECHO two" })
+  local project = daemon._state().projects[workspace(first.workspace).project]
+  t.eq(vim.fs.basename(repo), project.name)
+  t.eq(repo, project.dir)
+  t.eq(project.id, workspace(second.workspace).project, "the same repository reuses its project")
+  t.eq(project.id, call("project_for", { directory = repo }).project)
+  local other = call("start", { directory = t.tmp(), text = "ECHO three" })
+  t.ok(workspace(other.workspace).project ~= project.id, "another directory gets its own project")
+  idle(first.session)
+  idle(second.session)
+  idle(other.session)
+end
+
+function T.a_project_gives_its_sessions_a_directory_and_a_base_branch()
+  setup()
+  local repo = t.repo()
+  t.sh(repo, "git branch release")
+  local id = call("project_create", { directory = repo, name = " Release work ", base = "release" }).project
+  local project = daemon._state().projects[id]
+  t.eq("Release work", project.name)
+  local started = call("start", { project = id, text = "ECHO hi" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.eq(id, ws.project)
+  t.eq(repo, ws.repository)
+  t.eq("release", ws.base, "the project's base branch is used")
+  -- A second project on the same repository keeps its workspaces apart.
+  local twin = call("project_create", { directory = repo, name = "Other work" }).project
+  local second = call("start", { project = twin, text = "ECHO hi" })
+  idle(second.session)
+  t.eq(twin, workspace(second.workspace).project)
+  t.eq("main", workspace(second.workspace).base)
+  t.eq(id, call("project_for", { directory = repo }).project, "a bare directory goes to the oldest project")
+  local forked = call("fork", { session = second.session })
+  t.eq(twin, workspace(forked.workspace).project, "a fork stays in its project")
+  t.wait(function() return workspace(forked.workspace).status == "ready" end)
+  t.match("is not in the project", daemon.call("start", { project = id, directory = t.tmp(), text = "x" }).error)
+end
+
+function T.a_project_is_renamed_rebased_and_deleted_only_when_empty()
+  setup()
+  local repo = t.repo()
+  local id = call("project_create", { directory = repo, base = "main" }).project
+  call("project_update", { project = id, fields = { name = "Renamed", base = "" } })
+  local project = daemon._state().projects[id]
+  t.eq("Renamed", project.name)
+  t.eq(nil, project.base, "an empty base clears it")
+  local started = call("start", { project = id, text = "ECHO hi" })
+  idle(started.session)
+  call("archive", { workspace = started.workspace })
+  t.match("still has 1 archived workspace", daemon.call("project_delete", { project = id }).error, "archived workspaces count")
+  call("delete", { workspace = started.workspace })
+  call("project_delete", { project = id })
+  t.eq(nil, daemon._state().projects[id])
+end
+
+function T.a_project_is_deleted_with_its_archived_workspaces_only_when_asked()
+  setup()
+  local repo = t.repo()
+  local id = call("project_create", { directory = repo }).project
+  local old = call("start", { project = id, text = "ECHO old" })
+  local live = call("start", { project = id, text = "ECHO live" })
+  idle(old.session)
+  idle(live.session)
+  call("archive", { workspace = old.workspace })
+  t.match("still has 1 active workspace", daemon.call("project_delete", { project = id, archived = true }).error)
+  t.ok(workspace(old.workspace), "a refused delete removes nothing")
+  call("archive", { workspace = live.workspace })
+  call("project_delete", { project = id, archived = true })
+  t.eq(nil, daemon._state().projects[id])
+  t.eq(nil, workspace(old.workspace))
+  t.eq(nil, workspace(live.workspace))
+  t.eq(nil, session(old.session), "the archived conversation goes too")
+end
+
+function T.workspaces_saved_before_projects_existed_join_one_per_directory()
+  setup()
+  local repo = t.repo()
+  local first = call("start", { directory = repo, text = "ECHO one", worktree = false })
+  local second = call("start", { directory = repo, text = "ECHO two", worktree = false })
+  idle(first.session)
+  idle(second.session)
+  local saved = vim.deepcopy(daemon._state())
+  saved.projects = nil
+  for _, ws in pairs(saved.workspaces) do ws.project = nil end
+  daemon._reset()
+  t.write(vim.env.AVI_STATE_DIR .. "/state.json", vim.json.encode(saved))
+  call("hello")
+  local project = daemon._state().projects[workspace(first.workspace).project]
+  t.eq(repo, project.dir)
+  t.eq(project.id, workspace(second.workspace).project)
+  t.eq(1, vim.tbl_count(daemon._state().projects))
+end
+
+function T.a_project_remembers_the_permission_level_chosen_in_it()
+  setup()
+  local repo = t.repo()
+  local first = call("start", { directory = repo, text = "ECHO one" })
+  idle(first.session)
+  local project = daemon._state().projects[workspace(first.workspace).project]
+  t.eq("edits", session(first.session).permission)
+  t.eq(nil, project.permission, "an untouched default is not pinned to the project")
+  call("session_update", { session = first.session, fields = { permission = "auto" } })
+  t.eq("auto", project.permission)
+  local second = call("start", { directory = repo, text = "ECHO two" })
+  t.eq("auto", session(second.session).permission, "the next session in the project starts with it")
+  local tab = call("session_create", { workspace = first.workspace })
+  t.eq("auto", session(tab.session).permission)
+  idle(second.session)
+  -- Another project is not affected; choosing a level in a draft counts too.
+  local other = call("start", { directory = t.repo(), text = "ECHO three", permission = "ask" })
+  idle(other.session)
+  t.eq("ask", daemon._state().projects[workspace(other.workspace).project].permission)
+  t.eq("auto", project.permission)
+  -- It survives a restart.
+  vim.wait(300)
+  daemon._reset()
+  local third = call("start", { directory = repo, text = "ECHO four" })
+  t.eq("auto", session(third.session).permission)
+  idle(third.session)
+end
+
+function T.a_permission_level_chosen_mid_turn_applies_when_the_turn_ends()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "SLOW" })
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  local s = session(started.session)
+  t.eq("active", s.agent)
+  call("session_update", { session = s.id, fields = { permission = "auto" } })
+  t.eq("edits", s.permission, "the running turn keeps its level")
+  t.eq("auto", s.next_permission)
+  t.eq("auto", daemon._state().projects[workspace(started.workspace).project].permission)
+  call("session_update", { session = s.id, fields = { permission = "ask" } })
+  t.eq("ask", s.next_permission, "it can be changed again before the turn ends")
+  t.match("Wait for the current turn", daemon.call("session_update", { session = s.id, fields = { model = "opus" } }).error)
+  call("interrupt", { session = s.id })
+  idle(s.id)
+  t.eq("ask", s.permission)
+  t.eq(nil, s.next_permission)
+  call("send", { session = s.id, text = "ECHO next" })
+  idle(s.id)
+  local runs = invocations(fake)
+  local args = table.concat(runs[#runs].args, " ")
+  t.match("%-%-permission%-mode default", args, "the next turn runs with the new level")
+end
+
 return T

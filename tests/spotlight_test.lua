@@ -145,4 +145,56 @@ function T.spotlight_needs_a_main_checkout_with_commits()
   t.eq("main", git.current_branch(repo))
 end
 
+function T.local_edits_can_be_stashed_carried_or_discarded()
+  local repo, tree = fixture()
+  t.write(repo .. "/README.md", "my edits\n")
+  local record, err, dirty = spotlight.start(repo, tree)
+  t.eq(nil, record)
+  t.eq(true, dirty, "the caller is told local edits are the reason")
+  t.match("uncommitted", err)
+  -- Carry: the edits come along, still uncommitted.
+  record = assert(spotlight.start(repo, tree, nil, "carry"))
+  t.eq("v2\n", t.read(repo .. "/app.txt"))
+  t.eq("my edits\n", t.read(repo .. "/README.md"))
+  t.eq("", t.sh(repo, "git stash list"))
+  -- Stash: restored to main, the edits are in the stash.
+  local ok, why, blocked = spotlight.stop(repo, record)
+  t.eq(false, ok)
+  t.eq(true, blocked)
+  t.ok(spotlight.stop(repo, record, "stash"))
+  t.eq("main", git.current_branch(repo))
+  t.eq("hello\n", t.read(repo .. "/README.md"))
+  t.match("avi spotlight", t.sh(repo, "git stash list"))
+  -- Discard.
+  t.write(repo .. "/README.md", "throwaway\n")
+  record = assert(spotlight.start(repo, tree, nil, "discard"))
+  t.eq("hello\n", t.read(repo .. "/README.md"))
+  t.eq("v2\n", t.read(repo .. "/app.txt"))
+  t.eq(1, #vim.split(t.sh(repo, "git stash list"), "\n"), "nothing more was stashed")
+end
+
+function T.carried_edits_that_conflict_stay_in_the_stash()
+  local repo, tree = fixture()
+  t.write(repo .. "/app.txt", "mine\n")
+  local record, note = spotlight.start(repo, tree, nil, "carry")
+  t.ok(record)
+  t.match("stay in the stash", note)
+  t.eq("v2\n", t.read(repo .. "/app.txt"), "the checkout is left clean at the workspace's commit")
+  t.eq("", t.sh(repo, "git status --porcelain --untracked-files=no"))
+  t.sh(repo, "git switch -q main && git stash pop -q")
+  t.eq("mine\n", t.read(repo .. "/app.txt"), "the edits are intact in the stash")
+end
+
+function T.a_failed_switch_puts_stashed_edits_back()
+  local repo, tree = fixture()
+  t.write(tree .. "/scratch.txt", "theirs\n")
+  t.sh(tree, "git add -A && git commit -qm scratch")
+  t.write(repo .. "/scratch.txt", "mine\n")
+  t.write(repo .. "/README.md", "my edits\n")
+  local record = spotlight.start(repo, tree, nil, "stash")
+  t.eq(nil, record)
+  t.eq("my edits\n", t.read(repo .. "/README.md"))
+  t.eq("", t.sh(repo, "git stash list"))
+end
+
 return T

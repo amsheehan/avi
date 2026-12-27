@@ -1,4 +1,4 @@
--- The session list: repositories, their workspaces, and each workspace's
+-- The session list: projects, their workspaces, and each workspace's
 -- sessions, with live status, git, dev server and pull request details.
 local client = require("avi.client")
 local M = {}
@@ -128,30 +128,30 @@ function M.rows()
 end
 
 local function same(a, b)
-  return a and b and a.workspace == b.workspace and a.session == b.session and a.repository == b.repository
+  return a and b and a.workspace == b.workspace and a.session == b.session and a.project == b.project
 end
 
--- Redraw; `prefer` is a session or workspace id to put the cursor on.
+-- Redraw; `prefer` is a session, workspace or project id to put the cursor on.
 function M.draw(prefer)
   if not M.buffer or not vim.api.nvim_buf_is_valid(M.buffer) then return end
   local state = client.state
   local previous = M.current()
-  local groups, order = {}, {}
+  -- Every project is listed, with or without workspaces.
+  local groups, order = {}, vim.tbl_values(state.projects)
+  for _, project in ipairs(order) do groups[project.id] = {} end
   for _, workspace in pairs(state.workspaces) do
-    if M.show_archived or not workspace.archived_at then
-      local key = workspace.repository or workspace.dir or "?"
-      if not groups[key] then
-        groups[key] = {}
-        order[#order + 1] = key
-      end
+    if groups[workspace.project] and (M.show_archived or not workspace.archived_at) then
       local sessions = client.sessions_of(workspace.id)
-      table.insert(groups[key], {
+      table.insert(groups[workspace.project], {
         workspace = workspace, sessions = sessions, status = M.workspace_status(workspace, sessions),
         recency = recency(workspace, sessions),
       })
     end
   end
-  table.sort(order)
+  table.sort(order, function(a, b)
+    if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
+    return a.id < b.id
+  end)
   local lines, marks = {}, {}
   rows = {}
   local cursor_row, selected_row
@@ -163,12 +163,15 @@ function M.draw(prefer)
     local look = looks[status] or looks.idle
     return look[1] or spinner[frame], look[2]
   end
-  for _, key in ipairs(order) do
+  for _, project in ipairs(order) do
+    local key = project.dir
     if #lines > 0 then lines[#lines + 1] = "" end
-    lines[#lines + 1] = truncate(vim.fn.fnamemodify(key, ":~"), columns - 1)
-    mark(#lines, 0, -1, "AviTitle")
-    rows[#lines] = { repository = key }
-    local entries = groups[key]
+    lines[#lines + 1] = truncate(project.name .. "  " .. vim.fn.fnamemodify(key, ":~"), columns - 1)
+    mark(#lines, 0, #project.name, "AviTitle")
+    mark(#lines, #project.name, -1, "AviDim")
+    rows[#lines] = { project = project.id, repository = key }
+    if prefer == project.id then cursor_row = #lines end
+    local entries = groups[project.id]
     table.sort(entries, function(a, b)
       if ranks[a.status] ~= ranks[b.status] then return ranks[a.status] < ranks[b.status] end
       if a.recency ~= b.recency then return a.recency > b.recency end
@@ -188,7 +191,9 @@ function M.draw(prefer)
       lines[#lines + 1] = text .. string.rep(" ", padding) .. time
       local row = #lines
       local first = sessions[1]
-      rows[row] = { workspace = workspace.id, session = #sessions == 1 and first.id or nil, repository = key }
+      rows[row] = {
+        workspace = workspace.id, session = #sessions == 1 and first.id or nil, repository = key, project = project.id,
+      }
       mark(row, 1, 1 + #icon, group)
       if unread then
         mark(row, 2 + #icon, 2 + #icon + #name, "AviBold")
@@ -222,7 +227,7 @@ function M.draw(prefer)
           local session_dot = session.unread and " ●" or ""
           local label = "   └ " .. session_icon .. " " .. truncate(session.name or session.id, math.max(6, columns - 10)) .. session_dot
           lines[#lines + 1] = label
-          rows[#lines] = { workspace = workspace.id, session = session.id, repository = key }
+          rows[#lines] = { workspace = workspace.id, session = session.id, repository = key, project = project.id }
           local offset = #"   └ "
           mark(#lines, offset, offset + #session_icon, session_group)
           if session.unread then mark(#lines, #label - #session_dot, #label, "AviUnread") end
@@ -233,8 +238,8 @@ function M.draw(prefer)
     end
   end
   if #lines == 0 then
-    lines = { "", "  No sessions yet", "", "  n   New session", "  ?   Help" }
-    marks = { { 2, 0, -1, "AviDim" }, { 4, 0, -1, "AviDim" }, { 5, 0, -1, "AviDim" } }
+    lines = { "", "  No sessions yet", "", "  n   New session", "  N   New project", "  ?   Help" }
+    marks = { { 2, 0, -1, "AviDim" }, { 4, 0, -1, "AviDim" }, { 5, 0, -1, "AviDim" }, { 6, 0, -1, "AviDim" } }
   end
   vim.bo[M.buffer].modifiable = true
   vim.api.nvim_buf_set_lines(M.buffer, 0, -1, false, lines)
@@ -269,7 +274,7 @@ function M.draw(prefer)
   if target then vim.api.nvim_win_set_cursor(M.window, { math.min(target, #lines), 0 }) end
 end
 
--- Move the cursor to the next or previous row that holds a workspace or session.
+-- Move the cursor to the next or previous project heading, workspace or session.
 function M.move(direction, count)
   local row = vim.api.nvim_win_get_cursor(M.window)[1]
   local total = vim.api.nvim_buf_line_count(M.buffer)
@@ -277,7 +282,7 @@ function M.move(direction, count)
     local candidate = row + direction
     while candidate >= 1 and candidate <= total do
       local target = rows[candidate]
-      if target and target.workspace and not same(target, rows[row]) then
+      if target and not same(target, rows[row]) then
         -- Land on the first line of a two-line entry.
         while candidate > 1 and same(rows[candidate - 1], target) do candidate = candidate - 1 end
         row = candidate
