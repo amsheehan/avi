@@ -449,6 +449,7 @@ local function start_turn(session, message, is_retry)
     session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
   end
   session.agent, session.started_at, session.error = "active", os.time(), nil
+  session.interrupting = nil
   replays[session.id] = not is_retry and message or nil
   touch()
   -- A turn that cannot start must still end, or the session stays "active".
@@ -789,6 +790,13 @@ function api.send(params)
   if workspace.archived_at then fail("The workspace is archived.") end
   local message = { text = params.text or "", parts = params.parts, labels = params.labels }
   local runtime = runtimes[session.id]
+  if session.agent == "active" and session.interrupting and (params.steer or not session.steering) then
+    -- The turn is already being stopped: run this message as soon as it has.
+    table.insert(session.queue, 1, message)
+    session.steering = true
+    touch()
+    return { steered = true }
+  end
   local pending = session.requests[1]
   if pending and runtime and session.agent == "active" then
     -- A message while the agent waits on a request answers it in words.
@@ -816,7 +824,10 @@ function api.send(params)
     end)
     return { steered = true }
   end
-  if session.agent == "active" or workspace.status ~= "ready" or #session.queue > 0 then
+  -- A queue held by an interrupt or a failure does not hold back a new message.
+  -- Before the first turn it holds the opening prompt, which does go first.
+  local opening = session.agent == "not_started" and #session.queue > 0
+  if session.agent == "active" or workspace.status ~= "ready" or opening then
     table.insert(session.queue, message)
     touch()
     if session.agent ~= "active" then drain(session) end
@@ -856,7 +867,10 @@ end
 function api.interrupt(params)
   local session = get_session(params.session)
   local runtime = runtimes[session.id]
-  if runtime and session.agent == "active" then runtime:interrupt() end
+  if runtime and session.agent == "active" then
+    session.interrupting = true
+    runtime:interrupt()
+  end
   return true
 end
 

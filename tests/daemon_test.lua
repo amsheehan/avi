@@ -130,11 +130,41 @@ function T.interrupt_stops_the_turn_and_keeps_the_queue()
   t.eq(1, #session(id).queue, "a user interrupt must not start queued messages")
   t.eq("Interrupted", items(id, "notice")[1].text)
   t.eq("Working on it", items(id, "assistant")[1].text)
-  -- Sending again runs the queue in order.
-  call("send", { session = id, text = "ECHO newest" })
+  -- A new message goes first; the queue follows once its turn is over.
+  t.eq({ started = true }, call("send", { session = id, text = "ECHO newest" }))
+  t.eq({ "ECHO later" }, vim.tbl_map(function(message) return message.text end, session(id).queue))
   idle(id)
-  t.match("ECHO later", items(id, "assistant")[2].text)
-  t.match("ECHO newest", items(id, "assistant")[3].text)
+  t.match("ECHO newest", items(id, "assistant")[2].text)
+  t.match("ECHO later", items(id, "assistant")[3].text)
+end
+
+function T.a_message_sent_while_an_interrupt_is_landing_runs_next()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "SLOW" })
+  local id = started.session
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  call("send", { session = id, text = "ECHO queued" })
+  call("interrupt", { session = id })
+  t.eq("active", session(id).agent, "the turn has not stopped yet")
+  call("send", { session = id, text = "ECHO newest" })
+  call("send", { session = id, text = "ECHO after" })
+  idle(id)
+  local replies = vim.tbl_map(function(item) return item.text:match("PROMPT%[(.-)%]") end, items(id, "assistant"))
+  t.eq({ "ECHO newest", "ECHO queued", "ECHO after" }, vim.list_slice(replies, 2))
+end
+
+function T.any_queued_message_can_be_sent_after_an_interrupt()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "SLOW" })
+  local id = started.session
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  for _, text in ipairs({ "ECHO one", "ECHO two", "ECHO three" }) do call("send", { session = id, text = text }) end
+  call("interrupt", { session = id })
+  t.wait(function() return session(id).agent == "stopped" end)
+  call("queue_steer", { session = id, index = 2 })
+  idle(id)
+  local replies = vim.tbl_map(function(item) return item.text:match("PROMPT%[(.-)%]") end, items(id, "assistant"))
+  t.eq({ "ECHO two", "ECHO one", "ECHO three" }, vim.list_slice(replies, 2))
 end
 
 function T.steer_interrupts_and_runs_the_message_next()

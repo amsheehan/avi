@@ -69,11 +69,13 @@ function M.is_live(key)
   return server ~= nil and server.job ~= nil
 end
 
-local function kill(server, signal)
-  local pid = server.pid
-  if not pid then return end
+-- Ask a server to exit. Until its first output the child is still a copy of this
+-- process: a signal would be lost, or be taken for one sent to avi itself. So an
+-- early stop waits, and on_stdout sends the signal.
+local function terminate(server)
+  server.stopping = true
   -- The job leads its own process group, so this reaches child processes too.
-  if not pcall(vim.uv.kill, -pid, signal) then pcall(vim.uv.kill, pid, signal) end
+  if server.ready then vim.uv.kill(-server.pid, "sigterm") end
 end
 
 local function watch(key, server)
@@ -134,12 +136,16 @@ function M.start(key, options)
   file:write("$ " .. options.command .. "   (PORT=" .. port .. ")\r\n")
   file:flush()
   local env = vim.tbl_extend("force", { PORT = tostring(port), FORCE_COLOR = "1", BROWSER = "none" }, options.env or {})
-  local started, job = pcall(vim.fn.jobstart, { "/bin/sh", "-c", options.command }, {
+  local started, job = pcall(vim.fn.jobstart, { "/bin/sh", "-c", "printf '\\r'\n" .. options.command }, {
     cwd = options.cwd, env = env, pty = true, width = 120, height = 40,
     on_stdout = function(_, data)
       local chunk = table.concat(data, "\n")
       file:write(chunk)
       file:flush()
+      if not server.ready then
+        server.ready = true
+        if server.stopping then terminate(server) end
+      end
       if not server.detected_url then
         server.tail = (server.tail .. chunk):sub(-4096)
         local url, detected = M.find_url(server.tail)
@@ -186,14 +192,11 @@ function M.stop(key, callback)
   server.waiting = server.waiting or {}
   if callback then table.insert(server.waiting, callback) end
   if server.stopping then return end
-  server.stopping = true
-  kill(server, "sigterm")
+  terminate(server)
   -- The shell may exit while a child that ignores SIGTERM lives on, so the
   -- group is killed by pid whether or not the job is still known.
   local pid = server.pid
-  vim.defer_fn(function()
-    if pid and not pcall(vim.uv.kill, -pid, "sigkill") then pcall(vim.uv.kill, pid, "sigkill") end
-  end, M.kill_timeout)
+  vim.defer_fn(function() vim.uv.kill(-pid, "sigkill") end, M.kill_timeout)
 end
 
 function M.forget(key)
@@ -208,10 +211,7 @@ end
 -- Synchronous, for daemon shutdown.
 function M.stop_all()
   for _, server in pairs(servers) do
-    if server.job then
-      server.stopping = true
-      kill(server, "sigterm")
-    end
+    if server.job then terminate(server) end
   end
   vim.wait(3000, function()
     for _, server in pairs(servers) do
@@ -220,7 +220,7 @@ function M.stop_all()
     return true
   end, 20)
   for _, server in pairs(servers) do
-    if server.job then kill(server, "sigkill") end
+    if server.job then vim.uv.kill(-server.pid, "sigkill") end
   end
 end
 

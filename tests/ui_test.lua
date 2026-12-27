@@ -220,6 +220,7 @@ function T.queue_is_visible_and_editable_while_the_agent_works()
   vim.wait(200)
   t.match("Interrupted", transcript())
   t.match("Queued %(1%)", transcript())
+  t.match("<Leader>q  send one now", transcript())
 end
 
 function T.sidebar_groups_sorts_and_navigates()
@@ -1121,6 +1122,27 @@ function T.side_by_side_diff_pairs_removed_and_added_lines()
   local groups = {}
   for _, mark in ipairs(marks) do groups[mark[4]] = true end
   t.ok(groups.AviDiffAdd and groups.AviDiffDel, "added and removed cells are highlighted")
+end
+
+function T.welcome_logo_is_colored_by_part_and_left_out_when_it_does_not_fit()
+  setup()
+  local welcome = require("avi.ui.welcome")
+  local buffer = vim.api.nvim_create_buf(false, true)
+  local entries = { { "n", "New session" } }
+  welcome.draw(buffer, 100, 60, entries)
+  local seen = {}
+  local namespace = vim.api.nvim_get_namespaces()["avi-welcome"]
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buffer, namespace, 0, -1, { details = true })) do
+    local text = vim.api.nvim_buf_get_text(buffer, mark[2], mark[3], mark[4].end_row or mark[2], mark[4].end_col, {})[1]
+    seen[mark[4].hl_group] = (seen[mark[4].hl_group] or "") .. text
+  end
+  t.ok(seen.AviLogoV and not seen.AviLogoV:find("[^#|/]"), "the V is one color")
+  t.ok(seen.AviLogoLetters and not seen.AviLogoLetters:find("[^@.']"), "a and i are one color")
+  t.ok(seen.AviLogoDiamond and not seen.AviLogoDiamond:find("[^:.']"), "the diamond is one color")
+  welcome.draw(buffer, 40, 60, entries)
+  local narrow = buffer_text(buffer)
+  t.ok(not narrow:find("@@", 1, true), "no logo in a narrow window")
+  t.match("avi", narrow)
 end
 
 return T
