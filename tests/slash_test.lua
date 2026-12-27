@@ -1,4 +1,5 @@
--- The slash command menu, driven by real keystrokes in a second Neovim.
+-- The slash command menu and the suggested prompt, driven by real keystrokes
+-- in a second Neovim.
 local t = require("helpers")
 local T = {}
 
@@ -121,6 +122,31 @@ function T.clear_is_offered_once_the_session_exists()
   child.shows("PROMPT%[")
   child.type("<Esc>i/c")
   child.shows("/clear +Start")
+end
+
+function T.a_suggested_prompt_is_a_placeholder_that_tab_accepts()
+  local child = start()
+  child.type("SUGGEST<CR>")
+  child.shows("write tests for it")
+  t.eq("", child.composer(), "it is not typed text")
+  child.type("<CR>")
+  child.shows("write tests for it")
+  child.type("a")
+  child.hides("write tests for it")
+  child.type("<BS>")
+  child.shows("write tests for it")
+  child.type("<Tab>")
+  t.eq("write tests for it", child.composer())
+  child.type(" too")
+  t.eq("write tests for it too", child.composer(), "the cursor is after the accepted text")
+end
+
+function T.tab_accepts_a_suggested_prompt_in_normal_mode()
+  local child = start()
+  child.type("SUGGEST<CR>")
+  child.shows("write tests for it")
+  child.type("<Esc><Tab>")
+  t.eq("write tests for it", child.composer())
 end
 
 return T

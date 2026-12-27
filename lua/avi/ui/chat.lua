@@ -11,6 +11,7 @@ local views = {} -- key (session id, or "draft") -> view
 local active     -- the view on screen
 local transcript_window, composer_window
 local namespace = vim.api.nvim_create_namespace("avi-transcript")
+local placeholder_namespace = vim.api.nvim_create_namespace("avi-placeholder")
 local actions = {}
 local clock
 
@@ -249,6 +250,23 @@ update_pin = function()
   end
 end
 
+-- The agent's guess at the next prompt, while nothing is typed.
+local function suggestion(view)
+  local session = session_of(view)
+  local lines = vim.api.nvim_buf_get_lines(view.composer, 0, 2, false)
+  return #lines == 1 and lines[1] == "" and session and session.suggestion or nil
+end
+
+local function update_placeholder(view)
+  vim.api.nvim_buf_clear_namespace(view.composer, placeholder_namespace, 0, -1)
+  local text = suggestion(view)
+  if text then
+    vim.api.nvim_buf_set_extmark(view.composer, placeholder_namespace, 0, 0, {
+      virt_text = { { text, "AviDim" } }, virt_text_pos = "overlay",
+    })
+  end
+end
+
 local function headers(view)
   local session = session_of(view)
   if not session then return end
@@ -280,6 +298,7 @@ local function headers(view)
     vim.wo[transcript_window].winbar = "  " .. escape(table.concat(parts, "  ·  "))
   end
   if valid(composer_window) and vim.api.nvim_win_get_buf(composer_window) == view.composer then
+    update_placeholder(view)
     local mode = vim.api.nvim_get_current_win() == composer_window and vim.fn.mode() or "n"
     local names = { i = "INSERT", R = "REPLACE", v = "VISUAL", V = "VISUAL LINE", ["\22"] = "VISUAL BLOCK" }
     local inserting = mode == "i" or mode == "R" or mode == "Rv"
@@ -882,12 +901,12 @@ local function create(key, draft)
     if command then set_composer(view, command) end
     send(view)
   end, "Send (queues while the agent works), or run the highlighted slash command")
-  cmap("i", "<Tab>", function()
-    local command = highlighted_command(view)
-    if not command then return vim.api.nvim_feedkeys("\t", "ni", false) end
-    set_composer(view, command)
-    vim.api.nvim_win_set_cursor(0, { 1, #command })
-  end, "Complete the highlighted slash command")
+  cmap({ "n", "i" }, "<Tab>", function()
+    local text = highlighted_command(view) or suggestion(view)
+    if not text then return vim.api.nvim_feedkeys("\t", "ni", false) end
+    set_composer(view, text)
+    vim.api.nvim_win_set_cursor(0, { 1, #text })
+  end, "Complete the highlighted slash command, or accept the suggested prompt")
   cmap({ "n", "i" }, "<C-s>", function() send(view) end, "Send")
   cmap("n", "<leader><CR>", function() send(view, true) end, "Send now, steering the running turn")
   cmap("i", "<D-CR>", "<CR>")
@@ -946,7 +965,10 @@ local function create(key, draft)
   })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
     buffer = view.composer,
-    callback = function() if active == view then resize_composer(view) end end,
+    callback = function()
+      update_placeholder(view)
+      if active == view then resize_composer(view) end
+    end,
   })
   vim.api.nvim_create_autocmd("TextChangedI", {
     buffer = view.composer,

@@ -157,6 +157,7 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `<Leader>a` | Answer an approval, question or plan. |
 | `<Leader>i` | Interrupt. Queued messages are held: the next message you send goes first, and the queue follows when its turn ends. |
 | `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. Leader keys work in Normal mode; in Insert mode use `Ctrl-G m`. |
+| `Tab` | Accept the suggested prompt shown dimmed in the empty composer, to edit or send. Typing anything else dismisses it. |
 | `/` | Typed first, lists the slash commands. Keep typing to narrow the list, `Up` / `Down` to move, `Tab` to complete, `Enter` to run. |
 | `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the models of every installed agent and switches agent when needed; type to filter. Add a value to skip the list and stay with the current agent: `/model opus`, `/effort high`, `/model default`. |
 | `<Leader>q` | Queued messages: edit, send any of them now (`s`), reorder, remove. |
@@ -174,6 +175,13 @@ allow for the session or deny; pick answers to a question (number keys work);
 approve a plan, approve it in a new session with fresh context, or revise it.
 Typing a reply instead answers the request in your own words: it declines an
 approval with guidance, answers a question, or sends plan feedback.
+
+**Suggested prompts.** After a turn the agent may guess what you will ask
+next, and the empty composer shows it as dimmed text. Nothing is sent until
+you accept it with `Tab` and press `Enter`. There is not always one: Claude Code
+skips it in plan mode and, usually, after a session's first turn. Each guess is one short request to
+the session's model that reuses the conversation's prompt cache; it counts
+towards your plan or API usage, but not in the cost shown in the header.
 
 **Permissions.** `ask first` asks before edits and commands, `auto-edit`
 (the default) applies edits and asks before other actions, `full auto` never
