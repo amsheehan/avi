@@ -69,7 +69,7 @@ function T.stop_kills_child_processes()
   local dir = t.tmp()
   t.defer(dev.stop_all)
   dev.start("a", { command = "sleep 300 & echo $! > child.pid; wait", cwd = dir })
-  local pid = tonumber(t.wait(function() return t.read(dir .. "/child.pid") end))
+  local pid = t.wait(function() return tonumber(t.read(dir .. "/child.pid") or "") end)
   t.ok(alive(pid))
   local stopped = false
   dev.stop("a", function() stopped = true end)
@@ -165,7 +165,7 @@ function T.a_child_that_ignores_sigterm_is_still_killed()
   dev.kill_timeout = 300
   t.defer(function() dev.kill_timeout = 5000 end)
   dev.start("a", { cwd = dir, command = "(trap '' TERM HUP; echo $$ > child.pid; while true; do sleep 1; done) & wait" })
-  local pid = tonumber(t.wait(function() return t.read(dir .. "/child.pid") end))
+  local pid = t.wait(function() return tonumber(t.read(dir .. "/child.pid") or "") end)
   local stopped = false
   dev.stop("a", function() stopped = true end)
   t.wait(function() return stopped end, 5000)
@@ -180,13 +180,25 @@ end
 
 function T.stop_cancels_a_pending_restart()
   t.defer(dev.stop_all)
-  local options = { command = "trap 'sleep 0.5; exit 0' TERM; while :; do sleep 0.1; done", cwd = t.tmp() }
+  local dir = t.tmp()
+  local options = { command = "trap 'sleep 0.5; exit 0' TERM; touch trapped; while :; do sleep 0.1; done", cwd = dir }
   dev.start("k", options)
-  t.wait(function() return dev.is_live("k") end)
+  t.wait(function() return vim.uv.fs_stat(dir .. "/trapped") end, 5000, "the server is up and will exit slowly")
   dev.start("k", options)
   dev.stop("k")
   vim.wait(2500, function() return false end, 50)
   t.eq(false, dev.is_live("k"), "the server came back after being stopped")
+end
+
+function T.a_server_stopped_as_soon_as_it_starts_exits_at_once()
+  -- A signal sent before the child has become the shell is lost, or reaches avi itself.
+  t.defer(dev.stop_all)
+  local dir = t.tmp()
+  for _ = 1, 100 do
+    dev.start("k", { command = "sleep 30", cwd = dir })
+    dev.stop("k")
+    t.wait(function() return not dev.is_live("k") end, 2000, "the server stops")
+  end
 end
 
 return T
