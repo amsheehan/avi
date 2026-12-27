@@ -38,7 +38,11 @@ local function launch(path)
 end
 
 local function raw_call(method, params)
-  if in_process then return require("avi.daemon").call(method, params) end
+  if in_process then
+    -- Match RPC ownership. Applying deltas to the daemon's own tables
+    -- would duplicate child items on every transcript update.
+    return vim.deepcopy(require("avi.daemon").call(method, params and vim.deepcopy(params)))
+  end
   if not channel then return { error = "Not connected to the avi background process." } end
   local ok, reply = pcall(vim.rpcrequest, channel, "nvim_exec_lua",
     "return require('avi.daemon').call(...)", { method, params or vim.empty_dict() })

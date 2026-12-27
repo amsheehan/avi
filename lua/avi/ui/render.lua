@@ -1,4 +1,5 @@
 -- Turns transcript items into buffer lines and highlights.
+local agents = require("avi.agents")
 local M = {}
 
 M.highlights = {
@@ -73,7 +74,7 @@ function M.tool_summary(item, cwd)
   elseif name == "Glob" or name == "Grep" then
     return "Search", tostring(input.pattern or "") .. (input.path and ("  in " .. short_path(input.path, cwd)) or "")
   elseif name == "Task" or name == "Agent" then
-    return "Agent", (input.subagent_type and (input.subagent_type .. ": ") or "") .. tostring(input.description or "")
+    return "Agent", agents.label(item)
   elseif name == "WebFetch" then
     return "Fetch", tostring(input.url or "")
   elseif name == "WebSearch" then
@@ -112,8 +113,8 @@ local function push_mark(out, col_start, col_end, group)
   out.marks[#out.marks + 1] = { line = #out.lines - 1, col_start = col_start, col_end = col_end, group = group }
 end
 
-local status_icons = { running = "◌", done = "●", error = "✗" }
-local status_groups = { running = "AviInfo", done = "AviDim", error = "AviError" }
+local status_icons = { running = "◌", done = "●", error = "✗", stopped = "■" }
+local status_groups = { running = "AviInfo", done = "AviDim", error = "AviError", stopped = "AviDim" }
 
 local function tool_details(out, item, indent)
   local input = type(item.input) == "table" and item.input or {}
@@ -171,16 +172,19 @@ local function tool_line(out, item, context, indent)
   for _, child in ipairs(children) do
     if child.type == "tool" then steps = steps + 1 end
   end
-  if steps > 0 then detail = detail .. "  · " .. steps .. (steps == 1 and " step" or " steps") end
+  local count = steps > 0 and ("  · " .. steps .. (steps == 1 and " step" or " steps")) or ""
   local pad = string.rep(" ", indent)
   local icon = status_icons[item.status] or "●"
   local expanded = context.expanded and context.expanded[item.id]
   local prefix = pad .. icon .. " " .. verb .. "  "
-  local width = (context.width or 100) - vim.fn.strdisplaywidth(prefix) - 2
-  push(out, prefix .. truncate(detail, math.max(20, width)))
+  local hint = (context.width or 100) >= 52 and indent == 2 and agents.is_agent(item) and "  go ↗" or ""
+  local width = (context.width or 100) - vim.fn.strdisplaywidth(prefix .. count .. hint) - 2
+  local line = prefix .. truncate(detail, math.max(agents.is_agent(item) and 25 or 20, width)) .. count
+  push(out, line .. hint)
   push_mark(out, #pad, #pad + #icon, status_groups[item.status] or "AviDim")
   push_mark(out, #pad + #icon + 1, #pad + #icon + 1 + #verb, item.status == "error" and "AviError" or "AviTool")
-  push_mark(out, #prefix, -1, "AviDim")
+  push_mark(out, #prefix, #line, "AviDim")
+  if hint ~= "" then push_mark(out, #line, -1, "AviAccent") end
   if not expanded then return end
   tool_details(out, item, indent + 4)
   for _, child in ipairs(children) do
@@ -212,7 +216,16 @@ end
 -- Returns { lines = {...}, marks = { { line, col_start, col_end, group, line_group } } }.
 function M.item(item, context)
   local out = { lines = {}, marks = {} }
-  if item.parent then return out end
+  if item.id and item.id == context.agent then
+    local input = item.input or {}
+    push(out, "  Assignment", "AviTitle")
+    for _, line in ipairs(split(input.prompt or agents.label(item))) do
+      push(out, "┃ " .. line, "AviUser", "AviUserLine")
+    end
+    push(out, "")
+    return out
+  end
+  if item.parent ~= context.agent then return out end
   local kind = item.type
   if kind == "user" and context.pinned == item.id then
     -- The pinned prompt floats over these lines; see update_pin in ui/chat.lua.
@@ -272,6 +285,21 @@ function M.footer(context)
   local out = { lines = {}, marks = {} }
   local session = context.session
   local active = session.agent == "active"
+  local agent = context.delegate
+  if agent then
+    local output = agent.output
+    local children = context.children[agent.id] or {}
+    local last = children[#children]
+    if type(output) == "string" and vim.trim(output) ~= ""
+        and not (last and last.type == "assistant" and vim.trim(last.text) == vim.trim(output)) then
+      push(out, "  Result", agent.status == "error" and "AviError" or "AviTitle")
+      for _, line in ipairs(split(output)) do push(out, line) end
+      push(out, "")
+    elseif not last then
+      push(out, agent.status == "running" and "  Waiting for activity…" or "  No steps reported.", "AviDim")
+    end
+    active = agent.status == "running"
+  end
   local todos = context.todos
   if todos and active then
     local unfinished = false
@@ -286,6 +314,12 @@ function M.footer(context)
     end
   end
   local request = session.requests and session.requests[1]
+  if agent then
+    local keys = context.width and context.width < 58 and "  ·  [a ]a  ·  gA list" or "  ·  [a ]a switch  ·  gA list  ·  q parent"
+    push(out, "  " .. (status_icons[agent.status] or "○") .. " Agent " .. (agents.status[agent.status] or "unknown")
+      .. keys, status_groups[agent.status])
+    if request then push(out, "  Parent session", "AviTitle") else return out end
+  end
   if request then
     if request.kind == "approval" then
       push(out, "  ⚠ Approval needed: " .. tostring(request.title or request.tool), "AviWarn")
@@ -318,7 +352,7 @@ function M.footer(context)
     push(out, "  ◌ " .. (setup and setup.status == "running" and ("Running setup: " .. setup.command)
       or "Preparing the worktree…"), "AviInfo")
   end
-  local queue = session.queue or {}
+  local queue = not agent and session.queue or {}
   if #queue > 0 then
     push(out, "  Queued (" .. #queue .. ")", "AviTitle")
     for index, message in ipairs(queue) do

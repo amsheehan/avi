@@ -2,6 +2,7 @@
 -- windows and wires the sidebar, chat, changes and dev-server views to the
 -- background daemon.
 local M = {}
+local agents = require("avi.agents")
 local changes = require("avi.ui.changes")
 local chat = require("avi.ui.chat")
 local client = require("avi.client")
@@ -144,9 +145,12 @@ end
 
 -- Sessions ------------------------------------------------------------------------
 
-function M.open(id)
+function M.open(id, agent)
   local session = id and client.state.sessions[id]
   if not session then return focus_sidebar() end
+  if chat.active() and chat.active().id == id and (agent or chat.active().agent) then
+    return chat.jump(agent)
+  end
   sidebar.selected = id
   client.call("open", { workspace = session.workspace, session = id })
   if session.kind == "terminal" then
@@ -155,7 +159,7 @@ function M.open(id)
     chat.open(id, main)
   end
   client.poll()
-  sidebar.draw(id)
+  if agent then chat.jump(agent) else sidebar.select_agent(nil) end
 end
 
 local function open_workspace(workspace_id)
@@ -174,9 +178,31 @@ end
 local function open_row()
   local row = sidebar.current()
   if not row then return end
-  if row.session then return M.open(row.session) end
+  if row.directory then return sidebar.toggle_agents(row) end
+  if row.session then return M.open(row.session, row.agent) end
   if row.workspace then return open_workspace(row.workspace) end
   if row.project then return M.new_session() end
+end
+
+local function pick_agent()
+  local row = vim.api.nvim_get_current_win() == sidebar_window and sidebar.current()
+  local id = row and row.session or (not row and sidebar.selected)
+  local session = client.state.sessions[id]
+  local list = session and session.delegates
+  if not list or #list == 0 then return vim.notify("No delegated work in this session.") end
+  local items = {}
+  for index, agent in ipairs(list) do
+    local prefix = #list < 12 and (index <= 9 and (index .. "  ") or "   ") or ""
+    items[index] = {
+      id = agent.id, label = prefix .. string.rep("  ", agent.depth) .. agent.label
+        .. "  · " .. (agents.status[agent.status] or "unknown"),
+    }
+  end
+  items[#items + 1] = { label = "↑  Main session  · " .. session.name }
+  picker.open({
+    title = "Delegated work", items = items, format = function(item) return item.label end,
+    on_choice = function(item) M.open(id, item.id) end,
+  })
 end
 
 -- Open a draft: the session and its worktree are created by the first prompt.
@@ -603,6 +629,8 @@ local help_lines = {
   "Sidebar",
   "  j  k        move",
   "  Enter       open; on a project heading, start a session in it",
+  "  Enter       on an agent count, fold or unfold delegated work",
+  "  gA          jump to a delegated agent",
   "  n           new session",
   "  a           add a chat or terminal to the workspace",
   "  N           new project",
@@ -646,11 +674,16 @@ local help_lines = {
   "  Space @     mention a file; Ctrl-G f in Insert mode",
   "  Space d     changes",
   "  Space s     sidebar",
+  "  gA          delegated work (Ctrl-G a in Insert mode)",
   "  Space S     spotlight: show this workspace in your main checkout",
   "  /clear      fresh session in the same workspace",
   "",
   "Transcript",
   "  Enter       expand a tool call, or answer the pending request",
+  "  go          open the agent under the cursor",
+  "  gA          delegated work",
+  "  ]a  [a      next and previous agent",
+  "  q           return to the parent from an agent",
   "  ]]  [[      next and previous prompt",
   "  gy          copy the message",
   "  gq          quote the selection into the composer (Visual mode)",
@@ -721,6 +754,7 @@ local function palette()
       end)
     end },
     { "Add a chat or terminal to this workspace", function() M.new_tab() end },
+    { "Delegated work: jump to agent", pick_agent },
     { "New project…", new_project },
     { "Rename project", function() rename_project() end },
     { "Project base branch", project_base },
@@ -754,6 +788,9 @@ local function palette()
     local status = sidebar.session_status(session)
     local note = status == "needs_input" and "  (needs input)" or status == "active" and "  (working)" or ""
     items[#items + 1] = { "→ " .. (session.name or session.id) .. note, function() M.open(session.id) end }
+    for _, agent in ipairs(session.delegates or {}) do
+      items[#items + 1] = { "  ↳ " .. agent.label .. "  · " .. session.name, function() M.open(session.id, agent.id) end }
+    end
   end
   picker.open({
     title = "Commands", items = items, filter = true, format = function(item) return item[1] end,
@@ -886,6 +923,7 @@ function M.setup()
 
   vim.g.mapleader = " " -- read when a mapping is made, so set it before any
   chat.setup({
+    pick_agent = pick_agent, select_agent = sidebar.select_agent,
     focus_sidebar = focus_sidebar, changes = M.changes, dev = M.dev, open = M.open, new_tab = M.new_tab,
     start_draft = start_draft, choose_base = choose_base, session_gone = show_home, palette = palette, rename = rename,
     explore = function() M.explore("files") end, spotlight = function() spotlight() end,
@@ -895,6 +933,7 @@ function M.setup()
   })
 
   local commands = {
+    AviAgents = pick_agent,
     AviSessions = focus_sidebar, AviNew = function() M.new_session() end, AviAdd = function() M.new_tab() end,
     AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviCommands = palette,
     AviHelp = help, AviFiles = function() M.explore("files") end, AviGrep = function() M.explore("text") end,
@@ -910,7 +949,13 @@ function M.setup()
   vim.keymap.set({ "n", "i" }, "<C-z>", "<Cmd>suspend<CR>")
 
   local function map(key, action)
-    vim.keymap.set("n", key, action, { buffer = dashboard, nowait = true })
+    vim.keymap.set("n", key, function()
+      local row = sidebar.current()
+      if row and (row.agent or row.directory) and key:match("^[ADRxu]$") then
+        return vim.notify("Select the parent session to change it.")
+      end
+      action()
+    end, { buffer = dashboard, nowait = true })
   end
   map("n", function() M.new_session() end)
   map("gn", function() M.new_session() end)
@@ -921,6 +966,7 @@ function M.setup()
   map("<Up>", function() sidebar.move(-1, vim.v.count1) end)
   map("<CR>", open_row)
   map("l", open_row)
+  map("gA", pick_agent)
   -- Moving right from the sidebar lands in the composer, not the transcript above it.
   for _, key in ipairs({ "<C-w>l", "<C-w><C-l>", "<C-w>w", "<C-w><C-w>" }) do
     map(key, function()

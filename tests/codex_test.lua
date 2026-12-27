@@ -69,6 +69,23 @@ function T.a_turn_streams_text_tools_todos_and_usage()
   t.eq(2, #vim.tbl_filter(function(entry) return entry.turn end, log(fake)), "one app-server serves both turns")
 end
 
+function T.delegated_thread_with_only_lifecycle_events_reads_its_final_turn()
+  setup()
+  local id = call("start", { directory = t.repo(), text = "SUMMARYONLY" }).session
+  idle(id)
+  t.wait(function() return #items(id, "assistant") == 2 end)
+  local child = session(id).delegates[1]
+  t.eq("helper: Run the tests", child.label)
+  t.eq("done", child.status)
+  t.eq("Finished", session(id).preview)
+  for _, item in ipairs(items(id, "assistant")) do
+    if item.parent then
+      t.eq(child.id, item.parent)
+      t.eq("The tests passed", item.text)
+    end
+  end
+end
+
 function T.command_approval_accept_session_and_decline()
   setup()
   local started = call("start", { directory = t.repo(), text = "CMD" })

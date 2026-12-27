@@ -169,6 +169,22 @@ elif "PLAN" in prompt:
         tool_result(tid, reply["message"], True)
         say("Revising: " + reply["message"])
     finish()
+elif "DELEGATE" in prompt:
+    first = tool("Agent", {"description": "Review API", "prompt": "Check all endpoints"})
+    second = tool("Task", {"description": "Run tests", "prompt": "Run the suite"})
+    nested = tool("Agent", {"description": "Check types", "prompt": "Inspect types"}, parent=first)
+    say("Types look good", parent=nested)
+    tool_result(nested, "Checked types")
+    tool("TodoWrite", {"todos": [{"content": "Run test files", "status": "in_progress"}]}, parent=second)
+    say("Testing now", parent=second)
+    say("Reviewing now", parent=first)
+    while not os.path.exists(os.path.join(store, "release")):
+        time.sleep(0.05)
+    say("All endpoints checked", parent=first)
+    tool_result(first, "No issues")
+    tool_result(second, "Missing dependency", True)
+    say("Review finished")
+    finish()
 elif "TOOLS" in prompt:
     tid = tool("Bash", {"command": "ls -la", "description": "List files"})
     tool_result(tid, "README.md\n")

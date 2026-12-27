@@ -48,7 +48,37 @@ def start_turn(params):
     text = "".join(part.get("text", "") for part in params["input"] if part["type"] == "text")
     log({"turn": params, "text": text})
     note("turn/started", turn={"id": state["turn"]})
-    if "TITLEDOC" in text:
+    if "SUMMARYONLY" in text:
+        note("item/completed", item=dict(type="subAgentActivity", kind="started", agentThreadId="summary",
+                                         id="started", agentPath="/root/helper"))
+        note("item/completed", item=dict(type="subAgentActivity", kind="completed", agentThreadId="summary",
+                                         id="done", agentPath="/root/helper"))
+        say("Finished")
+        complete()
+    elif "DELEGATE" in text:
+        def child(method, **fields):
+            out({"method": method, "params": dict(fields, threadId="worker")})
+        spawn = dict(type="collabAgentToolCall", id="spawn", tool="spawnAgent", prompt="Review code",
+                     senderThreadId=state["thread"], status="inProgress", receiverThreadIds=[], agentsStates={})
+        note("item/started", item=spawn)
+        out({"method": "thread/started", "params": {"thread": {
+            "id": "worker", "parentThreadId": state["thread"], "agentNickname": "Ada", "agentRole": None}}})
+        spawn.update(receiverThreadIds=["worker"], prompt=None, status="completed", agentsStates={"worker": {"status": "running"}})
+        note("item/completed", item=spawn)
+        child("turn/started", turn={"id": "child-turn"})
+        child("item/completed", item=dict(type="commandExecution", id="cmd", command="ls", status="completed"))
+        child("item/agentMessage/delta", itemId="item-1-0", delta="<avi-title>Wrong title</avi-title>Looks")
+        child("item/completed", item=dict(type="agentMessage", id="item-1-0", text="Looks good"))
+        child("turn/completed", turn={"status": "completed"})
+        note("item/completed", item=dict(spawn, tool="wait", id="wait", prompt=None,
+            agentsStates={"worker": {"status": "completed", "message": "Looks good"}}))
+        note("item/completed", item=dict(type="subAgentActivity", kind="started", agentThreadId="other",
+                                         id="started", agentPath="/root/helper"))
+        note("item/completed", item=dict(type="subAgentActivity", kind="interrupted", agentThreadId="other",
+                                         id="finished", agentPath="/root/helper"))
+        say("Parent finished")
+        complete()
+    elif "TITLEDOC" in text:
         say("The `<avi-title>` tag names a session. Put it first in a reply.")
         complete()
     elif "ERRNOTE" in text:
@@ -96,6 +126,11 @@ for line in sys.stdin:
         state["thread"] = params.get("threadId") or ("thread-" + str(uuid.uuid4()))
         open(os.path.join(store, state["thread"]), "w").write("1")
         out({"id": mid, "result": {"thread": {"id": state["thread"], "turns": []}}})
+    elif method == "thread/read":
+        out({"id": mid, "result": {"thread": {"id": params["threadId"], "turns": [
+            {"items": [dict(type="agentMessage", id="old", text="Inherited history")]},
+            {"items": [dict(type="userMessage", id="prompt", content=[dict(type="text", text="Run the tests")]),
+                       dict(type="agentMessage", id="report", text="The tests passed")]}]}}})
     elif method == "turn/start":
         out({"id": mid, "result": {}})
         start_turn(params)

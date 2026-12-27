@@ -1,6 +1,7 @@
 -- The background process. It owns every workspace and session: agent turns,
 -- message queues, worktree preparation, dev servers and pull request tracking
 -- all keep going while no UI is attached. UIs talk to it through M.call.
+local agents = require("avi.agents")
 local common = require("avi.provider.common")
 local config = require("avi.config")
 local devserver = require("avi.devserver")
@@ -63,6 +64,12 @@ local function transcript(id)
       end
     end
     file:close()
+    -- Index older conversations lazily, without opening every log at startup.
+    local session = state.sessions[id]
+    if session and not session.delegates then
+      session.delegates = agents.directory(data.items)
+      touch()
+    end
   end
   transcripts[id] = data
   return data
@@ -102,6 +109,10 @@ local function emit(id, item)
   item.streaming = nil
   util.append_line(transcript_path(id), vim.json.encode(item))
   push_op(data, { item = item })
+  if agents.is_agent(item) then
+    state.sessions[id].delegates = agents.directory(data.items)
+    touch()
+  end
   return item
 end
 
@@ -125,6 +136,16 @@ local function settle_streaming(id)
   local data = transcript(id)
   for _, item in ipairs(data.items) do
     if item.streaming then emit(id, item) end
+  end
+end
+
+local function stop_delegates(session)
+  for _, agent in ipairs(session.delegates or {}) do
+    if agent.status == "running" then
+      local data = transcript(session.id)
+      local item = data.items[data.index[agent.id]]
+      if item then emit(session.id, vim.tbl_extend("force", item, { status = "stopped" })) end
+    end
   end
 end
 
@@ -472,6 +493,7 @@ end
 function M.turn_done(session, result)
   if not state.sessions[session.id] then return end
   settle_streaming(session.id)
+  stop_delegates(session)
   local replay = replays[session.id]
   replays[session.id] = nil
   if result.resume_failed and replay then
@@ -637,6 +659,7 @@ local function stop_session(session)
   end
   if session.kind == "terminal" then tmux.kill(session.id) end
   if session.agent == "active" then session.agent = "stopped" end
+  stop_delegates(session)
   session.requests, requests[session.id], replays[session.id] = {}, nil, nil
 end
 
@@ -1231,6 +1254,7 @@ function M.load()
       session.agent = "stopped"
       session.permission, session.next_permission = session.next_permission or session.permission, nil
       notice(id, "avi's background process restarted during this turn. Send a message to continue.")
+      stop_delegates(session)
     end
   end
   state.projects = type(state.projects) == "table" and state.projects or {}

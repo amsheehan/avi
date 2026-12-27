@@ -1,4 +1,5 @@
 -- The chat view: a transcript buffer above an editable composer buffer.
+local agents = require("avi.agents")
 local attachments = require("avi.attachments")
 local client = require("avi.client")
 local models = require("avi.ui.models")
@@ -48,10 +49,16 @@ end
 
 -- The prompt that started the session.
 local function first_prompt(view)
+  if view.agent then return end
   local data = client.transcripts[view.id]
   for _, item in ipairs(data and data.items or {}) do
     if item.type == "user" and not item.parent and vim.trim(item.text or "") ~= "" then return item end
   end
+end
+
+local function delegate(view)
+  local data = view.agent and client.transcripts[view.id]
+  return data and data.items[data.index[view.agent]]
 end
 
 local function context(view)
@@ -60,7 +67,7 @@ local function context(view)
   local pinned = view.id and first_prompt(view)
   return {
     cwd = workspace and workspace.cwd, width = width, expanded = view.expanded, children = view.children,
-    pinned = pinned and pinned.id, pin_height = view.pin_height,
+    pinned = pinned and pinned.id, pin_height = view.pin_height, agent = view.agent, delegate = delegate(view),
   }
 end
 
@@ -97,7 +104,8 @@ end
 
 local function todos_of(view)
   local data = client.transcripts[view.id]
-  local item = data and data.index.todos and data.items[data.index.todos]
+  local key = view.agent and (view.agent .. ":todos") or "todos"
+  local item = data and data.items[data.index[key]]
   return item and item.todos
 end
 
@@ -117,9 +125,9 @@ local function render_footer(view)
   set_marks(view, view.footer_start, rendered)
 end
 
-local function root_of(data, item)
+local function root_of(data, item, agent)
   local seen = 0
-  while item.parent and data.index[item.parent] and seen < 20 do
+  while item.parent and item.parent ~= agent and item.id ~= agent and data.index[item.parent] and seen < 20 do
     item = data.items[data.index[item.parent]]
     seen = seen + 1
   end
@@ -147,7 +155,7 @@ local function render_all(view)
   local lines, pending_marks = {}, {}
   local ctx = context(view)
   for _, item in ipairs(data.items) do
-    if not item.parent and item.type ~= "todos" then
+    if (item.parent == view.agent or item.id == view.agent) and item.type ~= "todos" then
       local rendered = render.item(item, ctx)
       view.blocks[#view.blocks + 1] = { id = item.id, start = #lines, count = #rendered.lines, type = item.type }
       view.position[item.id] = #view.blocks
@@ -192,8 +200,8 @@ local function update(view, changed)
   for _, id in ipairs(changed) do
     local item = data.index[id] and data.items[data.index[id]]
     if item and item.type ~= "todos" then
-      local root = root_of(data, item)
-      if not done[root.id] and not root.parent then
+      local root = root_of(data, item, view.agent)
+      if not done[root.id] and (root.parent == view.agent or root.id == view.agent) then
         done[root.id] = true
         render_block(view, root)
       end
@@ -249,35 +257,56 @@ update_pin = function()
   end
 end
 
+local function transcript_header(view, session, workspace, child)
+  local width = vim.api.nvim_win_get_width(transcript_window)
+  local function clip(text, limit)
+    return vim.fn.strchars(text) > limit and (vim.fn.strcharpart(text, 0, limit - 1) .. "…") or text
+  end
+  if child then
+    local owner = child.parent and client.transcripts[view.id].items[client.transcripts[view.id].index[child.parent]]
+    local parent = owner and agents.label(owner) or session.name
+    local prefix = width >= 56 and "  " .. clip(parent, math.floor(width / 4)) .. "  ›  " or "  ↳ "
+    local suffix = "  ·  " .. (agents.status[child.status] or "unknown") .. "  ·  q parent"
+    local label = clip(agents.label(child), math.max(8, width - vim.fn.strdisplaywidth(prefix .. suffix) - 1))
+    return escape(prefix) .. "%#AviAccent#" .. escape(label) .. "%*" .. suffix
+  end
+  local parts = { "" }
+  local agent = session.provider
+  if session.model ~= "" then agent = agent .. " " .. session.model end
+  if session.effort ~= "" then agent = agent .. " " .. session.effort end
+  parts[#parts + 1] = agent
+  if workspace and workspace.branch then
+    local git = workspace.git or {}
+    local stats = (git.files or 0) > 0 and ("  +" .. git.added .. " −" .. git.deleted) or ""
+    parts[#parts + 1] = clip(workspace.branch, 28) .. stats
+  elseif view.draft then
+    parts[#parts + 1] = view.draft.worktree and ("new worktree from " .. (view.draft.base or "the default branch"))
+      or "this checkout"
+  end
+  local used = percent(session)
+  if used then parts[#parts + 1] = "ctx " .. used .. "%" end
+  if session.cost and session.cost > 0 then parts[#parts + 1] = string.format("$%.2f", session.cost) end
+  if session.delegates and #session.delegates > 0 then
+    local list = session.delegates
+    local summary = width < 54 and (#list .. (#list == 1 and " agent" or " agents")) or agents.summary(list)
+    table.insert(parts, 2, summary .. " (gA)")
+    -- Keep the jump hint visible even when the branch and model are long.
+    while #parts > 2 and vim.fn.strdisplaywidth(table.concat(parts, "  ·  ")) + 16 > width do
+      table.remove(parts)
+    end
+  end
+  local room = width - vim.fn.strdisplaywidth(table.concat(parts, "  ·  ")) - 4
+  parts[1] = view.draft and view.draft.name or clip(session.name or "", math.max(12, room))
+  return "  " .. escape(table.concat(parts, "  ·  "))
+end
+
 local function headers(view)
   local session = session_of(view)
   if not session then return end
   local workspace = workspace_of(view)
+  local child = delegate(view)
   if valid(transcript_window) and vim.api.nvim_win_get_buf(transcript_window) == view.transcript then
-    local function clip(text, limit)
-      return vim.fn.strchars(text) > limit and (vim.fn.strcharpart(text, 0, limit - 1) .. "…") or text
-    end
-    local parts = { "" }
-    local agent = session.provider
-    if session.model ~= "" then agent = agent .. " " .. session.model end
-    if session.effort ~= "" then agent = agent .. " " .. session.effort end
-    parts[#parts + 1] = agent
-    if workspace and workspace.branch then
-      local git = workspace.git or {}
-      local stats = (git.files or 0) > 0 and ("  +" .. git.added .. " −" .. git.deleted) or ""
-      parts[#parts + 1] = clip(workspace.branch, 28) .. stats
-    elseif view.draft then
-      parts[#parts + 1] = view.draft.worktree and ("new worktree from " .. (view.draft.base or "the default branch"))
-        or "this checkout"
-    end
-    local used = percent(session)
-    if used then parts[#parts + 1] = "ctx " .. used .. "%" end
-    if session.cost and session.cost > 0 then parts[#parts + 1] = string.format("$%.2f", session.cost) end
-    -- The name takes whatever width the fixed parts leave.
-    local rest = vim.fn.strdisplaywidth(table.concat(parts, "  ·  "))
-    local room = vim.api.nvim_win_get_width(transcript_window) - rest - 4
-    parts[1] = view.draft and view.draft.name or clip(session.name or "", math.max(12, room))
-    vim.wo[transcript_window].winbar = "  " .. escape(table.concat(parts, "  ·  "))
+    vim.wo[transcript_window].winbar = transcript_header(view, session, workspace, child)
   end
   if valid(composer_window) and vim.api.nvim_win_get_buf(composer_window) == view.composer then
     local mode = vim.api.nvim_get_current_win() == composer_window and vim.fn.mode() or "n"
@@ -312,10 +341,51 @@ local function headers(view)
       paint(mode_groups[mode_name] or "AviAccent", mode_name), paint(session_mode_groups[session.mode] or "AviBold", session.mode),
       permission, agent, status,
     }
+    if child then
+      local width = vim.api.nvim_win_get_width(composer_window)
+      local label = "Reply to main"
+      if width >= 58 then label = label .. " · " .. vim.fn.strcharpart(session.name, 0, math.floor(width / 3)) end
+      local action = request and status or paint("AviDim", session.agent == "active" and "Enter queues" or "Enter sends")
+      parts = { paint("AviWarn", label) .. "%<", action }
+    end
     if #view.attachments > 0 then parts[#parts + 1] = paint("AviAccent", #view.attachments .. " attached") end
     if session.queue and #session.queue > 0 then parts[#parts + 1] = paint("AviAccent", #session.queue .. " queued") end
     vim.wo[composer_window].winbar = "  " .. table.concat(parts, paint("AviDim", "  ·  "))
   end
+end
+
+-- Switch the transcript scope without reopening the chat, dropping the
+-- draft, or starting another watch. Keep each reader's place independently.
+function M.jump(id)
+  local view = active
+  if not view or not view.id then return end
+  local data = client.transcripts[view.id]
+  if id and not agents.is_agent(data and data.items[data.index[id]]) then
+    return vim.notify("This agent is no longer available.")
+  end
+  vim.cmd.stopinsert()
+  vim.api.nvim_set_current_win(transcript_window)
+  if vim.api.nvim_get_current_buf() ~= view.transcript then
+    vim.api.nvim_win_set_buf(transcript_window, view.transcript)
+  end
+  view.places[view.agent or false] = not at_bottom(view) and vim.fn.winsaveview() or nil
+  view.agent = id
+  render_all(view)
+  headers(view)
+  update_pin()
+  local place = view.places[id or false]
+  if place then vim.fn.winrestview(place) else scroll_to_bottom(view) end
+  actions.select_agent(id)
+end
+
+local function cycle_agent(view, direction)
+  local list = session_of(view).delegates or {}
+  if #list == 0 then return vim.notify("No delegated work in this session.") end
+  local current = direction == 1 and 0 or 1
+  for index, agent in ipairs(list) do
+    if agent.id == view.agent then current = index break end
+  end
+  M.jump(list[(current + direction - 1) % #list + 1].id)
 end
 
 -- Actions --------------------------------------------------------------------------
@@ -698,7 +768,7 @@ local function earlier_prompts(view)
   local prompts, seen = {}, {}
   local data = client.transcripts[view.id]
   for _, item in ipairs(data and data.items or {}) do
-    if item.type == "user" and vim.trim(item.text or "") ~= "" then
+    if item.type == "user" and not item.parent and vim.trim(item.text or "") ~= "" then
       prompts[#prompts + 1], seen[item.text] = item.text, true
     end
   end
@@ -757,7 +827,7 @@ end
 local function toggle(view)
   if vim.api.nvim_win_get_cursor(0)[1] > view.footer_start then return answer(view) end
   local item = item_at_cursor(view)
-  if not item then return end
+  if not item or item.id == view.agent then return end
   if item.type == "tool" or item.type == "thinking" then
     view.expanded[item.id] = not view.expanded[item.id] or nil
     render_block(view, item)
@@ -805,6 +875,7 @@ end
 M.selection = selection
 
 local function fork(view)
+  if view.agent then return vim.notify("Return to the main session to fork it.") end
   local item = item_at_cursor(view)
   if view.draft then return end
   picker.confirm("Fork into a new workspace from here?", function()
@@ -838,7 +909,7 @@ local function create(key, draft)
     id = not draft and key or nil, draft = draft,
     transcript = vim.api.nvim_create_buf(false, true), composer = vim.api.nvim_create_buf(false, true),
     blocks = {}, position = {}, expanded = {}, children = {}, child_seen = {}, footer_start = 0,
-    attachments = {}, history = {},
+    attachments = {}, history = {}, places = {},
   }
   views[key] = view
   for _, buffer in ipairs({ view.transcript, view.composer }) do
@@ -857,6 +928,13 @@ local function create(key, draft)
   end
   tmap("n", "<CR>", function() toggle(view) end, "Expand, or answer a request")
   tmap("n", "o", function() toggle(view) end)
+  tmap("n", "go", function()
+    local item = item_at_cursor(view)
+    if agents.is_agent(item) and item.id ~= view.agent then M.jump(item.id) else actions.pick_agent() end
+  end, "Open delegated agent")
+  tmap("n", "gA", actions.pick_agent, "Delegated work")
+  tmap("n", "]a", function() cycle_agent(view, 1) end, "Next agent")
+  tmap("n", "[a", function() cycle_agent(view, -1) end, "Previous agent")
   tmap("n", "ga", function() answer(view) end, "Answer the pending request")
   tmap("n", "gI", function() interrupt(view) end, "Interrupt")
   tmap("n", "<C-c>", function() interrupt(view) end)
@@ -868,7 +946,10 @@ local function create(key, draft)
   tmap("n", "a", function() M.focus_composer(true) end)
   tmap("x", "gq", function() M.quote((selection())) end, "Quote into the composer")
   tmap("n", "<C-]>", function() actions.focus_sidebar() end)
-  tmap("n", "q", function() actions.focus_sidebar() end)
+  tmap("n", "q", function()
+    local child = delegate(view)
+    if child then M.jump(child.parent) else actions.focus_sidebar() end
+  end, "Parent agent or sidebar")
   tmap("n", "gd", function() actions.changes() end, "Changes")
   tmap("n", "gs", function() actions.dev() end, "Dev server")
   tmap("n", "gS", function() actions.spotlight() end, "Spotlight (toggle)")
@@ -896,6 +977,10 @@ local function create(key, draft)
   cmap({ "n", "i" }, "<S-Tab>", function() cycle(view, "mode", modes) end, "Cycle code, plan, ask")
   cmap("n", "<leader>a", function() answer(view) end, "Answer the pending request")
   cmap("n", "ga", function() answer(view) end)
+  cmap("n", "gA", actions.pick_agent, "Delegated work")
+  cmap("i", "<C-g>a", actions.pick_agent, "Delegated work")
+  cmap("n", "]a", function() cycle_agent(view, 1) end, "Next agent")
+  cmap("n", "[a", function() cycle_agent(view, -1) end, "Previous agent")
   cmap("n", "<leader>i", function() interrupt(view) end, "Interrupt")
   cmap("n", "<leader>m", function() choose_model(view) end, "Agent, model and effort")
   cmap("i", "<C-g>m", function() choose_model(view) end)
@@ -1010,7 +1095,7 @@ local function show(view, window)
     clock = vim.uv.new_timer()
     clock:start(1000, 1000, vim.schedule_wrap(function()
       local session = active and session_of(active)
-      if session and session.agent == "active" and vim.api.nvim_buf_is_valid(active.transcript) then
+      if session and not active.agent and session.agent == "active" and vim.api.nvim_buf_is_valid(active.transcript) then
         local follow = at_bottom(active)
         render_footer(active)
         if follow then scroll_to_bottom(active) end
@@ -1020,7 +1105,9 @@ local function show(view, window)
 end
 
 function M.open(id, window)
-  show(views[id] or create(id), window)
+  local view = views[id] or create(id)
+  view.agent = nil
+  show(view, window)
   vim.api.nvim_set_current_win(composer_window)
 end
 
@@ -1056,6 +1143,7 @@ function M.on_transcript(id, changed)
   local view = views[id]
   if not view or view ~= active then return end
   if changed then update(view, changed) else render_all(view) end
+  if view.agent then headers(view) end
   update_pin()
 end
 

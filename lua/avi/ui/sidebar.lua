@@ -1,5 +1,6 @@
 -- The session list: projects, their workspaces, and each workspace's
 -- sessions, with live status, git, dev server and pull request details.
+local agents = require("avi.agents")
 local client = require("avi.client")
 local M = {}
 
@@ -9,6 +10,8 @@ local spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇",
 local frame = 1
 M.show_archived = false
 M.selected = nil -- session id shown in the main pane
+local selected_agent
+local expanded = {}
 
 local ranks = { needs_input = 1, failed = 2, active = 3, preparing = 3, review = 4, done = 5, stopped = 5, idle = 5, merged = 6, archived = 7 }
 local looks = {
@@ -129,6 +132,18 @@ end
 
 local function same(a, b)
   return a and b and a.workspace == b.workspace and a.session == b.session and a.project == b.project
+    and a.agent == b.agent and a.directory == b.directory
+end
+
+function M.select_agent(id)
+  selected_agent = id
+  if id then expanded[M.selected] = true end
+  M.draw(M.selected)
+end
+
+function M.toggle_agents(row)
+  expanded[row.session] = not row.open
+  M.draw()
 end
 
 -- Redraw; `prefer` is a session, workspace or project id to put the cursor on.
@@ -162,6 +177,34 @@ function M.draw(prefer)
   local function icon_for(status)
     local look = looks[status] or looks.idle
     return look[1] or spinner[frame], look[2]
+  end
+  local function agent_rows(session, indent)
+    local list = session.delegates
+    if not list or #list == 0 then return end
+    local open = expanded[session.id]
+    if open == nil then open = session.id == M.selected or session.agent == "active" end
+    local owner = rows[#lines]
+    local title = indent .. (open and "▾ " or "▸ ") .. agents.summary(list, columns - #indent - 3)
+    lines[#lines + 1] = truncate(title, columns - 1)
+    mark(#lines, #indent, -1, "AviAccent")
+    rows[#lines] = vim.tbl_extend("force", owner, { directory = true, open = open })
+    if not open then return end
+    local statuses = { running = "active", error = "failed" }
+    local stems = { [0] = indent .. "  " }
+    for _, agent in ipairs(list) do
+      local icon, group = icon_for(statuses[agent.status] or agent.status)
+      local stem = stems[agent.depth]
+      local prefix = stem .. (agent.last and "└ " or "├ ")
+      stems[agent.depth + 1] = stem .. (agent.last and "  " or "│ ")
+      lines[#lines + 1] = truncate(prefix .. icon .. " " .. agent.label, columns - 1)
+      rows[#lines] = vim.tbl_extend("force", owner, { agent = agent.id })
+      mark(#lines, 0, #prefix, "AviDim")
+      mark(#lines, #prefix, #prefix + #icon, group)
+      if session.id == M.selected and agent.id == selected_agent then
+        selected_row = #lines
+        if prefer == session.id then cursor_row = #lines end
+      end
+    end
   end
   for _, project in ipairs(order) do
     local key = project.dir
@@ -233,7 +276,10 @@ function M.draw(prefer)
           if session.unread then mark(#lines, #label - #session_dot, #label, "AviUnread") end
           if session.id == M.selected then selected_row = #lines end
           if prefer == session.id then cursor_row = #lines end
+          agent_rows(session, "     ")
         end
+      elseif first then
+        agent_rows(first, "   ")
       end
     end
   end

@@ -103,6 +103,8 @@ check status.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `Enter` | Move, open. |
+| `Enter` on an agent count | Fold or unfold the session's delegated work. |
+| `gA` | Pick an agent in the session under the cursor. |
 | `n` | New session in the project under the cursor. |
 | `N` / `b` | New project / the project's base branch. |
 | `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code or Codex terminal, or a custom command. |
@@ -137,9 +139,30 @@ background, so they stand apart from the agent's replies.
 The transcript shows your prompts, the agent's replies and one line per tool
 call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 
+### Delegated work
+
+When Claude or Codex delegates work, the sidebar shows a tree under the
+session. Each agent has its own task and status. The count shows how many
+are running or failed. Press `Enter` on an agent to follow its assignment,
+tool calls, replies and result. The detail available depends on what the
+provider reports.
+
+Press `gA` in the transcript or composer (`Ctrl-G a` in Insert mode) to pick
+an agent or return to the main session. Short lists accept number keys and
+long ones let you type to filter. `Ctrl-P` finds agents across sessions.
+Use `]a` and `[a` to cycle through the tree and `q` in the transcript to go
+up one level. Your place and unsent draft are kept as you switch.
+
+Agent views are read-only. The composer, approvals and interrupt controls
+still belong to the main session.
+
+### Conversation keys
+
 | Key (transcript) | Action |
 | --- | --- |
 | `Enter` | Expand a tool call (command and output, or the edit as a diff, or a subagent's steps). On the last lines: answer the pending request. |
+| `go` | Open the agent under the cursor. |
+| `gA`, `]a` / `[a`, `q` | Pick an agent, next / previous agent, return to the parent. |
 | `]]` / `[[` | Next / previous prompt. |
 | `gq` (Visual) | Quote the selection into the composer. |
 | `gy` | Copy the message. |

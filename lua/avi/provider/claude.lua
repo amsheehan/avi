@@ -1,6 +1,7 @@
 -- Claude Code adapter. Each turn is one `claude -p` process speaking
 -- stream-json in both directions; stdin stays open so permission prompts,
 -- questions and plan reviews can be answered mid-turn.
+local agents = require("avi.agents")
 local common = require("avi.provider.common")
 local M = {}
 M.__index = M
@@ -115,7 +116,7 @@ function M:tool_use(block, parent)
     for _, todo in ipairs(input.todos) do
       todos[#todos + 1] = { text = todo.content or todo.subject or "", status = todo.status or "pending" }
     end
-    self.hooks.item({ id = "todos", type = "todos", todos = todos })
+    self.hooks.item({ id = parent and (parent .. ":todos") or "todos", type = "todos", parent = parent, todos = todos })
     return
   end
   local item = { id = block.id, type = "tool", name = block.name, input = input, status = "running", parent = parent }
@@ -167,7 +168,8 @@ function M:tool_results(message)
   if type(content) ~= "table" then return end
   for _, block in ipairs(content) do
     local item = block.type == "tool_result" and self.tools[block.tool_use_id]
-    if item then
+    -- Background agents return a launch receipt before their task finishes.
+    if item and not (agents.is_agent(item) and item.input.run_in_background == true and block.is_error ~= true) then
       item.status = block.is_error == true and "error" or "done"
       if item.type == "tool" then item.output = common.trim(result_text(block.content)) end
       self.hooks.item(item)
@@ -231,6 +233,13 @@ function M:handle(message)
   if kind == "system" then
     if message.subtype == "init" and message.session_id then
       self.hooks.session({ tool_session_id = message.session_id })
+    elseif message.subtype == "task_notification" then
+      local item = self.tools[message.tool_use_id]
+      if agents.is_agent(item) then
+        item.status = ({ completed = "done", failed = "error", stopped = "stopped" })[message.status] or "error"
+        if type(message.summary) == "string" then item.output = common.trim(message.summary) end
+        self.hooks.item(item)
+      end
     end
   elseif kind == "stream_event" then
     local parent = message.parent_tool_use_id
@@ -313,7 +322,7 @@ function M:send(input)
       self.requests = {}
       for _, item in pairs(self.tools) do
         if item.status == "running" then
-          item.status = "error"
+          item.status = self.interrupted and "stopped" or "error"
           self.hooks.item(item)
         end
       end

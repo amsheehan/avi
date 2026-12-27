@@ -6,7 +6,9 @@ local M = {}
 M.__index = M
 
 function M.new(session, hooks)
-  return setmetatable({ session = session, hooks = hooks, requests = {}, filters = {}, texts = {} }, M)
+  return setmetatable({
+    session = session, hooks = hooks, requests = {}, filters = {}, children = {}, observed = {}, spawns = {},
+  }, M)
 end
 
 local statuses = { inProgress = "running", completed = "done", failed = "error", declined = "error" }
@@ -35,14 +37,14 @@ function M:text(id, kind, text, parent, final)
   if kind == "assistant" then
     if final then
       local clean, title = common.strip_title(text)
-      if title then self.hooks.session({ title = title }) end
+      if title and not parent then self.hooks.session({ title = title }) end
       if vim.trim(clean) ~= "" then self.hooks.item({ id = id, type = kind, text = clean, parent = parent }) end
       return
     end
     self.filters[id] = self.filters[id] or common.title_filter()
     local title
     text, title = self.filters[id](text)
-    if title then self.hooks.session({ title = title }) end
+    if title and not parent then self.hooks.session({ title = title }) end
   elseif final then
     if vim.trim(text) ~= "" then self.hooks.item({ id = id, type = kind, text = text, parent = parent }) end
     return
@@ -50,19 +52,136 @@ function M:text(id, kind, text, parent, final)
   if text ~= "" then self.hooks.delta(id, kind, text, parent) end
 end
 
-function M:thread_item(item, completed)
+-- Several calls (spawn, wait, follow-up, close) can refer to one child.
+-- Use the thread as its identity, never the id of an individual call.
+local child_status = {
+  pendingInit = "running", running = "running", completed = "done", interrupted = "stopped",
+  errored = "error", failed = "error", shutdown = "stopped", notFound = "error",
+}
+
+local function string_value(value)
+  if type(value) == "string" and value ~= "" then return value end
+end
+
+-- Some servers only send lifecycle events on the parent's subscription.
+-- Read the finished turn once in that case. Older turns may be inherited
+-- from a fork, so never import the entire thread into the child's view.
+function M:read_child(thread)
+  local client = self.client
+  if not client or self.observed[thread] then return end
+  self.observed[thread] = true
+  client:request("thread/read", { threadId = thread, includeTurns = true }, function(result)
+    if self.client ~= client or not result or not result.thread then return end
+    local turns = result.thread.turns or {}
+    local turn = turns[#turns]
+    local child = self.children[thread]
+    if not turn or child.status == "running" then return end
+    for _, item in ipairs(turn.items or {}) do
+      if item.type ~= "collabAgentToolCall" and item.type ~= "subAgentActivity" then
+        self:thread_item(item, true, thread)
+      end
+    end
+  end)
+end
+
+function M:child(thread, parent, fields)
+  if not string_value(thread) or thread == self.session.tool_session_id then return end
+  local previous = self.children[thread]
+  local item = previous and vim.deepcopy(previous) or {
+    id = "agent:" .. thread, type = "tool", name = "Agent", parent = parent,
+    input = {}, status = "running",
+  }
+  local input = item.input
+  input.name = fields.name or input.name
+  input.prompt = fields.prompt or input.prompt
+  input.subagent_type = fields.role or input.subagent_type
+  if fields.status then item.status = fields.status end
+  if fields.output then
+    local clean = common.strip_title(fields.output)
+    item.output = common.trim(clean)
+  end
+  if fields.status == "running" then item.output = nil end
+  if vim.deep_equal(previous, item) then return end
+  if previous and previous.status ~= "running" and item.status == "running" then self.observed[thread] = nil end
+  self.children[thread] = item
+  self.hooks.item(item)
+  if item.status == "done" or item.status == "error" then self:read_child(thread) end
+end
+
+function M:collaboration(item, parent, completed)
+  if item.type == "subAgentActivity" then
+    local status = ({ started = "running", interrupted = "stopped", completed = "done" })[item.kind]
+    local path = string_value(item.agentPath)
+    self:child(item.agentThreadId, parent, { name = path and path:match("([^/]+)$"), status = status })
+    return
+  end
+  local spawn = item.tool == "spawnAgent"
+  local prompt
+  if spawn then
+    -- The prompt can arrive at start, the receiver id only on completion.
+    prompt = common.trim(string_value(item.prompt)) or self.spawns[item.id]
+    self.spawns[item.id] = not completed and prompt or nil
+  end
+  local states = type(item.agentsStates) == "table" and item.agentsStates or {}
+  local targets = type(item.receiverThreadIds) == "table" and vim.list_extend({}, item.receiverThreadIds) or {}
+  for thread in pairs(states) do
+    if not vim.tbl_contains(targets, thread) then table.insert(targets, thread) end
+  end
+  if spawn and #targets == 0 and completed and item.status == "failed" then
+    self.hooks.item({ id = item.id, type = "tool", name = "Agent", parent = parent,
+      status = "error", input = { prompt = prompt } })
+  end
+  for _, thread in ipairs(targets) do
+    local state = type(states[thread]) == "table" and states[thread] or {}
+    local status = child_status[state.status]
+    local child = self.children[thread]
+    if spawn or child or (not parent and status) then
+      -- Closing an already finished agent shouldn't erase its result.
+      if child and child.status ~= "running" and state.status == "shutdown" then status = nil end
+      if completed and item.status == "completed" and not status then
+        if item.tool == "followupTask" or item.tool == "resumeAgent" then status = "running" end
+        if item.tool == "interruptAgent" then status = "stopped" end
+      end
+      self:child(thread, parent, {
+        prompt = prompt,
+        status = status, output = string_value(state.message),
+      })
+    end
+  end
+end
+
+function M:thread_item(item, completed, thread)
   local kind = item.type
-  if kind == "agentMessage" then
-    if completed then self:text(item.id, "assistant", item.text or "", nil, true) end
+  local child = self.children[thread]
+  local parent = child and child.id
+  if kind == "collabAgentToolCall" or kind == "subAgentActivity" then
+    return self:collaboration(item, parent, completed)
+  end
+  local id = parent and (parent .. ":" .. item.id) or item.id
+  if kind == "userMessage" and parent and completed then
+    local parts = {}
+    for _, part in ipairs(item.content or {}) do
+      if part.type == "text" then parts[#parts + 1] = part.text end
+    end
+    local prompt = common.trim(table.concat(parts, "\n"))
+    if prompt ~= "" and prompt ~= child.input.prompt then
+      if not child.input.prompt then
+        self:child(thread, child.parent, { prompt = prompt })
+      else
+        self.hooks.item({ id = id, parent = parent, type = "user", text = prompt })
+      end
+    end
+  elseif kind == "agentMessage" then
+    if completed then self:text(id, "assistant", item.text or "", parent, true) end
   elseif kind == "plan" then
-    if completed then self:text(item.id, "plan", item.text or "", nil, true) end
+    if completed then self:text(id, "plan", item.text or "", parent, true) end
   elseif kind == "reasoning" then
     local summary = type(item.summary) == "table" and table.concat(item.summary, "\n\n") or ""
-    if completed and summary ~= "" then self:text(item.id, "thinking", summary, nil, true) end
+    if completed and summary ~= "" then self:text(id, "thinking", summary, parent, true) end
   elseif kind == "commandExecution" then
     local output = type(item.aggregatedOutput) == "string" and item.aggregatedOutput or nil
     self.hooks.item({
-      id = item.id, type = "tool", name = "Bash", input = { command = item.command },
+      id = id, parent = parent, type = "tool", name = "Bash", input = { command = item.command },
       output = output and common.trim(output), status = statuses[item.status] or "running",
       exit_code = type(item.exitCode) == "number" and item.exitCode or nil,
     })
@@ -73,22 +192,22 @@ function M:thread_item(item, completed)
       if type(change.diff) == "string" then diffs[#diffs + 1] = change.path .. "\n" .. change.diff end
     end
     self.hooks.item({
-      id = item.id, type = "tool", name = "Edit", input = { files = files },
+      id = id, parent = parent, type = "tool", name = "Edit", input = { files = files },
       output = common.trim(table.concat(diffs, "\n")), status = statuses[item.status] or "running",
     })
   elseif kind == "mcpToolCall" or kind == "dynamicToolCall" then
     self.hooks.item({
-      id = item.id, type = "tool", name = (item.server and (item.server .. "/") or "") .. tostring(item.tool),
+      id = id, parent = parent, type = "tool", name = (item.server and (item.server .. "/") or "") .. tostring(item.tool),
       input = common.trim(item.arguments ~= vim.NIL and item.arguments or {}),
       status = statuses[item.status] or "running",
     })
   elseif kind == "webSearch" then
     self.hooks.item({
-      id = item.id, type = "tool", name = "WebSearch", input = { query = item.query },
+      id = id, parent = parent, type = "tool", name = "WebSearch", input = { query = item.query },
       status = completed and "done" or "running",
     })
   elseif kind == "contextCompaction" then
-    self.hooks.item({ id = item.id, type = "notice", text = "Context compacted" })
+    self.hooks.item({ id = id, parent = parent, type = "notice", text = "Context compacted" })
   end
 end
 
@@ -154,23 +273,45 @@ end
 
 function M:notification(message)
   local method, params = message.method, message.params or {}
-  if params.threadId and params.threadId ~= self.session.tool_session_id then return end
+  if method == "thread/started" then
+    local thread = params.thread
+    local source = type(thread.source) == "table" and thread.source.subAgent
+    local spawn = type(source) == "table" and source.thread_spawn or {}
+    local owner = string_value(thread.parentThreadId) or spawn.parent_thread_id
+    local parent = self.children[owner]
+    if owner and (owner == self.session.tool_session_id or parent) then
+      self:child(thread.id, parent and parent.id, {
+        name = string_value(thread.agentNickname) or string_value(spawn.agent_nickname),
+        role = string_value(thread.agentRole) or string_value(spawn.agent_role),
+        prompt = string_value(thread.preview),
+      })
+    end
+    return
+  end
+  local child = self.children[params.threadId]
+  if params.threadId and params.threadId ~= self.session.tool_session_id and not child then return end
+  local parent = child and child.id
   if method == "item/started" or method == "item/completed" then
-    self:thread_item(params.item, method == "item/completed")
-  elseif method == "item/agentMessage/delta" then
-    self:text(params.itemId, "assistant", params.delta or "")
-  elseif method == "item/plan/delta" then
-    self:text(params.itemId, "plan", params.delta or "")
-  elseif method == "item/reasoning/summaryTextDelta" then
-    self:text(params.itemId, "thinking", params.delta or "")
+    if child and params.item.type ~= "userMessage" then self.observed[params.threadId] = true end
+    self:thread_item(params.item, method == "item/completed", params.threadId)
+  elseif method == "item/agentMessage/delta" or method == "item/plan/delta" or method == "item/reasoning/summaryTextDelta" then
+    local kind = method == "item/agentMessage/delta" and "assistant" or method == "item/plan/delta" and "plan" or "thinking"
+    local id = parent and (parent .. ":" .. params.itemId) or params.itemId
+    self:text(id, kind, params.delta or "", parent)
   elseif method == "turn/plan/updated" then
     local todos = {}
     for _, step in ipairs(params.plan or {}) do
       local status = step.status == "inProgress" and "in_progress" or step.status
       todos[#todos + 1] = { text = step.step, status = status }
     end
-    self.hooks.item({ id = "todos", type = "todos", todos = todos })
-  elseif method == "thread/tokenUsage/updated" then
+    self.hooks.item({ id = parent and (parent .. ":todos") or "todos", type = "todos", parent = parent, todos = todos })
+  elseif child and (method == "turn/started" or method == "turn/completed") then
+    local turn = params.turn
+    self:child(params.threadId, child.parent, {
+      status = method == "turn/started" and "running" or child_status[turn.status],
+      output = type(turn.error) == "table" and turn.error.message or nil,
+    })
+  elseif method == "thread/tokenUsage/updated" and not child then
     local usage = params.tokenUsage or {}
     local total, last = usage.total or {}, usage.last or {}
     self.hooks.session({
@@ -277,7 +418,7 @@ end
 function M:send(input)
   if self.running then return false, "A turn is already running" end
   if vim.fn.executable(vim.env.AVI_CODEX or "codex") ~= 1 then return false, "Codex is not installed (`codex` not found)." end
-  self.running, self.filters = true, {}
+  self.running, self.filters, self.spawns = true, {}, {}
   self.token = (self.token or 0) + 1
   self:ensure(function(err)
     if err then

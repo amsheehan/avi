@@ -333,6 +333,20 @@ function T.missing_cli_fails_cleanly()
   t.match("not installed", session(started.session).error)
 end
 
+function T.delegated_work_survives_daemon_restart_without_a_transcript_watch()
+  setup()
+  local id = call("start", { directory = t.repo(), text = "TOOLS" }).session
+  idle(id)
+  local list = session(id).delegates
+  t.eq(1, #list)
+  t.eq("Explore: Explore the code", list[1].label)
+  t.eq("done", list[1].status)
+  daemon._reset()
+  local poll = call("poll", { rev = 0 })
+  t.eq(nil, poll.transcripts)
+  t.eq(list, poll.state.sessions[id].delegates)
+end
+
 function T.tools_subagents_and_todos_are_normalized()
   setup()
   local started = call("start", { directory = t.repo(), text = "TOOLS" })
