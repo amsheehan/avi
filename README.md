@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="aVi logo" width="240"></p>
+
 # avi
 
 A Neovim cockpit for AI coding sessions. Describe a task; avi creates a git

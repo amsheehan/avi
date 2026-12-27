@@ -6,6 +6,7 @@ M.highlights = {
   AviError = "DiagnosticError", AviWarn = "DiagnosticWarn", AviOk = "DiagnosticOk", AviAdd = "Added",
   AviDel = "Removed", AviTitle = "Title", AviAccent = "Special", AviInfo = "DiagnosticInfo",
   AviPlan = "Statement", AviUnread = "DiagnosticError",
+  AviLogoV = "Normal",
 }
 
 function M.setup_highlights()
@@ -17,6 +18,8 @@ function M.setup_highlights()
   local identifier = vim.api.nvim_get_hl(0, { name = "Identifier", link = false })
   vim.api.nvim_set_hl(0, "AviUser", { fg = identifier.fg, bold = true, default = true })
   vim.api.nvim_set_hl(0, "AviPin", { fg = "#ff79c6", bold = true, default = true })
+  vim.api.nvim_set_hl(0, "AviLogoLetters", { fg = "#e5a50a", default = true })
+  vim.api.nvim_set_hl(0, "AviLogoDiamond", { fg = "#1f9a60", default = true })
 end
 
 local read_only = {
