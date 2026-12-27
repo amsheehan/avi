@@ -219,6 +219,7 @@ function T.queue_is_visible_and_editable_while_the_agent_works()
   vim.wait(200)
   t.match("Interrupted", transcript())
   t.match("Queued %(1%)", transcript())
+  t.match("<Leader>q  send one now", transcript())
 end
 
 function T.sidebar_groups_sorts_and_navigates()

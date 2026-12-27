@@ -324,6 +324,7 @@ function M.footer(context)
     for index, message in ipairs(queue) do
       push(out, "    " .. index .. ". " .. truncate(first_line(message.text), math.max(20, (context.width or 100) - 10)), "AviDim")
     end
+    push(out, "    <Leader>q  send one now, edit or remove", "AviDim")
   end
   return out
 end
