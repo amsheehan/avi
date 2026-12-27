@@ -85,6 +85,12 @@ if "HOLD" in prompt:
     while not os.path.exists(os.path.join(store, "release")):
         time.sleep(0.05)
     finish()
+elif "BUSYTOOL" in prompt:
+    tid = tool("Bash", {"command": "make everything", "description": "Build"})
+    while not os.path.exists(os.path.join(store, "release")):
+        time.sleep(0.05)
+    tool_result(tid, "built")
+    finish()
 elif "ASKNL" in prompt:
     tool_input = {"questions": [{"question": "Which approach?\nA keeps the API, B breaks it.", "header": "Approach",
         "multiSelect": False, "options": [{"label": "A", "description": "safe\nand slow"}, {"label": "B", "description": "fast"}]}]}

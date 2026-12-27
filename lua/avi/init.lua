@@ -9,6 +9,7 @@ local config = require("avi.config")
 local explore = require("avi.ui.explore")
 local git = require("avi.git")
 local models = require("avi.ui.models")
+local motion = require("avi.ui.motion")
 local picker = require("avi.ui.picker")
 local render = require("avi.ui.render")
 local sidebar = require("avi.ui.sidebar")
@@ -854,6 +855,7 @@ function M.setup()
   vim.o.statusline = "  n New   a Add   d Changes   s Dev   ? Help %= Ctrl-P Commands   Ctrl-] Sidebar  "
   render.setup_highlights()
   sidebyside.setup_highlights()
+  motion.setup(config.load().animations ~= false)
 
   main = vim.api.nvim_get_current_win()
   welcome_entries = {
@@ -981,13 +983,19 @@ function M.setup()
     vim.notify("avi was updated. The background process keeps the old version until its current work finishes; restart avi then.")
   end
   local spinner = vim.uv.new_timer()
-  spinner:start(120, 120, vim.schedule_wrap(function() pcall(sidebar.tick) end))
+  local beat = 0
+  spinner:start(60, 60, vim.schedule_wrap(function()
+    beat = beat + 1
+    pcall(chat.tick)
+    if beat % 2 == 0 then pcall(sidebar.tick) end -- it redraws the whole list, so half as often
+  end))
   M._spinner = spinner
 
   -- Start on the welcome screen, with its keys ready.
   vim.schedule(function()
     if not sidebar.selected and valid(main) then
       draw_home()
+      welcome.light_up(home)
       vim.api.nvim_set_current_win(main)
     end
   end)

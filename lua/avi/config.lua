@@ -18,6 +18,7 @@ M.defaults = {
   autosave = "commit",      -- worktree sessions save their work: commit | push | off
   auto_archive_merged = true,
   notify = true,
+  animations = true,        -- read from the user's own file only: the UI is shared by every repository
 }
 
 function M.user_path()

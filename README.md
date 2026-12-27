@@ -100,6 +100,10 @@ The line under each workspace shows its slug, lines added and removed,
 unpushed commits, the dev server (`▶ :5173`) and the pull request with its
 check status.
 
+A row glows for a moment when its work ends: green when it finished, amber
+when it needs you, red when it failed. The dev server's port does the same
+once the server accepts connections.
+
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `Enter` | Move, open. |
@@ -135,7 +139,10 @@ wraps to at most three lines. Your later messages are bold on a band of
 background, so they stand apart from the agent's replies.
 
 The transcript shows your prompts, the agent's replies and one line per tool
-call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
+call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`). What is
+running right now moves; while the agent waits for you, nothing does. The
+header's `ctx` bar shows how full the context is, yellow from 70% and red
+from 90%.
 
 | Key (transcript) | Action |
 | --- | --- |
@@ -287,10 +294,12 @@ optional.
   "copy": [".env", ".env.*"],
   "autosave": "commit",
   "auto_archive_merged": true,
-  "notify": true
+  "notify": true,
+  "animations": true
 }
 ```
 
 `permission` is `ask`, `edits` or `auto`. `setup` and `dev` are detected when
-unset; set them to `false` to turn them off. Sessions, transcripts, logs and
+unset; set them to `false` to turn them off. `"animations": false` keeps
+everything still; it is read from your own file only, when avi starts. Sessions, transcripts, logs and
 worktrees live under `~/.local/state/nvim/avi` (`AVI_STATE_DIR` overrides it).
