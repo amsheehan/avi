@@ -457,6 +457,17 @@ local function start_turn(session, message, is_retry)
   if not ok then M.turn_done(session, { status = "failed", error = err }) end
 end
 
+-- A permission level chosen during a turn applies from the end of it.
+local function apply_next_permission(session)
+  if not session.next_permission then return end
+  session.permission, session.next_permission = session.next_permission, nil
+  if runtimes[session.id] then
+    -- The next turn starts the provider again with the new setting.
+    runtimes[session.id]:close()
+    runtimes[session.id] = nil
+  end
+end
+
 function M.turn_done(session, result)
   if not state.sessions[session.id] then return end
   settle_streaming(session.id)
@@ -483,6 +494,7 @@ function M.turn_done(session, result)
     notice(session.id, result.error or "The turn failed.", "error")
   end
   session.unread = true
+  apply_next_permission(session)
   local data = transcript(session.id)
   for index = #data.items, 1, -1 do
     local item = data.items[index]
@@ -898,17 +910,22 @@ function api.session_update(params)
     session.name, session.renamed = vim.trim(fields.name), true
   end
   local changed = false
+  local waiting = session.agent == "active" and fields.permission ~= nil
+  if fields.permission ~= nil and (waiting or fields.permission ~= session.permission) then
+    -- The project remembers it for its next sessions.
+    local project = state.projects[(state.workspaces[session.workspace] or {}).project or ""]
+    if project then project.permission = fields.permission end
+  end
+  if waiting then
+    -- Mid-turn: the running turn keeps its level, the next one gets this.
+    session.next_permission = fields.permission ~= session.permission and fields.permission or nil
+  end
   for _, key in ipairs({ "provider", "model", "effort", "mode", "permission" }) do
-    if fields[key] ~= nil and fields[key] ~= session[key] then
+    if fields[key] ~= nil and fields[key] ~= session[key] and not (waiting and key == "permission") then
       if session.agent == "active" then fail("Wait for the current turn to finish.") end
       if key == "provider" then
         if not providers[fields.provider] then fail("Unknown provider: " .. tostring(fields.provider)) end
         session.tool_session_id = nil
-      end
-      if key == "permission" then
-        -- The project remembers it for its next sessions.
-        local project = state.projects[(state.workspaces[session.workspace] or {}).project or ""]
-        if project then project.permission = fields.permission end
       end
       session[key] = fields[key]
       changed = true
@@ -1190,6 +1207,7 @@ function M.load()
       if not live[id] then state.sessions[id] = nil end
     elseif session.agent == "active" then
       session.agent = "stopped"
+      session.permission, session.next_permission = session.next_permission or session.permission, nil
       notice(id, "avi's background process restarted during this turn. Send a message to continue.")
     end
   end

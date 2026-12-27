@@ -126,6 +126,11 @@ of its own. Commits left on a detached HEAD are kept on a branch named
 
 ## The conversation
 
+The prompt that started the session is pinned to the top of the
+transcript, marked 📌, and stays there however far you scroll; a long one
+wraps to at most three lines. Your later messages are bold on a band of
+background, so they stand apart from the agent's replies.
+
 The transcript shows your prompts, the agent's replies and one line per tool
 call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 
@@ -169,7 +174,9 @@ approval with guidance, answers a question, or sends plan feedback.
 (the default) applies edits and asks before other actions, `full auto` never
 asks. The level you choose with `<Leader>P`, in a session or in a draft, is
 remembered by the project: its next sessions start with it, also after avi
-restarts. Sessions that are already open keep their own level. Commands you already allow in Claude Code's own settings are not asked
+restarts. Sessions that are already open keep their own level. Changed
+while the agent is working, the level applies from the end of that turn;
+the composer's status line shows both until then. Commands you already allow in Claude Code's own settings are not asked
 about again. For Codex, `ask first` and `auto-edit` both use the
 workspace-write sandbox with approvals on request; `full auto` turns the
 sandbox off.

@@ -2,7 +2,7 @@
 local M = {}
 
 M.highlights = {
-  AviUser = "Identifier", AviUserBar = "Identifier", AviDim = "Comment", AviTool = "Function",
+  AviUserBar = "Identifier", AviUserLine = "CursorLine", AviDim = "Comment", AviTool = "Function",
   AviError = "DiagnosticError", AviWarn = "DiagnosticWarn", AviOk = "DiagnosticOk", AviAdd = "Added",
   AviDel = "Removed", AviTitle = "Title", AviAccent = "Special", AviInfo = "DiagnosticInfo",
   AviPlan = "Statement", AviUnread = "DiagnosticError",
@@ -13,6 +13,10 @@ function M.setup_highlights()
     vim.api.nvim_set_hl(0, name, { link = link, default = true })
   end
   vim.api.nvim_set_hl(0, "AviBold", { bold = true, default = true })
+  -- Your own messages: bold, on a band of background, so they stand apart from the agent's.
+  local identifier = vim.api.nvim_get_hl(0, { name = "Identifier", link = false })
+  vim.api.nvim_set_hl(0, "AviUser", { fg = identifier.fg, bold = true, default = true })
+  vim.api.nvim_set_hl(0, "AviPin", { fg = "#ff79c6", bold = true, default = true })
 end
 
 local read_only = {
@@ -200,18 +204,24 @@ local function question_block(out, item)
 end
 
 -- Render one item. context: { cwd, width, expanded = { [id] = true },
--- children = { [parent id] = { items } } }.
+-- children = { [parent id] = { items } }, pinned = id of the first prompt,
+-- pin_height = lines to leave free for it }.
 -- Returns { lines = {...}, marks = { { line, col_start, col_end, group, line_group } } }.
 function M.item(item, context)
   local out = { lines = {}, marks = {} }
   if item.parent then return out end
   local kind = item.type
-  if kind == "user" then
+  if kind == "user" and context.pinned == item.id then
+    -- The pinned prompt floats over these lines; see update_pin in ui/chat.lua.
+    for _ = 1, context.pin_height or 1 do push(out, "") end
+    for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
+    push(out, "")
+  elseif kind == "user" then
     for _, line in ipairs(split(item.text)) do
-      push(out, "┃ " .. line, "AviUser")
+      push(out, "┃ " .. line, "AviUser", "AviUserLine")
       push_mark(out, 0, 3, "AviUserBar")
     end
-    for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim") end
+    for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
     push(out, "")
   elseif kind == "assistant" then
     if vim.trim(item.text or "") == "" then return out end

@@ -980,4 +980,28 @@ function T.a_project_remembers_the_permission_level_chosen_in_it()
   idle(third.session)
 end
 
+function T.a_permission_level_chosen_mid_turn_applies_when_the_turn_ends()
+  local fake = setup()
+  local started = call("start", { directory = t.repo(), text = "SLOW" })
+  t.wait(function() return t.read(fake .. "/slow-started") end)
+  local s = session(started.session)
+  t.eq("active", s.agent)
+  call("session_update", { session = s.id, fields = { permission = "auto" } })
+  t.eq("edits", s.permission, "the running turn keeps its level")
+  t.eq("auto", s.next_permission)
+  t.eq("auto", daemon._state().projects[workspace(started.workspace).project].permission)
+  call("session_update", { session = s.id, fields = { permission = "ask" } })
+  t.eq("ask", s.next_permission, "it can be changed again before the turn ends")
+  t.match("Wait for the current turn", daemon.call("session_update", { session = s.id, fields = { model = "opus" } }).error)
+  call("interrupt", { session = s.id })
+  idle(s.id)
+  t.eq("ask", s.permission)
+  t.eq(nil, s.next_permission)
+  call("send", { session = s.id, text = "ECHO next" })
+  idle(s.id)
+  local runs = invocations(fake)
+  local args = table.concat(runs[#runs].args, " ")
+  t.match("%-%-permission%-mode default", args, "the next turn runs with the new level")
+end
+
 return T
