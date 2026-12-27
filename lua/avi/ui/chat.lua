@@ -17,6 +17,9 @@ local clock
 local modes = { "code", "plan", "ask" }
 local permissions = { "ask", "edits", "auto" }
 local permission_labels = { ask = "ask first", edits = "auto-edit", auto = "full auto" }
+local permission_groups = { ask = "AviOk", edits = "AviWarn", auto = "AviError" }
+local mode_groups = { NORMAL = "AviInfo", INSERT = "AviOk", REPLACE = "AviError" }
+local session_mode_groups = { code = "AviBold", plan = "AviPlan", ask = "AviInfo" }
 
 local pin_window, pin_buffer, update_pin
 
@@ -280,26 +283,38 @@ local function headers(view)
     local mode = vim.api.nvim_get_current_win() == composer_window and vim.fn.mode() or "n"
     local names = { i = "INSERT", R = "REPLACE", v = "VISUAL", V = "VISUAL LINE", ["\22"] = "VISUAL BLOCK" }
     local inserting = mode == "i" or mode == "R" or mode == "Rv"
+    -- Each part in a colour that says something: the editing mode, how much
+    -- the agent may do unasked (green to red), and whether it needs you.
+    local function paint(group, text) return "%#" .. group .. "#" .. escape(text) .. "%*" end
     local status
     local request = session.requests and session.requests[1]
     if request then
-      status = (request.kind == "approval" and "Approval needed" or request.kind == "plan" and "Plan review"
-        or "Question") .. " (<Leader>a)"
+      status = paint("AviWarn", (request.kind == "approval" and "Approval needed" or request.kind == "plan" and "Plan review"
+        or "Question") .. " (<Leader>a)")
     elseif session.agent == "active" then
-      status = "Working · Enter queues · <Leader>Enter steers"
+      status = paint("AviInfo", "Working") .. paint("AviDim", " · Enter queues · <Leader>Enter steers")
     elseif workspace and workspace.status == "preparing" then
-      status = "Preparing · Enter queues"
+      status = paint("AviInfo", "Preparing") .. paint("AviDim", " · Enter queues")
     else
-      status = "Enter sends"
+      status = paint("AviDim", "Enter sends")
     end
-    local permission = permission_labels[session.permission] or session.permission
+    local function level(value) return paint(permission_groups[value] or "AviDim", permission_labels[value] or value) end
+    local permission = level(session.permission)
     if session.next_permission then
-      permission = permission .. " → " .. (permission_labels[session.next_permission] or session.next_permission) .. " after this turn"
+      permission = permission .. paint("AviDim", " → ") .. level(session.next_permission) .. paint("AviDim", " after this turn")
     end
-    local parts = { names[mode] or "NORMAL", session.mode, permission, status }
-    if #view.attachments > 0 then parts[#parts + 1] = #view.attachments .. " attached" end
-    if session.queue and #session.queue > 0 then parts[#parts + 1] = #session.queue .. " queued" end
-    vim.wo[composer_window].winbar = "  " .. escape(table.concat(parts, "  ·  "))
+    -- The agent, its model and effort; an unset one is the CLI's default.
+    local agent = paint("AviAccent", session.provider)
+      .. paint("AviBold", " " .. (session.model ~= "" and session.model or "default model"))
+      .. paint("AviDim", session.effort ~= "" and (" " .. session.effort) or "")
+    local mode_name = names[mode] or "NORMAL"
+    local parts = {
+      paint(mode_groups[mode_name] or "AviAccent", mode_name), paint(session_mode_groups[session.mode] or "AviBold", session.mode),
+      permission, agent, status,
+    }
+    if #view.attachments > 0 then parts[#parts + 1] = paint("AviAccent", #view.attachments .. " attached") end
+    if session.queue and #session.queue > 0 then parts[#parts + 1] = paint("AviAccent", #session.queue .. " queued") end
+    vim.wo[composer_window].winbar = "  " .. table.concat(parts, paint("AviDim", "  ·  "))
   end
 end
 
