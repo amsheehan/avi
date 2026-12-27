@@ -126,7 +126,7 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `/clear` | Start a fresh session in the same workspace. |
 | `/model`, `/effort` | Choose from a list, or set directly: `/model opus`, `/effort high`, `/model default`. |
 
-The default leader key is backslash.
+The leader key is Space (in Normal mode).
 
 **Requests.** When the agent needs you, the sidebar shows `?` and the
 transcript shows what it wants. `<Leader>a` opens the choices: allow once,

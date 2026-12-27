@@ -447,16 +447,17 @@ local help_lines = {
   "",
   "Composer",
   "  Enter      send (queues while the agent works); Ctrl-S sends from Insert mode",
-  "  \\Enter     send now, steering the running turn",
-  "  Shift-Tab  cycle code → plan → ask",
-  "  \\r         rename the session",
-  "  \\a         answer an approval, question or plan    \\i   interrupt",
-  "  \\m         agent, model, effort    \\P   permissions: ask first → auto-edit → full auto",
+  "  Space Enter  send now, steering the running turn",
+  "  Shift-Tab    cycle code → plan → ask",
+  "  Space m      agent, model, effort",
   "  /model /effort   the same, typed: /model opus, /effort high (alone: choose from a list)",
-  "  \\q         queued messages         \\h   earlier prompts",
-  "  \\f \\F \\p   attach, detach, paste files or images",
-  "  \\@         mention a file (Ctrl-G f in Insert mode)",
-  "  \\d         changes                 \\s   sidebar",
+  "  Space P      permissions: ask first → auto-edit → full auto",
+  "  Space a      answer an approval, question or plan    Space i  interrupt",
+  "  Space q      queued messages       Space h  earlier prompts",
+  "  Space f      attach a file         Space F  detach      Space p  paste files or images",
+  "  Space @      mention a file (Ctrl-G f in Insert mode)",
+  "  Space r      rename the session",
+  "  Space d      changes               Space s  sidebar",
   "",
   "Transcript",
   "  Enter      expand a tool call, or answer the pending request",
@@ -660,6 +661,7 @@ function M.setup()
   vim.wo[sidebar_window].number = false
   sidebar.setup(dashboard, sidebar_window)
 
+  vim.g.mapleader = " " -- read when a mapping is made, so set it before any
   chat.setup({
     focus_sidebar = focus_sidebar, changes = M.changes, dev = M.dev, open = M.open, new_tab = M.new_tab,
     start_draft = start_draft, choose_base = choose_base, session_gone = show_home, palette = palette, rename = rename,
