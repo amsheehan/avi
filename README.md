@@ -143,6 +143,7 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `gF` | Fork: a new workspace branched from this workspace's current commit, with the conversation up to this message. |
 | `ga` / `gI` | Answer the pending request / interrupt. |
 | `gd` / `gs` | Changes / dev server. |
+| `gS` | Spotlight the workspace (toggle). `<Leader>S` in the composer. |
 
 | Key (composer) | Action |
 | --- | --- |
@@ -243,14 +244,17 @@ stops the server.
 ## Spotlight
 
 Some projects can only run one dev server (fixed ports, one database). For
-those, press `S` in the sidebar to spotlight a workspace: your main checkout
+those, press `S` in the sidebar (or `gS` in the transcript, `<Leader>S` in
+the composer) to spotlight a workspace: your main checkout
 is detached at the workspace's latest commit, so the server you already run
 there shows the agent's work, and it follows each new commit. Only committed
 work appears, which the per-turn commits take care of.
 
 Spotlight never overwrites uncommitted changes to tracked files in the main
 checkout. When they are in the way of turning it on or off, avi shows them
-(the files, then the diff) and asks what to do: `s` stashes them, `r`
+(the files, then the diff side by side: the old version on the left, the new
+one on the right, removed lines in red and added lines in green) and asks
+what to do: `s` stashes them, `r`
 reapplies them after the switch so they stay uncommitted, `x` discards them
 after a confirmation, and `q` cancels. If reapplying conflicts, the changes
 stay in the stash instead. Following a new commit never touches your edits:
