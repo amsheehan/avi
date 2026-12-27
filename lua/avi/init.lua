@@ -452,6 +452,7 @@ local help_lines = {
   "  \\r         rename the session",
   "  \\a         answer an approval, question or plan    \\i   interrupt",
   "  \\m         agent, model, effort    \\P   permissions: ask first → auto-edit → full auto",
+  "  /model /effort   the same, typed: /model opus, /effort high (alone: choose from a list)",
   "  \\q         queued messages         \\h   earlier prompts",
   "  \\f \\F \\p   attach, detach, paste files or images",
   "  \\@         mention a file (Ctrl-G f in Insert mode)",

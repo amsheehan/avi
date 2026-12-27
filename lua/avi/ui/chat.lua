@@ -272,6 +272,29 @@ local function set_composer(view, text)
   vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, vim.split(text, "\n", { plain = true }))
 end
 
+-- `/model` and `/effort` change avi's own settings: every turn is a new agent
+-- process, so the agent's versions of these commands would not last.
+local function setting_command(view, name, value)
+  local session = session_of(view)
+  if value == "" then
+    set_composer(view, "")
+    if name == "effort" then
+      return models.choose_effort(session.provider, nil, function(effort) update_session(view, { effort = effort }) end)
+    end
+    local workspace = workspace_of(view)
+    local directory = workspace and workspace.cwd or (view.draft and view.draft.directory) or vim.fn.getcwd()
+    return models.choose(session.provider, directory, function(model, effort)
+      update_session(view, { model = model, effort = effort })
+    end)
+  end
+  if value == "default" then
+    value = ""
+  elseif name == "effort" and not models.is_effort(session.provider, value) then
+    return notify_error("Unknown effort: " .. value .. ". Send /effort to choose from a list.")
+  end
+  if update_session(view, { [name] = value }) then set_composer(view, "") end
+end
+
 local function send(view, steer)
   local session = session_of(view)
   if not session then return end
@@ -288,6 +311,8 @@ local function send(view, steer)
     set_composer(view, "")
     return actions.new_tab(session.workspace)
   end
+  local command, value = vim.trim(text):match("^/(%l+)%f[%s%z]%s*(%S*)$")
+  if command == "model" or command == "effort" then return setting_command(view, command, value) end
   local files = vim.list_extend({}, view.attachments)
   local parts, input_error = attachments.inputs(files)
   if not parts then return notify_error(input_error) end

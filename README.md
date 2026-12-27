@@ -124,6 +124,7 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `<Leader>@`, `Ctrl-G f` | Mention a file. |
 | `<Leader>f` / `<Leader>F` / `<Leader>p` | Attach a file / remove one / paste files or a screenshot from the clipboard. |
 | `/clear` | Start a fresh session in the same workspace. |
+| `/model`, `/effort` | Choose from a list, or set directly: `/model opus`, `/effort high`, `/model default`. |
 
 The default leader key is backslash.
 

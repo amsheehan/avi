@@ -10,7 +10,12 @@ local efforts = {
   codex = { "none", "minimal", "low", "medium", "high", "xhigh" },
 }
 
-local function choose_effort(provider, details, callback)
+function M.is_effort(provider, effort)
+  return vim.tbl_contains(efforts[provider] or {}, effort)
+end
+
+-- Ask for an effort; callback(effort). details is the model's catalog entry, if known.
+function M.choose_effort(provider, details, callback)
   local choices = { default_choice }
   if details and details.supportedReasoningEfforts then
     for _, effort in ipairs(details.supportedReasoningEfforts) do table.insert(choices, effort.reasoningEffort) end
@@ -42,12 +47,12 @@ function M.choose(provider, directory, callback)
         if choice == custom_choice then
           picker.input({ prompt = "Model ID: " }, function(model)
             model = vim.trim(model)
-            choose_effort(provider, entries[model], function(effort) callback(model, effort) end)
+            M.choose_effort(provider, entries[model], function(effort) callback(model, effort) end)
           end)
         elseif choice == default_choice then
-          choose_effort(provider, default_model, function(effort) callback("", effort) end)
+          M.choose_effort(provider, default_model, function(effort) callback("", effort) end)
         else
-          choose_effort(provider, entries[choice], function(effort) callback(choice, effort) end)
+          M.choose_effort(provider, entries[choice], function(effort) callback(choice, effort) end)
         end
       end,
     })
