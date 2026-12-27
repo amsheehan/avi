@@ -70,13 +70,14 @@ work, or a second project on the same repository to keep two lines of work
 apart. A directory inside a repository means the whole repository.
 
 On a project's heading, `n` or `Enter` starts a session in it, `R` renames
-it and `D` deletes it. A project can be deleted only once it has no
-workspaces, archived ones included (`za` shows them), so deleting a project
-never removes work. `b`, on a heading or any of the project's workspaces,
-picks the branch new sessions start from; it takes precedence over `base`
-in the configuration, and `<Leader>b` in a draft still overrides it for one
-session. `avi new` and a new session in an unlisted directory join the
-oldest project for that directory.
+it and `D` deletes it. A project can be deleted only once it has no active
+workspaces. Archived ones (`za` shows them) are deleted with it, along with
+their conversations; the question says how many there are. `b`, on a
+heading or any of the project's workspaces, picks the branch new sessions
+start from; it takes precedence over `base` in the configuration, and
+`<Leader>b` in a draft still overrides it for one session. `avi new` and a
+new session in an unlisted directory join the oldest project for that
+directory.
 
 ## The sidebar
 
@@ -126,6 +127,11 @@ of its own. Commits left on a detached HEAD are kept on a branch named
 
 ## The conversation
 
+The prompt that started the session is pinned to the top of the
+transcript, marked 📌, and stays there however far you scroll; a long one
+wraps to at most three lines. Your later messages are bold on a band of
+background, so they stand apart from the agent's replies.
+
 The transcript shows your prompts, the agent's replies and one line per tool
 call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 
@@ -138,6 +144,7 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `gF` | Fork: a new workspace branched from this workspace's current commit, with the conversation up to this message. |
 | `ga` / `gI` | Answer the pending request / interrupt. |
 | `gd` / `gs` | Changes / dev server. |
+| `gS` | Spotlight the workspace (toggle). `<Leader>S` in the composer. |
 
 | Key (composer) | Action |
 | --- | --- |
@@ -170,7 +177,9 @@ approval with guidance, answers a question, or sends plan feedback.
 (the default) applies edits and asks before other actions, `full auto` never
 asks. The level you choose with `<Leader>P`, in a session or in a draft, is
 remembered by the project: its next sessions start with it, also after avi
-restarts. Sessions that are already open keep their own level. Commands you already allow in Claude Code's own settings are not asked
+restarts. Sessions that are already open keep their own level. Changed
+while the agent is working, the level applies from the end of that turn;
+the composer's status line shows both until then. Commands you already allow in Claude Code's own settings are not asked
 about again. For Codex, `ask first` and `auto-edit` both use the
 workspace-write sandbox with approvals on request; `full auto` turns the
 sandbox off.
@@ -237,14 +246,17 @@ stops the server.
 ## Spotlight
 
 Some projects can only run one dev server (fixed ports, one database). For
-those, press `S` in the sidebar to spotlight a workspace: your main checkout
+those, press `S` in the sidebar (or `gS` in the transcript, `<Leader>S` in
+the composer) to spotlight a workspace: your main checkout
 is detached at the workspace's latest commit, so the server you already run
 there shows the agent's work, and it follows each new commit. Only committed
 work appears, which the per-turn commits take care of.
 
 Spotlight never overwrites uncommitted changes to tracked files in the main
 checkout. When they are in the way of turning it on or off, avi shows them
-(the files, then the diff) and asks what to do: `s` stashes them, `r`
+(the files, then the diff side by side: the old version on the left, the new
+one on the right, removed lines in red and added lines in green) and asks
+what to do: `s` stashes them, `r`
 reapplies them after the switch so they stay uncommitted, `x` discards them
 after a confirmation, and `q` cancels. If reapplying conflicts, the changes
 stay in the stash instead. Following a new commit never touches your edits:

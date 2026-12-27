@@ -12,6 +12,7 @@ local models = require("avi.ui.models")
 local picker = require("avi.ui.picker")
 local render = require("avi.ui.render")
 local sidebar = require("avi.ui.sidebar")
+local sidebyside = require("avi.ui.sidebyside")
 local tmux = require("avi.tmux")
 local welcome = require("avi.ui.welcome")
 
@@ -350,8 +351,15 @@ end
 local function delete_project(project)
   project = project or current_project()
   if not project then return vim.notify("Select a project first.") end
-  picker.confirm("Delete the project " .. project.name .. "?", function()
-    call("project_delete", { project = project.id })
+  -- Archived workspaces are usually hidden, so say that they go too.
+  local archived = 0
+  for _, workspace in pairs(client.state.workspaces) do
+    if workspace.project == project.id and workspace.archived_at then archived = archived + 1 end
+  end
+  local explain = archived > 0
+    and (" and its " .. archived .. (archived == 1 and " archived workspace?" or " archived workspaces?")) or "?"
+  picker.confirm("Delete the project " .. project.name .. explain, function()
+    call("project_delete", { project = project.id, archived = archived > 0 })
     focus_sidebar()
   end)
 end
@@ -448,18 +456,30 @@ local function resolve_changes(workspace)
   for _, line in ipairs(vim.split(status, "\n", { trimempty = true })) do lines[#lines + 1] = "  " .. line end
   lines[#lines + 1] = ""
   local limit = 3000
-  for index = 1, math.min(#diff, limit) do lines[#lines + 1] = diff[index] end
-  if #diff > limit then lines[#lines + 1] = "… " .. (#diff - limit) .. " more lines of diff not shown" end
+  local more = #diff - limit
+  if more > 0 then diff = vim.list_slice(diff, 1, limit) end
   ensure_chat(workspace)
+  -- Old on the left, new on the right, as wide as the window allows.
+  local offset = #lines
+  local rows, marks = sidebyside.render(diff, vim.api.nvim_win_get_width(main))
+  vim.list_extend(lines, rows)
+  if more > 0 then lines[#lines + 1] = "… " .. more .. " more lines of diff not shown" end
   local buffer = vim.api.nvim_create_buf(false, true)
   vim.bo[buffer].bufhidden = "wipe"
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
   vim.bo[buffer].modifiable = false
-  vim.bo[buffer].filetype = "diff"
   vim.api.nvim_buf_add_highlight(buffer, -1, "AviWarn", 1, 0, -1)
   vim.api.nvim_buf_add_highlight(buffer, -1, "AviDim", 2, 0, -1)
+  local namespace = vim.api.nvim_create_namespace("avi-resolve")
+  for _, mark in ipairs(marks) do
+    local text = lines[offset + mark[1] + 1]
+    vim.api.nvim_buf_set_extmark(buffer, namespace, offset + mark[1], mark[2], {
+      end_col = mark[3] >= 0 and math.min(mark[3], #text) or #text, hl_group = mark[4],
+    })
+  end
   vim.api.nvim_win_set_buf(main, buffer)
   vim.api.nvim_set_current_win(main)
+  vim.wo[main].wrap = false
   vim.cmd.stopinsert()
   vim.wo[main].winbar = "  Spotlight  ·  uncommitted changes in the main checkout  ·  s stash · r reapply · x discard · q cancel"
   local function map(key, action) vim.keymap.set("n", key, action, { buffer = buffer, nowait = true }) end
@@ -626,6 +646,7 @@ local help_lines = {
   "  \\@          mention a file; Ctrl-G f in Insert mode",
   "  \\d          changes",
   "  \\s          sidebar",
+  "  \\S          spotlight: show this workspace in your main checkout",
   "  /clear      fresh session in the same workspace",
   "",
   "Transcript",
@@ -638,6 +659,7 @@ local help_lines = {
   "  gI          interrupt",
   "  gd          changes",
   "  gs          dev server",
+  "  gS          spotlight: show this workspace in your main checkout",
   "",
   "Everywhere",
   "  Ctrl-P      commands and sessions",
@@ -831,6 +853,7 @@ function M.setup()
   vim.opt.termguicolors = true
   vim.o.statusline = "  n New   a Add   d Changes   s Dev   ? Help %= Ctrl-P Commands   Ctrl-] Sidebar  "
   render.setup_highlights()
+  sidebyside.setup_highlights()
 
   main = vim.api.nvim_get_current_win()
   welcome_entries = {
@@ -864,7 +887,7 @@ function M.setup()
   chat.setup({
     focus_sidebar = focus_sidebar, changes = M.changes, dev = M.dev, open = M.open, new_tab = M.new_tab,
     start_draft = start_draft, choose_base = choose_base, session_gone = show_home, palette = palette, rename = rename,
-    explore = function() M.explore("files") end,
+    explore = function() M.explore("files") end, spotlight = function() spotlight() end,
   })
   changes.setup({
     prompt = prompt_agent, back = chat.restore, focus_sidebar = focus_sidebar, edit = M.edit, quote = chat.quote,

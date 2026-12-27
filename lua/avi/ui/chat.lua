@@ -18,8 +18,13 @@ local modes = { "code", "plan", "ask" }
 local permissions = { "ask", "edits", "auto" }
 local permission_labels = { ask = "ask first", edits = "auto-edit", auto = "full auto" }
 
+local pin_window, pin_buffer, update_pin
+
 function M.setup(options)
   actions = options
+  vim.api.nvim_create_autocmd({ "BufWinEnter", "WinResized", "VimResized", "WinClosed" }, {
+    callback = function() vim.schedule(function() update_pin() end) end,
+  })
 end
 
 local function session_of(view)
@@ -38,11 +43,21 @@ end
 
 -- Rendering --------------------------------------------------------------------
 
+-- The prompt that started the session.
+local function first_prompt(view)
+  local data = client.transcripts[view.id]
+  for _, item in ipairs(data and data.items or {}) do
+    if item.type == "user" and not item.parent and vim.trim(item.text or "") ~= "" then return item end
+  end
+end
+
 local function context(view)
   local workspace = workspace_of(view)
   local width = valid(transcript_window) and vim.api.nvim_win_get_width(transcript_window) or 100
+  local pinned = view.id and first_prompt(view)
   return {
     cwd = workspace and workspace.cwd, width = width, expanded = view.expanded, children = view.children,
+    pinned = pinned and pinned.id, pin_height = view.pin_height,
   }
 end
 
@@ -194,6 +209,43 @@ local function escape(text)
   return (text:gsub("%%", "%%%%"))
 end
 
+-- The prompt that started the session is shown once, in a float that stays at
+-- the top of the transcript window however far the conversation has scrolled.
+update_pin = function()
+  local view = active
+  local item = view and view.id and valid(transcript_window)
+    and vim.api.nvim_win_get_buf(transcript_window) == view.transcript and first_prompt(view)
+  if not item then
+    if valid(pin_window) then vim.api.nvim_win_close(pin_window, true) end
+    pin_window = nil
+    return
+  end
+  local text = "📌 " .. vim.trim(item.text):gsub("%s*\n%s*", " ⏎ ")
+  if not (pin_buffer and vim.api.nvim_buf_is_valid(pin_buffer)) then pin_buffer = vim.api.nvim_create_buf(false, true) end
+  vim.api.nvim_buf_set_lines(pin_buffer, 0, -1, false, { text })
+  -- Over the first lines of the transcript window, under its header line.
+  local corner = vim.fn.win_screenpos(transcript_window)
+  local config = {
+    relative = "editor", row = corner[1] - 1 + (vim.wo[transcript_window].winbar ~= "" and 1 or 0), col = corner[2] - 1,
+    width = vim.api.nvim_win_get_width(transcript_window), height = valid(pin_window) and vim.api.nvim_win_get_height(pin_window) or 1,
+  }
+  if valid(pin_window) then
+    vim.api.nvim_win_set_config(pin_window, config)
+  else
+    config.focusable, config.style, config.zindex, config.noautocmd = false, "minimal", 10, true
+    pin_window = vim.api.nvim_open_win(pin_buffer, false, config)
+    vim.wo[pin_window].winhighlight = "Normal:AviPin,NormalFloat:AviPin"
+    vim.wo[pin_window].wrap, vim.wo[pin_window].linebreak = true, true
+  end
+  -- A long prompt wraps, up to three lines; the transcript leaves that much room for it.
+  local height = math.min(3, vim.api.nvim_win_text_height(pin_window, {}).all)
+  vim.api.nvim_win_set_height(pin_window, height)
+  if view.pin_height ~= height then
+    view.pin_height = height
+    render_all(view)
+  end
+end
+
 local function headers(view)
   local session = session_of(view)
   if not session then return end
@@ -240,7 +292,11 @@ local function headers(view)
     else
       status = "Enter sends"
     end
-    local parts = { names[mode] or "NORMAL", session.mode, permission_labels[session.permission] or session.permission, status }
+    local permission = permission_labels[session.permission] or session.permission
+    if session.next_permission then
+      permission = permission .. " → " .. (permission_labels[session.next_permission] or session.next_permission) .. " after this turn"
+    end
+    local parts = { names[mode] or "NORMAL", session.mode, permission, status }
     if #view.attachments > 0 then parts[#parts + 1] = #view.attachments .. " attached" end
     if session.queue and #session.queue > 0 then parts[#parts + 1] = #session.queue .. " queued" end
     vim.wo[composer_window].winbar = "  " .. escape(table.concat(parts, "  ·  "))
@@ -456,7 +512,7 @@ end
 local function cycle(view, field, values)
   local session = session_of(view)
   if not session then return end
-  local index = vim.fn.index(values, session[field])
+  local index = vim.fn.index(values, field == "permission" and session.next_permission or session[field])
   update_session(view, { [field] = values[(index + 1) % #values + 1] })
 end
 
@@ -787,6 +843,7 @@ local function create(key, draft)
   tmap("n", "q", function() actions.focus_sidebar() end)
   tmap("n", "gd", function() actions.changes() end, "Changes")
   tmap("n", "gs", function() actions.dev() end, "Dev server")
+  tmap("n", "gS", function() actions.spotlight() end, "Spotlight (toggle)")
 
   local function cmap(modes, key_, action, description)
     vim.keymap.set(modes, key_, action, { buffer = view.composer, desc = description })
@@ -833,6 +890,7 @@ local function create(key, draft)
   cmap({ "n" }, "<leader>@", function() mention_file(view) end, "Mention a file")
   cmap("i", "<C-g>f", function() mention_file(view) end)
   cmap("n", "<leader>s", function() actions.focus_sidebar() end, "Sidebar")
+  cmap("n", "<leader>S", function() actions.spotlight() end, "Spotlight (toggle)")
   cmap("n", "<leader>d", function() actions.changes() end, "Changes")
   cmap({ "n", "i" }, "<C-]>", function() actions.focus_sidebar() end)
   cmap("i", "<C-p>", function()
@@ -892,6 +950,7 @@ function M.close()
   active = nil
   if valid(composer_window) then vim.api.nvim_win_close(composer_window, true) end
   composer_window = nil
+  update_pin()
 end
 
 local function show(view, window)
@@ -969,6 +1028,7 @@ function M.on_transcript(id, changed)
   local view = views[id]
   if not view or view ~= active then return end
   if changed then update(view, changed) else render_all(view) end
+  update_pin()
 end
 
 function M.on_state()
@@ -999,6 +1059,8 @@ end
 
 M._views = views
 M._send = send
+M._pin = function() return valid(pin_window) and vim.api.nvim_buf_get_lines(pin_buffer, 0, -1, false)[1] or nil end
+M._pin_window = function() return pin_window end
 M._answer = answer
 
 return M

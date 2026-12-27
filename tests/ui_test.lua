@@ -90,7 +90,8 @@ function T.new_session_from_a_draft_streams_into_the_transcript()
   local id = active_id()
   settled(id)
   local text = transcript()
-  t.match("┃ hello", text)
+  t.eq("📌 hello", chat._pin(), "the first prompt is pinned")
+  t.ok(not text:find("┃ hello", 1, true), "and not repeated in the transcript")
   t.match("Hello there", text)
   t.ok(not text:find("avi-title", 1, true))
   t.match("Friendly greeting", sidebar_text())
@@ -140,7 +141,8 @@ function T.tools_expand_and_collapse_and_prompts_can_be_jumped()
   keys("]]")
   t.match("┃ ECHO second", vim.api.nvim_get_current_line())
   keys("[[")
-  t.match("┃ TOOLS", vim.api.nvim_get_current_line())
+  t.eq("", vim.api.nvim_get_current_line(), "the first prompt's place, under the pin")
+  t.eq("📌 TOOLS", chat._pin())
 end
 
 function T.approval_request_is_shown_and_answered_from_the_picker()
@@ -318,7 +320,7 @@ function T.reopening_shows_the_saved_conversation()
   avi.open(id)
   vim.wait(200)
   t.match("Hello there", transcript())
-  t.match("┃ hello", transcript())
+  t.eq("📌 hello", chat._pin())
 end
 
 -- Regression tests from review ---------------------------------------------------
@@ -770,6 +772,27 @@ function T.slash_model_accepts_a_custom_model_of_another_agent()
   t.eq("codex", draft.provider)
 end
 
+function T.deleting_a_project_offers_to_delete_its_hidden_archived_workspaces()
+  setup()
+  local id = client.call("project_create", { directory = t.repo(), name = "Old work" }).project
+  local started_session = client.call("start", { project = id, text = "ECHO hi" })
+  client.poll()
+  settled(started_session.session)
+  client.call("archive", { workspace = started_session.workspace })
+  client.poll()
+  vim.api.nvim_set_current_win(sidebar.window)
+  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  keys("D")
+  t.match("1 archived workspace", vim.inspect(vim.api.nvim_win_get_config(0).title), "the question says what goes with it")
+  keys("n")
+  t.ok(client.state.projects[id], "declining keeps the project")
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("D")
+  keys("y")
+  t.wait(function() return client.state.projects[id] == nil end, 3000, "the project is deleted")
+  t.eq(nil, client.state.workspaces[started_session.workspace])
+end
+
 function T.slash_model_and_effort_change_one_setting_each()
   setup()
   avi.new_session()
@@ -831,7 +854,9 @@ function T.spotlight_shows_main_checkout_changes_and_ways_to_resolve_them()
   local text = buffer_text(vim.api.nvim_get_current_buf())
   t.match("Your main checkout has uncommitted changes", text)
   t.match(" M src/app.lua", text)
-  t.match("%+local a = 2", text, "the diff is shown")
+  t.match("1 %- local a = 1 +│ +1 %+ local a = 2", text, "the old and new lines sit side by side")
+  t.match("2   return a +│ +2   return a", text, "with unchanged lines on both sides")
+  t.match(" src/app.lua   %+1 −1", text)
   t.eq(nil, (client.state.spotlights or {})[repo], "nothing happens until a choice is made")
   keys("q")
   t.eq(chat.active().transcript, vim.api.nvim_get_current_buf(), "q goes back to the conversation")
@@ -914,6 +939,57 @@ function T.avi_opens_on_a_welcome_screen_with_working_keys()
   keys("<CR>")
   t.wait(function() return chat.active() and chat.active().draft end, 3000, "p picks a project for a new session")
   t.eq(client.state.workspaces[session(id).workspace].project, chat.active().draft.project)
+end
+
+function T.the_first_prompt_is_pinned_to_the_top_of_the_transcript()
+  setup()
+  avi.new_session()
+  t.eq(nil, chat._pin(), "a draft has nothing to pin")
+  send("ECHO first\nwith two lines")
+  local id = active_id()
+  settled(id)
+  send("ECHO second")
+  settled(id)
+  t.wait(function() return chat._pin() end, 3000, "the pin appears")
+  t.eq("📌 ECHO first ⏎ with two lines", chat._pin(), "it stays the first prompt")
+  local text = transcript()
+  t.ok(not text:find("┃ ECHO first", 1, true), "the first prompt is shown only by the pin")
+  t.match("┃ ECHO second", text, "later prompts are in the transcript")
+  local window = chat.windows()
+  t.eq(vim.fn.screenpos(window, vim.fn.line("w0", window), 1).row, vim.fn.win_screenpos(chat._pin_window())[1],
+    "the pin sits on the first line under the header")
+  avi.changes()
+  t.wait(function() return chat._pin() == nil end, 3000, "it is hidden while another view covers the transcript")
+  chat.restore()
+  t.wait(function() return chat._pin() end, 3000, "and comes back with the conversation")
+  avi._show_home()
+  t.wait(function() return chat._pin() == nil end, 3000, "it goes away with the conversation")
+end
+
+function T.side_by_side_diff_pairs_removed_and_added_lines()
+  local sidebyside = require("avi.ui.sidebyside")
+  local files = sidebyside.parse({
+    "diff --git a/a.txt b/a.txt", "index 1..2 100644", "--- a/a.txt", "+++ b/a.txt",
+    "@@ -3,4 +3,5 @@ function x()", " keep", "-old one", "-old two", "+new one", "+new two", "+new three", " tail",
+    "diff --git a/b.bin b/b.bin", "Binary files a/b.bin and b/b.bin differ",
+  })
+  t.eq(2, #files)
+  t.eq({ 3, 2 }, { files[1].added, files[1].deleted })
+  local rows = files[1].hunks[1].rows
+  t.eq({ 3, "keep", 3, "keep" }, rows[1])
+  t.eq({ 4, "old one", 4, "new one", changed = true }, rows[2])
+  t.eq({ 5, "old two", 5, "new two", changed = true }, rows[3])
+  t.eq({ nil, nil, 6, "new three", changed = true }, rows[4])
+  t.eq({ 6, "tail", 7, "tail" }, rows[5])
+  t.eq("Binary file, not shown", files[2].note)
+  local lines, marks = sidebyside.render({
+    "diff --git a/a.txt b/a.txt", "@@ -1 +1 @@", "-" .. string.rep("x", 200), "+short",
+  }, 80)
+  for _, line in ipairs(lines) do t.ok(vim.fn.strdisplaywidth(line) <= 80, "no line is wider than the window") end
+  t.match("›", lines[3], "a long line is cut, with a mark")
+  local groups = {}
+  for _, mark in ipairs(marks) do groups[mark[4]] = true end
+  t.ok(groups.AviDiffAdd and groups.AviDiffDel, "added and removed cells are highlighted")
 end
 
 return T
