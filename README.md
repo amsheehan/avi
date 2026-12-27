@@ -194,20 +194,28 @@ UTF-8 text is inlined per send, and other files are passed by path.
 ## Changes, commits and pull requests
 
 `d` (or `gd`, `<Leader>d`) shows everything the workspace changed since its
-base branch, committed or not, as a file list above one diff.
+base branch, committed or not, in a large floating pane: a tree of the changed
+files on the left, the selected file's diff on the right. Moving through the
+tree changes the diff. Going to another pane closes it.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | On a file: jump to its diff. On a diff line: open the file there. |
-| `]f` / `[f` | Next / previous file. |
+| `j` / `k` | In the tree: next / previous file. |
+| `]f` / `[f` | Next / previous file, from either side. |
+| `Tab` | Switch between the tree and the diff. |
+| `Enter` | In the tree: go to the diff. On a diff line: open the file there. |
+| `e` | Open the file, from either side. |
+| `Ctrl-D` / `Ctrl-U` | Scroll the diff, from either side. |
+| `t` | Switch between unified and side by side. Side by side cuts long lines. |
 | `b` | Switch between all changes since the base and uncommitted changes only. |
 | `c` | Commit everything, with your message or the agent's. |
-| `x` | Discard uncommitted changes to the file under the cursor. |
+| `x` | Discard uncommitted changes to the selected file. |
 | `P` | Push the branch. |
 | `p` | Pull request: ask the agent to create or merge it, or open it. |
 | `S` | Ask the agent to merge the latest base branch and fix conflicts. |
 | `gq` (Visual) | Quote the selected diff lines, with file and line, into the composer. |
-| `q` | Back to the conversation. |
+| `r` | Refresh. |
+| `q`, `Esc` | Close, back to where you were. |
 
 In a managed worktree the agent commits its work at the end of each turn
 (set `autosave` to `"push"` to also push, or `"off"`). avi never commits in
