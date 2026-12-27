@@ -10,6 +10,10 @@ local efforts = {
   codex = { "none", "minimal", "low", "medium", "high", "xhigh" },
 }
 
+function M.is_effort(provider, effort)
+  return vim.tbl_contains(efforts[provider] or {}, effort)
+end
+
 -- Ask for an effort; callback(effort), "" for the CLI's default. `details` is
 -- the model's catalog entry, when known.
 function M.choose_effort(provider, details, callback)

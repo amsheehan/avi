@@ -445,7 +445,7 @@ function T.queue_picker_does_not_resurrect_a_message_that_was_already_sent()
   t.eq(2, #session(id).queue)
   chat.focus_composer()
   vim.cmd.stopinsert()
-  keys("\\q")
+  keys("<Space>q")
   vim.wait(100)
   t.match("2%. ECHO three", buffer_text(vim.api.nvim_get_current_buf()))
   t.write(fake .. "/release", "1")
@@ -524,6 +524,36 @@ function T.clear_from_insert_mode_opens_a_usable_picker()
   t.wait(function() return chat.active() and chat.active().id and chat.active().id ~= id end, 3000,
     "picking the first entry starts a fresh session")
   t.eq(session(id).workspace, session(chat.active().id).workspace)
+end
+
+function T.model_and_effort_can_be_typed_with_a_value()
+  setup()
+  avi.new_session()
+  send("/model opus")
+  t.ok(chat.active().draft, "a command does not start the draft")
+  t.eq("opus", chat.active().draft.model)
+  t.eq("", buffer_text(chat.active().composer))
+  send("ECHO a")
+  local id = active_id()
+  settled(id)
+  t.eq("opus", session(id).model)
+  send("/effort high")
+  t.eq("high", session(id).effort)
+  send("/model sonnet")
+  t.eq("sonnet", session(id).model)
+  t.eq("", session(id).effort, "another model starts at its default effort")
+  send("/model default")
+  t.eq("", session(id).model)
+  send("/effort high")
+  t.ok(not transcript():find("/model", 1, true), "commands are not sent to the agent")
+
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  send("/effort hihg")
+  t.eq("high", session(id).effort, "a typo changes nothing")
+  t.match("Unknown effort: hihg", messages[1])
+  t.eq("/effort hihg", buffer_text(chat.active().composer), "and can be corrected")
 end
 
 function T.declining_to_discard_keeps_the_session_open()
@@ -629,7 +659,7 @@ function T.renaming_from_the_composer_names_the_session_and_its_workspace()
   answer_input("  My own name ")
   chat.focus_composer()
   vim.cmd.stopinsert()
-  keys("\\r")
+  keys("<Space>r")
   t.wait(function() return session(id).name == "My own name" end, 3000, "the session takes the new name")
   t.eq("My own name", client.state.workspaces[session(id).workspace].name, "a lone session names its workspace too")
   t.wait(function()
@@ -817,7 +847,7 @@ function T.slash_model_and_effort_change_one_setting_each()
   t.eq(1, #vim.tbl_filter(function(item) return item.type == "user" end, client.transcripts[id].items),
     "neither command is sent to the agent")
   -- Ctrl-G m reaches the full picker from Insert mode.
-  t.match("Agent, model", vim.inspect(vim.fn.maparg("\\m", "n", false, true).desc))
+  t.match("Agent, model", vim.inspect(vim.fn.maparg("<Space>m", "n", false, true).desc))
   t.ok(vim.fn.maparg("<C-g>m", "i") ~= "", "Ctrl-G m is mapped in Insert mode")
 end
 

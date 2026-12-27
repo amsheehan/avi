@@ -346,6 +346,17 @@ local function pick_effort(view)
   end)
 end
 
+-- `/model opus`, `/effort high`: the same without a list. "default" is the CLI's own.
+local function set_directly(view, command, value)
+  if value == "default" then
+    value = ""
+  elseif command == "effort" and not models.is_effort(session_of(view).provider, value) then
+    return notify_error("Unknown effort: " .. value .. ". Send /effort to choose from a list.")
+  end
+  local fields = command == "model" and { model = value, effort = "" } or { effort = value }
+  if update_session(view, fields) then set_composer(view, "") end
+end
+
 local commands = {
   { name = "/model", description = "Pick another model, of any agent", run = pick_model },
   { name = "/effort", description = "Pick another effort", run = pick_effort },
@@ -381,6 +392,8 @@ local function send(view, steer)
     end
     return
   end
+  local name, value = vim.trim(text):match("^/(%l+)%s+(%S+)$")
+  if name == "model" or name == "effort" then return set_directly(view, name, value) end
   for _, command in ipairs(commands_for(view)) do
     if vim.trim(text) == command.name then
       set_composer(view, "")

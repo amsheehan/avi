@@ -156,7 +156,7 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `<Leader>i` | Interrupt. |
 | `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. Leader keys work in Normal mode; in Insert mode use `Ctrl-G m`. |
 | `/` | Typed first, lists the slash commands. Keep typing to narrow the list, `Up` / `Down` to move, `Tab` to complete, `Enter` to run. |
-| `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the models of every installed agent and switches agent when needed; type to filter. |
+| `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the models of every installed agent and switches agent when needed; type to filter. Add a value to skip the list and stay with the current agent: `/model opus`, `/effort high`, `/model default`. |
 | `<Leader>q` | Queued messages: edit, send now, reorder, remove. |
 | `<Leader>h`, `Up` / `Down` | Earlier prompts: a list, or one at a time. The arrows step through them from the first and last line of the composer, and `Down` past the newest brings back what you were typing. |
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |
@@ -164,7 +164,7 @@ call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`).
 | `<Leader>f` / `<Leader>F` / `<Leader>p` | Attach a file / remove one / paste files or a screenshot from the clipboard. In Insert mode, `Ctrl-V` pastes the same way. The terminal's own paste (`Cmd-V`) can only deliver text, so it cannot paste an image. |
 | `/clear` | Start a fresh session in the same workspace. |
 
-The default leader key is backslash.
+The leader key is Space (in Normal mode).
 
 **Requests.** When the agent needs you, the sidebar shows `?` and the
 transcript shows what it wants. `<Leader>a` opens the choices: allow once,
