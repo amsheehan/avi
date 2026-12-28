@@ -77,7 +77,7 @@ end
 -- Needs the address's lock.
 local function launch(address, directory, args)
   local function answers() return M.running(address) end
-  if answers() then return address end
+  if answers() then return address, nil, true end
   -- A second IDE behind one that hangs would put its unsaved work out of reach.
   if alive(address) then return nil, "The IDE is not answering." end
   os.remove(address)
@@ -97,7 +97,9 @@ local function launch(address, directory, args)
 end
 
 -- Start the IDE for a directory, or find the one it has. `arrival` becomes
--- AviIde.state there. Its startup finishes once a screen attaches.
+-- AviIde.state there. Its startup finishes once a screen attaches. Returns its
+-- address and, third, whether it was already running, and so was told nothing;
+-- or nil and why.
 function M.start(directory, arrival)
   local address, err = M.address(directory)
   if not address then return nil, err end
@@ -111,14 +113,14 @@ function M.start(directory, arrival)
   -- system drops this lock by itself if avi dies.
   local lock = vim.uv.fs_open(address .. ".lock", "a", 384)
   if not lock then return nil, "The IDE did not start." end
-  local started
+  local started, found
   if wait(10000, function() return ffi.C.flock(lock, EXCLUSIVE_NOW) == 0 end) then
-    started, err = launch(address, directory, args)
+    started, err, found = launch(address, directory, args)
   else
     err = "The IDE did not start."
   end
   vim.uv.fs_close(lock)
-  return started, err
+  return started, err, found
 end
 
 -- The files with unsaved edits, or nil when the IDE does not answer.

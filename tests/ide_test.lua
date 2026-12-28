@@ -530,6 +530,28 @@ function T.an_ide_that_does_not_take_the_arrival_leaves_avi_on_screen()
   refused(ui, listen(ui), "The IDE for " .. vim.fs.basename(ui.repo) .. " is not answering.")
 end
 
+-- It can be too busy for avi's first question and answer the next ones.
+function T.an_ide_that_answers_late_is_still_told_where_avi_is()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  to_avi(ui)
+  server.lua("AviIde.state.ui = '/nonexistent'")
+  ui.lua([[
+    local ide = require("avi.ide")
+    local call = ide.call
+    ide.call = function() ide.call = call end
+  ]])
+  to_ide(ui)
+  t.eq(ui.lua("return vim.v.servername"), server.lua("return AviIde.state.ui"))
+end
+
+-- The demo would replace the transition, and with it what was to follow.
+function T.the_dither_demo_does_not_cancel_a_switch()
+  local ui = helpers.avi()
+  ui.lua("vim.schedule(function() require('avi').ide(); vim.cmd.AviDither() end)")
+  t.wait(function() return ui.on() == "ide" end, 5000, "the IDE never took the screen")
+end
+
 -- avi can end between starting an IDE and showing it.
 function T.an_ide_that_was_started_but_never_shown_is_no_obstacle()
   helpers.isolate()

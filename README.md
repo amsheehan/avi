@@ -302,9 +302,10 @@ open as normal Neovim buffers, so you can edit alongside the agent.
 
 ## IDE mode
 
-`<Leader>;` (Space, then `;`) switches the whole screen from avi to your own
-Neovim, and the same key there switches back. Leader keys need Normal mode on
-both sides; from the composer's Insert mode use `Ctrl-G ;`.
+`<Leader>;` switches the whole screen from avi to your own Neovim, and the same
+key there switches back. In avi, Leader is Space; in your Neovim it is the one
+your configuration sets (`\` when it sets none). Leader keys need Normal mode
+on both sides; from the composer's Insert mode use `Ctrl-G ;`.
 
 The IDE opens on the worktree of the workspace you are pointing at: the one
 under the cursor in the sidebar, otherwise the open session's. On a project's

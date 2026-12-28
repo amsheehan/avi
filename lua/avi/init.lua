@@ -209,11 +209,11 @@ local function prepare_ide(directory, arrival)
   if not address then return nil, err end
   -- One that no screen ever showed still waits to start up, and would do so
   -- with what it was told then. There is no work in it to lose.
-  local started_up = ide.call(address, "luaeval('AviIde and 1 or 0')")
-  if started_up == "0" then ide.stop(address) end
-  address, err = ide.start(directory, arrival)
+  if ide.call(address, "luaeval('AviIde and 1 or 0')") == "0" then ide.stop(address) end
+  local running
+  address, err, running = ide.start(directory, arrival)
   if not address then return nil, err end
-  if started_up ~= "1" then return address end
+  if not running then return address end
   local answer = ide.send(address, "arrive", arrival)
   if answer == "ok" then return address end
   return nil, "The IDE for " .. vim.fs.basename(directory)
@@ -1059,7 +1059,9 @@ function M.setup()
     AviSessions = focus_sidebar, AviNew = function() M.new_session() end, AviAdd = function() M.new_tab() end,
     AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviCommands = palette,
     AviHelp = help, AviFiles = function() M.explore("files") end, AviGrep = function() M.explore("text") end,
-    AviTerminal = function() M.terminal() end, AviDither = dither.demo, AviIde = function() M.ide() end,
+    AviTerminal = function() M.terminal() end, AviIde = function() M.ide() end,
+    -- During a switch the demo would replace the transition, and the switch with it.
+    AviDither = function() if not hidden then dither.demo() end end,
     AviStopDev = function()
       local workspace = current_workspace()
       if workspace then call("dev", { workspace = workspace.id, action = "stop" }) end
