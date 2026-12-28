@@ -203,10 +203,11 @@ local diff_command = {
 }
 
 -- Unified diff for the same comparison as M.changes, untracked files included.
-function M.diff(directory, base, path)
+-- `from` is the old name of a renamed `path`; without it the file looks new.
+function M.diff(directory, base, path, from)
   local ref = M.compare_ref(directory, base)
   local args = vim.list_extend(vim.list_extend({}, diff_command), { "-M", ref })
-  if path then vim.list_extend(args, { "--", literal(path) }) end
+  if path then vim.list_extend(args, { "--", literal(path), from and literal(from) }) end
   local parts = { M.run(directory, args).stdout }
   local untracked = M.run(directory, vim.list_extend({ "ls-files", "--others", "--exclude-standard", "-z" },
     path and { "--", literal(path) } or {}))

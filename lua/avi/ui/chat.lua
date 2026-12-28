@@ -327,9 +327,9 @@ local function headers(view)
       status = paint("AviWarn", (request.kind == "approval" and "Approval needed" or request.kind == "plan" and "Plan review"
         or "Question") .. " (<Leader>a)")
     elseif session.agent == "active" then
-      status = paint("AviInfo", "Working") .. paint("AviDim", " · Enter queues · <Leader>Enter steers")
+      status = paint("AviInfo", "Working")
     elseif workspace and workspace.status == "preparing" then
-      status = paint("AviInfo", "Preparing") .. paint("AviDim", " · Enter queues")
+      status = paint("AviInfo", "Preparing")
     else
       status = paint("AviDim", "Enter sends")
     end
