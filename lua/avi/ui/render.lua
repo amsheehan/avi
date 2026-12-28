@@ -15,6 +15,7 @@ function M.setup_highlights()
     vim.api.nvim_set_hl(0, name, { link = link, default = true })
   end
   vim.api.nvim_set_hl(0, "AviBold", { bold = true, default = true })
+  vim.api.nvim_set_hl(0, "AviNoCursor", { blend = 100, nocombine = true, default = true })
   -- Your own messages: bold, on a band of background, so they stand apart from the agent's.
   local identifier = vim.api.nvim_get_hl(0, { name = "Identifier", link = false })
   vim.api.nvim_set_hl(0, "AviUser", { fg = identifier.fg, bold = true, default = true })

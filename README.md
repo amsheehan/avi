@@ -114,7 +114,8 @@ chatgpt.com or claude.ai.
 **Dot** opens the conversation with your ChatGPT Dot. It is Codex's own
 screen, so its keys are Codex's, except that `Ctrl-C` and `Ctrl-]` return to
 the sidebar. It needs tmux and a Codex with the Dot screen (0.180.0 has it),
-signed in with ChatGPT; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
+signed in with ChatGPT. avi starts it in the background when avi itself starts,
+so that it is ready when you open it; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
 
 ## The sidebar
 
@@ -150,6 +151,7 @@ once the server accepts connections.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `Enter` | Move, open. |
+| Hold `Cmd` | Number the sessions and agents on screen; `Cmd` and a number opens that one. See below. |
 | `Enter` on an agent count | Fold or unfold the session's delegated work. |
 | `gA` | Pick an agent in the session under the cursor. |
 | `n` | New session in the project under the cursor, or a new chat on ChatGPT or Claude. |
@@ -173,6 +175,28 @@ any mode); it also lists every session. `Ctrl-F` opens the pane for looking
 around the code, from the same places. `Ctrl-\` shows and hides a floating
 terminal, from anywhere. `Ctrl-]` returns to the sidebar.
 `Ctrl-Z` suspends avi.
+
+**Jumping by number.** While you hold `Cmd` in the sidebar, the first nine
+sessions and agents on screen show a number, whichever project they are in.
+This needs avi to run on your Mac, not over SSH. Terminals also keep `Cmd-1`
+to `Cmd-9` for their own tabs, so yours has to send `Alt` and the number
+instead. In Ghostty, add this to the configuration file and reload it with
+`Cmd-Shift-,`; those keys then no longer switch Ghostty's tabs:
+
+```
+keybind = super+digit_1=esc:1
+keybind = super+digit_2=esc:2
+keybind = super+digit_3=esc:3
+keybind = super+digit_4=esc:4
+keybind = super+digit_5=esc:5
+keybind = super+digit_6=esc:6
+keybind = super+digit_7=esc:7
+keybind = super+digit_8=esc:8
+keybind = super+digit_9=esc:9
+```
+
+`Alt` and a number does the same without any setup, if your terminal sends
+`Alt`.
 
 Archiving refuses to discard uncommitted work unless you confirm. A branch
 is deleted with its worktree only when avi created it and it has no commits

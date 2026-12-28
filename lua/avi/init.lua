@@ -7,6 +7,7 @@ local changes = require("avi.ui.changes")
 local chat = require("avi.ui.chat")
 local chats = require("avi.ui.chats")
 local client = require("avi.client")
+local command_key = require("avi.command_key")
 local cloud = require("avi.cloud")
 local config = require("avi.config")
 local dot = require("avi.ui.dot")
@@ -54,6 +55,15 @@ local function focus_sidebar()
     vim.api.nvim_set_current_win(sidebar_window)
     sidebar.draw()
   end
+end
+
+-- Number the sessions while Cmd is held, with the cursor in the sidebar.
+local function watch_command_key()
+  if focused and vim.api.nvim_get_current_win() == sidebar_window and #vim.api.nvim_list_uis() > 0 then
+    return command_key.start(sidebar.show_numbers)
+  end
+  command_key.stop()
+  sidebar.show_numbers(false)
 end
 
 local function draw_home()
@@ -220,6 +230,13 @@ local function open_row()
   if row.session then return M.open(row.session, row.agent) end
   if row.workspace then return open_workspace(row.workspace) end
   if row.project then return M.new_session() end
+end
+
+local function open_number(number)
+  local row = sidebar.numbered()[number]
+  if not row then return end
+  vim.api.nvim_win_set_cursor(sidebar_window, { row, 0 })
+  open_row()
 end
 
 local function pick_agent()
@@ -758,6 +775,7 @@ local help_lines = {
   "  Enter       open; on a project heading, start a session in it",
   "  Enter       on ChatGPT or Claude, list its chats; on Dot, open it",
   "  Enter       on an agent count, fold or unfold delegated work",
+  "  Cmd         hold to number the sessions; with a number, open that one",
   "  gA          jump to a delegated agent",
   "  n           new session; on ChatGPT or Claude, a new chat",
   "  a           add a chat or terminal to the workspace",
@@ -1199,6 +1217,14 @@ function M.setup()
   map("<Up>", function() sidebar.move(-1, vim.v.count1) end)
   map("<CR>", open_row)
   map("l", open_row)
+  -- Terminals keep Cmd-1 for their tabs; one set up for avi sends Alt-1 for it.
+  -- Elsewhere Alt-1 would leave Insert mode and start a count.
+  for number = 1, 9 do
+    for _, key in ipairs({ "<M-" .. number .. ">", "<D-" .. number .. ">" }) do
+      map(key, function() open_number(number) end)
+      vim.keymap.set({ "n", "x", "i" }, key, "<Nop>")
+    end
+  end
   map("gA", pick_agent)
   -- Moving right from the sidebar lands in the composer, not the transcript above it.
   for _, key in ipairs({ "<C-w>l", "<C-w><C-l>", "<C-w>w", "<C-w><C-w>" }) do
@@ -1241,9 +1267,16 @@ function M.setup()
 
   vim.api.nvim_create_autocmd("FocusGained", { callback = function()
     focused = true
+    watch_command_key()
     on_state()
   end })
-  vim.api.nvim_create_autocmd("FocusLost", { callback = function() focused = false end })
+  vim.api.nvim_create_autocmd("FocusLost", { callback = function()
+    focused = false
+    watch_command_key()
+  end })
+  vim.api.nvim_create_autocmd({ "WinEnter", "VimResume" }, { callback = watch_command_key })
+  vim.api.nvim_create_autocmd({ "VimSuspend", "VimLeavePre" }, { callback = command_key.stop })
+  vim.api.nvim_create_autocmd("WinScrolled", { pattern = tostring(sidebar_window), callback = sidebar.on_scroll })
   -- Unlike 'clipboard', this leaves the clipboard alone when text is deleted.
   vim.api.nvim_create_autocmd("TextYankPost", { callback = function()
     local event = vim.v.event
@@ -1266,6 +1299,7 @@ function M.setup()
   client.start_polling()
   if vim.env.AVI_CLOUD then M.quit_when_idle() end
   sidebar.draw()
+  dot.start() -- so that it is there when it is opened
   if client.stale then
     vim.notify("avi was updated. The background process keeps the old version until its current work finishes; restart avi then.")
   end

@@ -26,6 +26,7 @@ local function setup(settings)
   vim.env.AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex"
   vim.env.FAKE_CLAUDE_DIR = fake
   vim.env.AVI_SOCKET = "avi-test-" .. vim.fn.getpid()
+  t.defer(function() require("avi.tmux").run({ "kill-server" }) end)
   t.write(vim.env.AVI_CONFIG, vim.json.encode(vim.tbl_extend("force", { dev_autostart = false, notify = false }, settings or {})))
   local repo = t.repo({ ["src/app.lua"] = "local a = 1\nreturn a\n" })
   vim.env.AVI_WORKSPACE = repo
@@ -506,6 +507,41 @@ function T.an_open_agent_is_marked_instead_of_its_session()
   t.match("^   +└ ", lines[1])
   t.eq(1, #names)
   t.ok(vim.endswith(lines[1], " " .. names[1]), "the agent's label is coloured, not its icon")
+end
+
+function T.the_block_cursor_does_not_cover_the_open_sessions_bar()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  local second = client.call("start", { directory = repo, text = "ECHO two" })
+  settled(second.session)
+  avi.open(first.session)
+  local usual = vim.o.guicursor
+  local function hidden() return vim.o.guicursor:find("AviNoCursor", 1, true) ~= nil end
+  local function to_session(id)
+    to_row(function(row) return row.session == id end)
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = sidebar.buffer })
+  end
+  sidebar.draw(first.session)
+  t.ok(not hidden(), "the cursor is in the chat")
+  vim.api.nvim_set_current_win(sidebar.window)
+  t.ok(hidden(), "on the open session")
+  to_session(second.session)
+  t.eq(usual, vim.o.guicursor, "on another session")
+  to_session(first.session)
+  t.ok(hidden(), "back on the open session")
+  sidebar.selected = second.session
+  sidebar.draw()
+  t.eq(usual, vim.o.guicursor, "another session was opened")
+  sidebar.selected = first.session
+  sidebar.draw()
+  t.ok(hidden())
+  vim.api.nvim_set_current_win((chat.windows()))
+  t.eq(usual, vim.o.guicursor, "every other window has its cursor")
+  t.defer(function() vim.o.guicursor = usual end)
+  vim.o.guicursor = ""
+  vim.api.nvim_set_current_win(sidebar.window)
+  t.eq("", vim.o.guicursor, "Neovim would not bring the cursor back")
 end
 
 function T.the_open_chats_row_is_marked()
@@ -1410,6 +1446,114 @@ function T.slash_model_and_effort_change_one_setting_each()
   -- Ctrl-G m reaches the full picker from Insert mode.
   t.match("Agent, model", vim.inspect(vim.fn.maparg("<Space>m", "n", false, true).desc))
   t.ok(vim.fn.maparg("<C-g>m", "i") ~= "", "Ctrl-G m is mapped in Insert mode")
+end
+
+-- The numbers shown in the sidebar, as { row = "text at the right edge" }.
+local function shown_numbers()
+  local found = {}
+  local namespace = vim.api.nvim_get_namespaces()["avi-sidebar-numbers"]
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(sidebar.buffer, namespace, 0, -1, { details = true })) do
+    local text, column = mark[4].virt_text[1][1], mark[4].virt_text_win_col
+    t.eq(vim.api.nvim_win_get_width(sidebar.window) - 1, column + #text, "it ends where the times end")
+    found[mark[2] + 1] = vim.trim(text)
+  end
+  return found
+end
+
+-- A list with a pin, two projects, a workspace with two sessions, and agents.
+local function many_sessions(extra)
+  local state = client.state
+  state.projects = { a = { id = "a", name = "a", dir = "/a" }, b = { id = "b", name = "b", dir = "/b" } }
+  state.workspaces, state.sessions = {}, {}
+  local function add(project, workspace, id, fields)
+    state.workspaces[workspace] = state.workspaces[workspace]
+      or { id = workspace, slug = workspace, managed = true, project = project, name = workspace, created_at = 1 }
+    state.sessions[id] = vim.tbl_extend("force",
+      { id = id, name = id, workspace = workspace, requests = {}, queue = {}, created_at = 1 }, fields or {})
+  end
+  add("a", "w1", "one", { agent = "active", delegates = {
+    { id = "x", label = "Agent x", depth = 0, status = "running" },
+    { id = "y", label = "Agent y", depth = 0, status = "done", last = true },
+  } })
+  add("a", "w2", "two")
+  add("a", "w2", "three", { created_at = 2 })
+  add("b", "w3", "pin", { pinned_at = 1 })
+  add("b", "w4", "four")
+  for index = 1, extra or 0 do add("b", "z" .. index, ("more%02d"):format(index)) end
+  sidebar.draw()
+end
+
+local function numbered()
+  local found = {}
+  for index, row in ipairs(sidebar.numbered()) do
+    local entry = sidebar.rows()[row]
+    found[index] = entry.session .. (entry.agent and "/" .. entry.agent or "")
+  end
+  return found
+end
+
+function T.sessions_and_agents_on_screen_are_numbered_from_the_top()
+  setup()
+  many_sessions()
+  t.eq({ "pin", "one", "one/x", "one/y", "two", "three", "four" }, numbered())
+  t.eq({}, shown_numbers(), "nothing is shown until asked for")
+
+  sidebar.show_numbers(true)
+  local expected = {}
+  for index, row in ipairs(sidebar.numbered()) do expected[row] = tostring(index) end
+  t.eq(expected, shown_numbers())
+  sidebar.draw()
+  t.eq(expected, shown_numbers(), "a redraw keeps them")
+  client.state.sessions.pin.pinned_at = nil
+  sidebar.draw()
+  t.eq({ "one", "one/x", "one/y", "two", "three", "pin", "four" }, numbered(), "they follow the list")
+  t.eq(7, vim.tbl_count(shown_numbers()))
+  sidebar.show_numbers(false)
+  t.eq({}, shown_numbers())
+end
+
+function T.only_nine_sessions_on_screen_are_numbered()
+  setup()
+  many_sessions(40)
+  t.eq(9, #sidebar.numbered())
+  vim.api.nvim_set_current_win(sidebar.window)
+  sidebar.show_numbers(true)
+  keys("G")
+  vim.cmd("redraw")
+  local top = vim.fn.line("w0", sidebar.window)
+  t.ok(top > 1, "the list scrolled")
+  local rows = sidebar.numbered()
+  t.ok(rows[1] >= top, "rows above the window have no number")
+  t.eq(9, #rows)
+  vim.api.nvim_exec_autocmds("WinScrolled", { pattern = tostring(sidebar.window) })
+  t.eq("1", shown_numbers()[rows[1]], "scrolling numbers the list again")
+end
+
+function T.alt_and_a_number_opens_that_session_from_the_sidebar()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  local second = client.call("start", { directory = repo, text = "ECHO two" })
+  settled(second.session)
+  client.poll()
+  vim.api.nvim_set_current_win(sidebar.window)
+  sidebar.draw()
+  local order = numbered()
+  t.eq(2, #order)
+  keys("<M-9>")
+  t.eq(sidebar.window, vim.api.nvim_get_current_win(), "a number without a session does nothing")
+  keys("<M-2>")
+  t.eq(order[2], active_id())
+  t.eq(order[2], sidebar.current().session, "the cursor is on the opened session")
+  vim.api.nvim_set_current_win(sidebar.window)
+  order = numbered()
+  keys("<D-1>")
+  t.eq(order[1], active_id())
+
+  -- Outside the sidebar the keys do nothing, rather than what Esc and 1 would.
+  chat.focus_composer()
+  keys("ia<M-1>b<Esc>")
+  t.eq("ab", buffer_text(chat.active().composer))
 end
 
 function T.moving_right_from_the_sidebar_lands_in_the_composer()
