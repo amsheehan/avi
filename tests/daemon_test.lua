@@ -712,27 +712,94 @@ function T.terminal_sessions_run_in_tmux()
   t.ok(session(started.session), "the conversation is kept")
 end
 
-function T.archiving_or_deleting_a_workspace_ends_its_floating_terminals()
+-- Floating terminals: shells of a project, with what they run.
+local function floating(directory, number)
+  local tmux, floats = require("avi.tmux"), require("avi.floats")
+  local name = floats.session(floats.name(directory), number)
+  t.ok(tmux.create(name, directory, { "/bin/sh" }))
+  return {
+    name = name,
+    type = function(...) tmux.run({ "send-keys", "-t", "=" .. name .. ":", ... }) end,
+    live = function() return tmux.sessions()[name] ~= nil end,
+  }
+end
+
+-- What a UI is told once the daemon has looked again.
+local function terminals(project)
+  for _ = 1, 5 do daemon.tick() end
+  vim.wait(300)
+  return (call("poll", {}).terminals or {})[project]
+end
+
+local function shows(project, expected)
+  local found
+  t.wait(function()
+    found = terminals(project)
+    return vim.deep_equal(found, expected)
+  end, 6000, "expected " .. vim.inspect(expected))
+end
+
+local function floating_setup()
   if vim.fn.executable("tmux") ~= 1 then return end
   setup()
-  local tmux = require("avi.tmux")
-  t.defer(function() tmux.run({ "kill-server" }) end)
+  t.defer(function() require("avi.tmux").run({ "kill-server" }) end)
+  return true
+end
+
+function T.the_ui_is_told_which_floating_terminals_run_something()
+  if not floating_setup() then return end
   local repo = t.repo()
-  t.ok(tmux.create("float-main", repo, { "sleep", "300" }))
+  local id = call("project_create", { directory = repo }).project
+  local one, two, ten = floating(repo, 1), floating(repo, 2), floating(repo, 10)
+  one.type("sleep 301", "Enter")
+  ten.type("/bin/sleep 302 &", "Enter")
+  shows(id, { { number = 1, command = "sleep 301" }, { number = 10, command = "sleep 302" } })
+  local rev = call("poll", {}).rev
+  terminals(id)
+  t.eq(rev, call("poll", {}).rev, "nothing changed, so there is nothing to redraw")
+  two.type("sleep 303", "Enter")
+  one.type("C-c")
+  shows(id, { { number = 2, command = "sleep 303" }, { number = 10, command = "sleep 302" } })
+  daemon.shutdown()
+  t.ok(not (t.read(vim.env.AVI_STATE_DIR .. "/state.json") or ""):find("sleep 30", 1, true), "commands are not written to disk")
+  two.type("C-c")
+  ten.type("kill %1", "Enter")
+  shows(id, nil)
+end
+
+function T.the_command_in_front_is_shown_before_one_in_the_background()
+  if not floating_setup() then return end
+  local repo = t.repo()
+  local id = call("project_create", { directory = repo }).project
+  local one = floating(repo, 1)
+  one.type("sleep 301 &", "Enter")
+  one.type("sleep 302", "Enter")
+  shows(id, { { number = 1, command = "sleep 302" } })
+end
+
+function T.deleting_a_project_ends_its_floating_terminals_and_no_others()
+  if not floating_setup() then return end
+  local repo, other = t.repo(), t.repo()
+  local id = call("project_create", { directory = repo }).project
+  local twin = call("project_create", { directory = repo, name = "Twin" }).project
+  call("project_create", { directory = other })
+  local one, twelve, foreign = floating(repo, 1), floating(repo, 12), floating(other, 1)
+  call("project_delete", { project = twin })
+  t.ok(one.live() and twelve.live(), "another project in the same folder still has them")
+  call("project_delete", { project = id })
+  t.eq({ false, false, true }, { one.live(), twelve.live(), foreign.live() })
+end
+
+function T.archiving_or_deleting_a_workspace_leaves_the_projects_terminals_alone()
+  if not floating_setup() then return end
+  local repo = t.repo()
+  local one = floating(repo, 1)
   for _, method in ipairs({ "archive", "delete" }) do
     local started = call("start", { directory = repo, text = "hello" })
     idle(started.session)
-    local name = "float-" .. started.workspace
-    local other = "float-" .. started.workspace .. "-2" -- a workspace may be called that
-    for _, session_name in ipairs({ name, name .. "_2", name .. "_10", other }) do
-      t.ok(tmux.create(session_name, repo, { "sleep", "300" }))
-    end
     call(method, { workspace = started.workspace })
-    local live = tmux.sessions()
-    t.eq({}, { live[name], live[name .. "_2"], live[name .. "_10"] }, method)
-    t.ok(live[other], "another workspace's terminal is left alone")
+    t.ok(one.live(), method)
   end
-  t.ok(tmux.sessions()["float-main"], "the main checkout's shell is left alone")
 end
 
 -- Regression tests from review ---------------------------------------------------
