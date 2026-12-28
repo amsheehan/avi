@@ -47,17 +47,16 @@ function M.running(address)
   return M.call(address, "1") == "1"
 end
 
--- Whether a process holds the socket, even one too busy to answer. A socket
--- file left by a killed IDE refuses the connection.
-local function listening(address)
-  local ok, channel = pcall(vim.fn.sockconnect, "pipe", address)
-  if not ok or channel == 0 then return false end
-  vim.fn.chanclose(channel)
-  return true
+-- Whether the IDE's process exists, even one that hangs. The process list says
+-- so reliably; its socket does not, because each question to an IDE that hangs
+-- waits in a queue, and a full queue refuses connections as a dead socket does.
+local function alive(address)
+  local result = util.exec({ "ps", "-axww", "-o", "command=" })
+  -- Without an answer, assume the worst of a socket file that is there.
+  if not result.ok then return vim.uv.fs_stat(address) ~= nil end
+  return result.stdout:find("--embed --listen " .. address, 1, true) ~= nil
 end
 
--- Unhurried, because each look at a process that hangs stays in its queue of
--- connections, and a full queue refuses the next one as a dead socket does.
 local function wait(timeout, done)
   local deadline = vim.uv.hrtime() + timeout * 1e6
   while not done() do
@@ -72,11 +71,16 @@ end
 function M.start(directory, arrival)
   local address, err = M.address(directory)
   if not address then return nil, err end
-  if M.running(address) then return address end
-  -- Replacing the socket of an IDE that only hangs would put its unsaved work
-  -- out of reach.
-  if listening(address) then return nil, "The IDE is not answering." end
-  os.remove(address)
+  local function answers() return M.running(address) end
+  if answers() then return address end
+  if alive(address) then
+    -- Someone else may have started it just now. A second IDE behind one that
+    -- hangs would put its unsaved work out of reach.
+    if wait(1000, answers) then return address end
+    return nil, "The IDE is not answering."
+  end
+  -- Neovim replaces the socket file of a dead process itself, and refuses that
+  -- of a live one, so of two started at once only one stays.
   local args = {
     "--embed", "--listen", address,
     "--cmd", "let g:avi_ide = " .. quoted(arrival),
@@ -91,7 +95,7 @@ function M.start(directory, arrival)
   }, function() end)
   vim.uv.fs_close(null)
   if handle then handle:unref() end
-  if not handle or not wait(5000, function() return listening(address) end) then
+  if not handle or not wait(5000, answers) then
     return nil, "The IDE did not start."
   end
   return address
@@ -110,17 +114,17 @@ end
 -- Stop the IDE, dropping unsaved edits. Returns whether it is gone.
 function M.stop(address)
   -- One that hangs would obey later, when nobody expects it any more.
-  if not M.running(address) then return not listening(address) end
+  if not M.running(address) then return not alive(address) end
   -- Until a screen has attached the glue is not loaded; then quit directly.
   if M.send(address, "stop") ~= "ok" then M.call(address, "execute('qa!')") end
-  return wait(3000, function() return not listening(address) end)
+  return wait(3000, function() return not alive(address) end)
 end
 
 -- Whether stopping the directory's IDE could lose work: it has unsaved edits,
 -- or it is there and does not say.
 function M.busy(directory)
   local address = M.address(directory)
-  if not address or not listening(address) then return false end
+  if not address or not vim.uv.fs_stat(address) or not alive(address) then return false end
   local files = M.unsaved(address)
   return not files or #files > 0
 end

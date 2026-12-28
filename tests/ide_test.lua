@@ -23,6 +23,10 @@ local function edit(server)
 end
 
 function T.an_ide_starts_in_its_directory_with_a_clean_environment()
+  -- Whoever runs the tests may have these; they would replace the test's own
+  -- configuration.
+  helpers.setenv("NVIM_APPNAME", "other")
+  helpers.setenv("VIMINIT", "let g:mapleader = 'x'")
   helpers.isolate()
   -- As inside an avi session.
   helpers.setenv("VIMRUNTIME", "/nonexistent")
@@ -43,11 +47,17 @@ function T.an_ide_starts_in_its_directory_with_a_clean_environment()
 end
 
 function T.questions_are_asked_without_avis_neovim_in_the_environment()
-  helpers.isolate()
-  local address = helpers.start(t.repo())
-  -- A client that inherits this cannot load its own modules, so gets no answer.
-  helpers.setenv("VIMRUNTIME", "/nonexistent")
-  t.eq("1", ide.call(address, "1"))
+  local util = require("avi.util")
+  local exec = util.exec
+  t.defer(function() util.exec = exec end)
+  -- Have the client process print the environment it was given.
+  util.exec = function(_, options) return exec({ "env" }, options) end
+  for _, name in ipairs({ "VIMRUNTIME", "NVIM", "NVIM_LOG_FILE" }) do helpers.setenv(name, "/nonexistent") end
+  local seen = "\n" .. ide.call("unused", "1")
+  t.match("\nPATH=", seen)
+  for _, name in ipairs({ "VIMRUNTIME", "NVIM", "NVIM_LOG_FILE" }) do
+    t.eq(nil, seen:match("\n" .. name .. "=[^\n]*"))
+  end
 end
 
 function T.the_arrival_opens_its_file_at_its_line()
@@ -72,6 +82,44 @@ function T.one_ide_for_each_directory()
   local second = helpers.start(b)
   t.ok(second ~= first)
   t.ok(ide.call(second, "getpid()") ~= pid)
+end
+
+-- Two windows can ask for the same IDE at once, also after a crash.
+function T.starting_at_the_same_time_gives_one_ide()
+  helpers.isolate()
+  local directory = t.repo()
+  local address = helpers.start(directory)
+  helpers.kill(address)
+  local seen = {}
+  for index = 1, 4 do
+    require("avi.util").async(function()
+      local started, err = ide.start(directory, { ui = "", animations = false })
+      seen[index] = started or err
+    end)
+  end
+  t.wait(function() return #vim.tbl_keys(seen) == 4 end, 10000)
+  t.eq({ address, address, address, address }, seen)
+  t.wait(function() return #helpers.pids(address) == 1 end, 2000, "more than one process")
+  t.eq(true, ide.running(address))
+end
+
+function T.an_ide_started_by_someone_else_meanwhile_is_used()
+  helpers.isolate()
+  local util = require("avi.util")
+  local directory = t.repo()
+  local exec = util.exec
+  t.defer(function() util.exec = exec end)
+  -- The other one starts just after the first look finds nothing.
+  util.exec = function(...)
+    util.exec = exec
+    local result = exec(...)
+    helpers.start(directory)
+    return result
+  end
+  local address = ide.address(directory)
+  local started, err = ide.start(directory, { ui = "", animations = false })
+  t.eq(address, started, err)
+  t.eq(1, #helpers.pids(address))
 end
 
 function T.addresses_are_short_and_belong_to_one_avi()
@@ -129,7 +177,7 @@ function T.save_writes_and_stop_ends_it()
   t.eq(true, ide.save(address))
   t.eq("changed\n", t.read(directory .. "/README.md"))
   t.eq({}, ide.unsaved(address))
-  local pid = helpers.pid(address)
+  local pid = helpers.pids(address)[1]
   t.eq(true, ide.stop(address))
   t.eq(false, ide.running(address))
   t.eq(false, server.alive())
@@ -146,7 +194,7 @@ end
 
 function T.an_ide_that_does_not_answer_costs_only_the_timeout()
   local address, _, directory = open()
-  local pid = helpers.pid(address)
+  local pid = helpers.pids(address)[1]
   vim.uv.kill(pid, "sigstop")
   t.defer(function() vim.uv.kill(pid, "sigcont") end)
   local before = vim.uv.hrtime()
@@ -163,6 +211,24 @@ function T.an_ide_that_does_not_answer_costs_only_the_timeout()
   t.wait(function() return ide.running(address) end)
   vim.wait(300)
   t.eq(true, ide.running(address), "it does not quit later, when it answers again")
+end
+
+-- Every question to an IDE that hangs waits in its queue of connections. A full
+-- queue refuses the next one, exactly as the socket of a dead process does.
+function T.an_ide_that_hangs_for_long_is_not_taken_for_a_dead_one()
+  local address, server, directory = open()
+  edit(server)
+  local pid = helpers.pids(address)[1]
+  vim.uv.kill(pid, "sigstop")
+  t.wait(function() return not pcall(vim.fn.sockconnect, "pipe", address) end, 10000, "the queue never filled")
+  t.eq(true, ide.busy(directory))
+  local started, err = ide.start(directory, { ui = "", animations = false })
+  t.eq(nil, started)
+  t.eq("The IDE is not answering.", err)
+  t.eq(false, ide.stop(address))
+  vim.uv.kill(pid, "sigcont")
+  t.wait(function() return ide.running(address) end)
+  t.eq("changed", ide.unsaved(address)[1].lines[1], "its work is still within reach")
 end
 
 function T.values_with_quotes_survive_the_trip()

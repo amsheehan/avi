@@ -24,19 +24,23 @@ end
 function M.isolate(init_lua)
   setenv("XDG_CONFIG_HOME", M.config(init_lua))
   for _, name in ipairs({ "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" }) do setenv(name, t.tmp()) end
+  -- These would make it load something else instead.
+  for _, name in ipairs({ "NVIM_APPNAME", "VIMINIT", "EXINIT" }) do setenv(name, nil) end
 end
 
--- The process listening on a socket. lsof also finds one that is suspended.
-function M.pid(address)
-  local result = vim.system({ "lsof", "-t", address }, { text = true }):wait()
-  return tonumber(vim.trim(result.stdout))
+-- The processes started as the IDE at an address, also when suspended.
+function M.pids(address)
+  local result = vim.system({ "ps", "-axww", "-o", "pid=,command=" }, { text = true }):wait()
+  local pids = {}
+  for line in vim.gsplit(result.stdout, "\n") do
+    if line:find("--listen " .. address, 1, true) then pids[#pids + 1] = tonumber(line:match("%d+")) end
+  end
+  return pids
 end
 
 function M.kill(address)
-  local pid = M.pid(address)
-  if not pid then return end
-  vim.uv.kill(pid, "sigkill")
-  t.wait(function() return vim.uv.kill(pid, 0) ~= 0 end, 2000, "the IDE survived SIGKILL")
+  for _, pid in ipairs(M.pids(address)) do vim.uv.kill(pid, "sigkill") end
+  t.wait(function() return #M.pids(address) == 0 end, 2000, "the IDE survived SIGKILL")
 end
 
 -- ide.start, with the process killed when the test ends, however it ends.
