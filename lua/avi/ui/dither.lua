@@ -1,71 +1,194 @@
--- The transition between two Neovims: snow buries the screen, then sinks away
--- on the other side. Each "pixel" is one dot of a braille character, an eighth
--- of a cell, and the drift's edge is an ordered dither. Another Neovim loads
--- this file with dofile, so it must not require anything of avi's.
+-- The transition between two Neovims: the aVi logo put through a retro
+-- computer's dither until the screen is a solid mosaic, then played back on the
+-- other side. Each "pixel" is one dot of a braille character, and each cell of
+-- two characters has one ink. Another Neovim loads this file with dofile, so it
+-- must not require anything of avi's.
 local M = {}
 
 M.enabled = true
-M.duration = 400    -- milliseconds for each half
-M.color = "#e6edf3" -- snow
+M.duration = 450 -- milliseconds for the whole switch, half on each side
+M.zoom = 0.06    -- how much the logo grows during each half
+M.size = 0.72    -- the logo's height as a share of the screen's
+M.palette = {
+  red = "#c81e1e", green = "#2db42d", yellow = "#c8b428",
+  blue = "#1428c8", magenta = "#c832c8", white = "#d7d7d7",
+}
 M.now = vim.uv.now
-M.drift = 0.5       -- how ragged the drift's surface is
-M.density = 0.10    -- how much of the air is flakes
-M.fall = 1.5        -- screen heights a flake falls during one half
+
+local function group(color) return "AviDither" .. color:sub(1, 1):upper() .. color:sub(2) end
+
+-- The logo's parts, from the characters it is drawn with: 1 the diamond, 2 the
+-- V, 3 the letters. Found from this file's path, as dofile gives no other clue.
+local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h:h")
+local art = vim.fn.readfile(root .. "/assets/logo.txt")
+while art[#art] and art[#art]:match("^%s*$") do art[#art] = nil end
+local art_width, art_height = 0, #art
+for _, line in ipairs(art) do art_width = math.max(art_width, #line) end
+local parts = {} -- parts[y * art_width + x], counting from 0
+for y, line in ipairs(art) do
+  for x = 1, #line do
+    local character = line:sub(x, x)
+    parts[(y - 1) * art_width + x - 1] = character:match("[.:']") and 1
+      or character:match("[#|/]") and 2 or character == "@" and 3 or nil
+  end
+end
+local inks = { group("green"), group("white"), group("yellow") } -- by part
+local patches = vim.tbl_map(group, { "red", "blue", "magenta", "blue", "red", "magenta" })
 
 local bayer = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } }
--- A cell's eight pixels in braille's bit order: { across, down, bit }.
-local dots = {
-  { 0, 0, 0x01 }, { 0, 1, 0x02 }, { 0, 2, 0x04 }, { 0, 3, 0x40 },
-  { 1, 0, 0x08 }, { 1, 1, 0x10 }, { 1, 2, 0x20 }, { 1, 3, 0x80 },
-}
+-- A character's pixels in braille's bit order, by row then column.
+local dots = { { 0x01, 0x08 }, { 0x02, 0x10 }, { 0x04, 0x20 }, { 0x40, 0x80 } }
+local braille = {}
+for bits = 1, 255 do braille[bits] = vim.fn.nr2char(0x2800 + bits) end
+
+-- A flat cell's character. Where the block is two cells wide
+-- (ambiwidth=double), all eight dots stand in.
+local function block() return vim.fn.strwidth("█") == 1 and "█" or braille[255] end
+
+-- (a * b) mod 2^32 without losing the low bits to a double's rounding.
+local function multiply(a, b)
+  return (a * (b % 0x10000) + (a * math.floor(b / 0x10000)) % 0x10000 * 0x10000) % 0x100000000
+end
 
 -- A number in [0, 1) that is the same in every Neovim, so that both sides of a
--- switch draw the same snow. math.random would not be.
+-- switch draw the same mosaic. math.random would not be.
 local function hash(a, b)
-  local h = bit.tobit(a * 374761 + b * 668265 + 1013904)
-  h = bit.bxor(h, bit.rshift(h, 15))
-  h = bit.tobit(h * 92821) -- small enough for the product to stay exact
-  h = bit.bxor(h, bit.rshift(h, 13))
-  h = bit.tobit(h * 48271)
-  h = bit.bxor(h, bit.rshift(h, 16))
-  return (h % 0x100000000) / 0x100000000
+  local h = (multiply(a, 374761393) + multiply(b, 668265263)) % 0x100000000
+  h = multiply(bit.bxor(h, bit.rshift(h, 13)) % 0x100000000, 1274126177)
+  return bit.band(bit.bxor(h, bit.rshift(h, 16)), 0xffff) / 0x10000
 end
 
--- `lines` strings of `columns` characters showing the snow at `progress` (0 is
--- none, 1 is buried) with the flakes where they are at `time`.
+-- Smooth value noise: the hash at whole numbers, eased between them.
+local function noise(x, y)
+  local x0, y0 = math.floor(x), math.floor(y)
+  local fx, fy = x - x0, y - y0
+  fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+  local a, b = hash(x0, y0), hash(x0 + 1, y0)
+  local c, d = hash(x0, y0 + 1), hash(x0 + 1, y0 + 1)
+  return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy
+end
+
+-- How near the logo every part of the screen is, on a grid of logo characters
+-- from (left, top) that covers it: 1 on the logo, 0 at the farthest point. Two
+-- chamfer passes each way; a logo character is half as wide as it is tall.
+local function nearness(left, top, width, height)
+  local d = {}
+  for y = 0, height - 1 do
+    for x = 0, width - 1 do
+      local ax, ay = x + left, y + top
+      local on = ax >= 0 and ax < art_width and ay >= 0 and ay < art_height and parts[ay * art_width + ax]
+      d[y * width + x] = on and 0 or math.huge
+    end
+  end
+  local function pass(first, last, step)
+    for y = first.y, last.y, step do
+      for x = first.x, last.x, step do
+        local at = y * width + x
+        local v = d[at]
+        local px, py = x - step, y - step -- the neighbours already visited
+        local across, down = px >= 0 and px < width, py >= 0 and py < height
+        if across then v = math.min(v, d[at - step] + 0.5) end
+        if down then
+          local above = at - step * width
+          v = math.min(v, d[above] + 1)
+          if across then v = math.min(v, d[above - step] + 1.12) end
+          if x + step >= 0 and x + step < width then v = math.min(v, d[above + step] + 1.12) end
+        end
+        d[at] = v
+      end
+    end
+  end
+  local near, far = { x = 0, y = 0 }, { x = width - 1, y = height - 1 }
+  for _ = 1, 2 do
+    pass(near, far, 1)
+    pass(far, near, -1)
+  end
+  local most = 0
+  for at = 0, width * height - 1 do most = math.max(most, d[at]) end
+  for at = 0, width * height - 1 do d[at] = 1 - d[at] / most end
+  return d
+end
+
+-- `lines` strings of `columns` characters showing the dither at `progress` (0 is
+-- nothing, 1 is the solid mosaic) with the zoom where it is at `time`, and the
+-- ink of each run as { row, start_byte, end_byte, group }.
 function M.frame(columns, lines, progress, time)
   time = time or progress
-  local height = 4 * lines
-  local density = progress > 0 and M.density * math.min(1, progress * 2) or 0
-  local heaps, falls = {}, {}
-  for x = 0, 2 * columns - 1 do
-    heaps[x] = hash(math.floor(x / 3), 7) -- the drift piles up three pixels wide
-    falls[x] = math.floor(time * height * M.fall * (0.6 + 0.8 * hash(x, 1)))
-  end
+  local bias = -1 + 2 * progress * progress * (3 - 2 * progress) -- Threshold Bias
+  local flat = math.max(0, math.min(1, (progress - 0.45) / 0.5)) -- Flat Areas
 
-  local function snow(x, y)
-    local rise = progress * (1 + M.drift)
-      - M.drift * (0.5 * heaps[x] + 0.5 * bayer[y % 4 + 1][x % 4 + 1] / 16)
-    return y >= height * (1 - rise) or hash(x, y - falls[x]) < density
-  end
+  -- Screen rows per logo row (and columns per logo column), the logo centred.
+  local s = M.size * lines / art_height * (1 + M.zoom * time)
+  local ox, oy = (columns - art_width * s) / 2, (lines - art_height * s) / 2
+  local left, top = math.floor(-ox / s) - 1, math.floor(-oy / s) - 1
+  local width, height = math.ceil(columns / s) + 3, math.ceil(lines / s) + 3
+  local value = nearness(left, top, width, height)
 
-  -- Where the block is two cells wide (ambiwidth=double), all eight dots stand in.
-  local full = vim.fn.strwidth("█") == 1 and "█" or "⣿"
-  local frame = {}
+  -- Where each column and row of pixels falls, in logo characters.
+  local xs, ys = {}, {}
+  for px = 0, 2 * columns - 1 do xs[px] = math.floor(((px + 0.5) / 2 - ox) / s) end
+  for py = 0, 4 * lines - 1 do ys[py] = math.floor(((py + 0.5) / 4 - oy) / s) end
+
+  local full = block()
+  local text, marks = {}, {}
   for line = 0, lines - 1 do
-    local row = {}
-    for column = 0, columns - 1 do
-      local bits = 0
-      for _, dot in ipairs(dots) do
-        if snow(2 * column + dot[1], 4 * line + dot[2]) then bits = bits + dot[3] end
+    local row, byte, run = {}, 0, nil
+    for cell = 0, columns - 1, 2 do
+      local last = math.min(cell + 1, columns - 1)
+      local masks, under, met, on = {}, { 0, 0, 0 }, {}, 0
+      for column = cell, last do
+        local mask = 0
+        for dy = 0, 3 do
+          local py = 4 * line + dy
+          local iy = ys[py]
+          for dx = 0, 1 do
+            local px = 2 * column + dx
+            local ix = xs[px]
+            local part = ix >= 0 and ix < art_width and iy >= 0 and iy < art_height and parts[iy * art_width + ix]
+            if part then
+              if under[part] == 0 then met[#met + 1] = part end
+              under[part] = under[part] + 1
+            end
+            local at = (iy - top) * width + ix - left
+            if value[at] + bias > (bayer[py % 4 + 1][px % 4 + 1] + 0.5) / 16 then
+              mask = mask + dots[dy + 1][dx + 1]
+              on = on + 1
+            end
+          end
+        end
+        masks[#masks + 1] = mask
       end
-      row[column + 1] = bits == 0 and " " or bits == 0xff and full or vim.fn.nr2char(0x2800 + bits)
+      local solid = flat > 0 and on >= #masks * 8 * (1 - 0.7 * flat)
+
+      -- The part under most of the cell's pixels, if at least a third of them.
+      -- Of two that are even, the one met first.
+      local most = met[1]
+      for _, part in ipairs(met) do
+        if under[part] > under[most] then most = part end
+      end
+      local ink = most and under[most] * 3 >= #masks * 8 and inks[most]
+        or patches[1 + math.floor(noise(cell / 2 / 7, line / 7) * 5.999)]
+
+      for _, mask in ipairs(masks) do
+        local character = solid and full or braille[mask] or " "
+        row[#row + 1] = character
+        if character == " " then
+          run = nil
+        elseif run and run[4] == ink then
+          run[3] = byte + #character
+        else
+          run = { line, byte, byte + #character, ink }
+          marks[#marks + 1] = run
+        end
+        byte = byte + #character
+      end
     end
-    frame[line + 1] = table.concat(row)
+    text[line + 1] = table.concat(row)
   end
-  return frame
+  return text, marks
 end
 
+local namespace = vim.api.nvim_create_namespace("avi_dither")
 local window, buffer, timer, watch
 local shown -- { progress, time } of the frame on screen
 local draw
@@ -83,11 +206,14 @@ function draw(progress, time)
   if up() and vim.api.nvim_win_get_tabpage(window) ~= vim.api.nvim_get_current_tabpage() then
     vim.api.nvim_win_close(window, true)
   end
-  -- Every frame, since a colorscheme clears them.
-  vim.api.nvim_set_hl(0, "AviDither", { fg = M.color })
-  -- Blending would also tint the snow with the colour of the text under it, so
-  -- full cells are opaque: a buried screen shows nothing of what it covers.
-  vim.api.nvim_set_hl(0, "AviDitherSolid", { fg = M.color, bg = M.color, blend = 0 })
+  -- Every frame, since a colorscheme clears them. Blending would mix an ink with
+  -- the colour of the text under it, so what is drawn is opaque, on the editor's
+  -- own background. A flat cell has its ink behind it too, to leave no gaps.
+  vim.api.nvim_set_hl(0, "AviDither", { bg = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).bg })
+  for color, value in pairs(M.palette) do
+    vim.api.nvim_set_hl(0, group(color), { fg = value, blend = 0 })
+    vim.api.nvim_set_hl(0, group(color) .. "Solid", { fg = value, bg = value, blend = 0 })
+  end
   if up() then
     vim.api.nvim_win_set_config(window, place)
   else
@@ -97,7 +223,6 @@ function draw(progress, time)
       { style = "minimal", focusable = false, zindex = 250, noautocmd = true }))
     vim.wo[window][0].winhighlight = "NormalFloat:AviDither"
     vim.wo[window][0].winblend = 100 -- spaces show the screen beneath
-    vim.fn.matchadd("AviDitherSolid", "[█⣿]", 10, -1, { window = window })
     -- A screen held solid has no timer to redraw it.
     watch = watch or vim.api.nvim_create_autocmd({ "VimResized", "TabEnter", "ColorScheme" }, {
       callback = function()
@@ -105,7 +230,27 @@ function draw(progress, time)
       end,
     })
   end
-  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, M.frame(vim.o.columns, vim.o.lines, progress, time))
+  local text, marks = M.frame(vim.o.columns, vim.o.lines, progress, time)
+  vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, text)
+  local full = block()
+  local function ink(row, first, last, name, priority)
+    vim.api.nvim_buf_set_extmark(buffer, namespace, row, first,
+      { end_col = last, hl_group = name, priority = priority })
+  end
+  for _, mark in ipairs(marks) do
+    local row, first, last, name = unpack(mark)
+    ink(row, first, last, name, 100)
+    -- The flat cells within the run, on top.
+    local run, from = text[row + 1]:sub(first + 1, last), 1
+    while true do
+      local start = run:find(full, from, true)
+      if not start then break end
+      from = start + #full
+      while run:sub(from, from + #full - 1) == full do from = from + #full end
+      ink(row, first + start - 1, first + from - 1, name .. "Solid", 101)
+    end
+  end
 end
 
 local function stop()
@@ -134,15 +279,15 @@ function M.solid()
   draw(1, 1)
 end
 
--- Move from one progress to another over M.duration, by the clock so that a
--- late frame skips ahead.
+-- Move from one progress to another over half of M.duration, by the clock so
+-- that a late frame skips ahead.
 local function animate(from, to, time, done)
   local started = M.now()
   local mine = assert(vim.uv.new_timer())
   timer = mine
   mine:start(0, 16, vim.schedule_wrap(function()
     if timer ~= mine then return end -- a frame queued before this one was stopped
-    local part = math.min(1, (M.now() - started) / M.duration)
+    local part = math.min(1, (M.now() - started) / (M.duration / 2))
     draw(from + (to - from) * part, time + part)
     if part == 1 then
       stop()
@@ -151,7 +296,7 @@ local function animate(from, to, time, done)
   end))
 end
 
--- Snow in until the screen is solid, leave it so, then call done().
+-- Dither in until the screen is solid, leave it so, then call done().
 function M.cover(done)
   if not M.enabled then return done() end
   stop()
@@ -162,7 +307,7 @@ function M.cover(done)
   end)
 end
 
--- Let the snow sink away from a solid screen, then call done() if given.
+-- Dither a solid screen away, then call done() if given.
 function M.uncover(done)
   if not M.enabled then return done and done() end
   M.solid()

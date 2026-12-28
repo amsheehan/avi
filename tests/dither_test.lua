@@ -46,71 +46,194 @@ local function characters(line) return vim.fn.split(line, "\\zs") end
 
 local function braille(character)
   local code = vim.fn.char2nr(character)
-  return code >= 0x2801 and code <= 0x28fe
+  return code >= 0x2801 and code <= 0x28ff
 end
 
-function T.a_frame_goes_from_empty_to_solid()
-  t.eq({ "    ", "    " }, dither.frame(4, 2, 0))
-  t.eq({ "████", "████" }, dither.frame(4, 2, 1))
-  local half = table.concat(dither.frame(40, 8, 0.5))
-  t.ok(half:find("█", 1, true) and half:find(" ", 1, true), "half way is a mix")
+-- A frame's characters and the ink of each, as two grids.
+local function grids(columns, lines, progress, time)
+  local text, marks = dither.frame(columns, lines, progress, time)
+  local grid, ink = vim.tbl_map(characters, text), {}
+  for row, line in ipairs(grid) do
+    ink[row] = {}
+    local byte = 0
+    for column, character in ipairs(line) do
+      for _, mark in ipairs(marks) do
+        if mark[1] == row - 1 and byte >= mark[2] and byte < mark[3] then ink[row][column] = mark[4] end
+      end
+      byte = byte + #character
+    end
+  end
+  return grid, ink
 end
 
-function T.pixels_are_an_eighth_of_a_cell()
-  local found = false
-  local frame = dither.frame(40, 8, 0.3)
-  t.eq(8, #frame)
-  for _, line in ipairs(frame) do
-    t.eq(40, vim.fn.strchars(line))
-    for _, character in ipairs(characters(line)) do
-      if braille(character) then
-        found = true
-      else
-        t.ok(character == " " or character == "█", "unexpected " .. character)
+-- How many characters of the grid pass the test, between two columns.
+local function count(grid, from, to, test)
+  local total = 0
+  for _, line in ipairs(grid) do
+    for column = from, to do
+      if test(line[column]) then total = total + 1 end
+    end
+  end
+  return total
+end
+
+local function drawn(character) return character ~= " " end
+local function flat(character) return character == "█" end
+
+function T.a_frame_goes_from_empty_to_a_solid_mosaic()
+  t.eq({ "    ", "    " }, (dither.frame(4, 2, 0)))
+  local lines, marks = dither.frame(120, 36, 1)
+  t.eq(36, #lines)
+  for _, line in ipairs(lines) do t.eq(string.rep("█", 120), line) end
+  local reached, used = {}, {}
+  for _, mark in ipairs(marks) do
+    local row, first, last, group = unpack(mark)
+    t.eq(reached[row] or 0, first, "no gap or overlap in row " .. row)
+    reached[row], used[group] = last, true
+  end
+  for row = 0, 35 do t.eq(120 * #"█", reached[row], "row " .. row) end
+  t.ok(used.AviDitherWhite and used.AviDitherGreen and used.AviDitherYellow, "the logo's three inks")
+  local around = (used.AviDitherRed and 1 or 0) + (used.AviDitherBlue and 1 or 0) + (used.AviDitherMagenta and 1 or 0)
+  t.ok(around >= 2, "patches around it")
+end
+
+function T.the_logo_is_the_basis()
+  local _, ink = grids(120, 36, 1)
+  local seen = {}
+  for row = 1, 36 do
+    for column = 1, 120 do
+      local group = ink[row][column]
+      if group == "AviDitherWhite" or group == "AviDitherGreen" or group == "AviDitherYellow" then
+        seen[group] = true
+        t.ok(column >= 30 and column <= 90, group .. " at column " .. column)
       end
     end
   end
-  t.ok(found, "some cells are partly filled")
+  t.eq(3, vim.tbl_count(seen))
+  local grid = grids(120, 36, 0.25)
+  t.ok(count(grid, 41, 80, drawn) > count(grid, 1, 40, drawn) + count(grid, 81, 120, drawn),
+    "it appears in the middle")
 end
 
-function T.the_drift_rises_from_the_bottom_and_only_grows()
-  set(dither, "density", 0) -- flakes move, so only the drift can only grow
-  local full = {}
+function T.a_cell_shared_evenly_by_two_parts_takes_the_one_met_first()
+  -- Checked against the prototype: these cells have as many samples of the
+  -- diamond as of a letter or the V, and the other part is higher up or further left.
+  local _, ink = grids(120, 36, 0.7)
+  t.eq("AviDitherYellow", ink[23][73])
+  t.eq("AviDitherWhite", ink[29][57])
+end
+
+function T.threshold_bias_only_adds_pixels()
+  local before = {}
+  local total = 0
   for step = 1, 10 do
-    local frame = vim.tbl_map(characters, dither.frame(40, 8, step / 10))
-    local top, bottom = 0, 0
-    for column = 1, 40 do
-      if frame[1][column] == "█" then top = top + 1 end
-      if frame[8][column] == "█" then bottom = bottom + 1 end
-    end
-    t.ok(bottom >= top, "the drift rises from the bottom")
-    for row = 1, 8 do
-      for column = 1, 40 do
-        local key = row .. ":" .. column
-        if full[key] then t.eq("█", frame[row][column], "cell " .. key .. " stays full") end
-        full[key] = frame[row][column] == "█" or nil
+    local sum = 0
+    for row, line in ipairs(vim.tbl_map(characters, (dither.frame(120, 36, step / 10, 0)))) do
+      for column, character in ipairs(line) do
+        local bits = character == " " and 0 or character == "█" and 0xff or vim.fn.char2nr(character) - 0x2800
+        local key = (row - 1) * 120 + column
+        t.eq(before[key] or 0, bit.band(before[key] or 0, bits), "a pixel once on stays on")
+        before[key] = bits
+        for dot = 0, 7 do sum = sum + bit.band(bit.rshift(bits, dot), 1) end
       end
     end
+    t.ok(sum >= total, "never fewer pixels")
+    total = sum
   end
+  t.eq(120 * 36 * 8, total)
 end
 
-local function top_rows(frame) return frame[1] .. frame[2] end
+function T.flat_areas_grow_from_none_to_all()
+  local early = vim.tbl_map(characters, (dither.frame(120, 36, 0.4)))
+  t.ok(count(early, 1, 120, braille) > 0)
+  t.eq(0, count(early, 1, 120, flat))
+  local middle = vim.tbl_map(characters, (dither.frame(120, 36, 0.7)))
+  t.ok(count(middle, 1, 120, braille) > 0)
+  t.ok(count(middle, 1, 120, flat) > 0)
+  local last = vim.tbl_map(characters, (dither.frame(120, 36, 1)))
+  t.eq(120 * 36, count(last, 1, 120, flat))
+end
 
-function T.flakes_fall_above_the_drift()
-  local flakes, spaces = 0, 0
-  for _, character in ipairs(characters(top_rows(dither.frame(40, 8, 0.2)))) do
-    if braille(character) then flakes = flakes + 1 end
-    if character == " " then spaces = spaces + 1 end
+function T.columns_zoom_slightly()
+  local first = vim.tbl_map(characters, (dither.frame(120, 36, 0.5, 0)))
+  local second = vim.tbl_map(characters, (dither.frame(120, 36, 0.5, 1)))
+  local same = 0
+  for row = 1, 36 do
+    for column = 1, 120 do
+      if first[row][column] == second[row][column] then same = same + 1 end
+    end
   end
-  t.ok(flakes > 0, "some flakes")
-  t.ok(spaces > 40, "mostly air")
-  t.ok(top_rows(dither.frame(40, 8, 0.2, 0.2)) ~= top_rows(dither.frame(40, 8, 0.2, 0.25)), "they move")
-  set(dither, "density", 0)
-  t.eq(string.rep(" ", 80), top_rows(dither.frame(40, 8, 0.2)))
+  t.ok(same < 120 * 36, "it moves")
+  t.ok(same >= 0.8 * 120 * 36, "but only slightly: " .. same)
+  set(dither, "zoom", 0)
+  t.eq({ dither.frame(120, 36, 0.5, 0) }, { dither.frame(120, 36, 0.5, 1) })
+end
+
+function T.pixels_are_an_eighth_of_a_cell_and_cells_are_two_wide()
+  local grid, ink = grids(120, 36, 0.5)
+  t.ok(count(grid, 1, 120, braille) > 0, "some characters are partly filled")
+  for row = 1, 36 do
+    t.eq(120, #grid[row])
+    for column = 1, 120, 2 do
+      local left, right = grid[row][column], grid[row][column + 1]
+      for _, character in ipairs({ left, right }) do
+        t.ok(character == " " or character == "█" or braille(character), "unexpected " .. character)
+      end
+      if ink[row][column] and ink[row][column + 1] then t.eq(ink[row][column], ink[row][column + 1]) end
+      t.eq(left == "█", right == "█", "a cell is flat as a whole")
+    end
+  end
+  for _, line in ipairs((dither.frame(121, 36, 1))) do t.eq(string.rep("█", 121), line) end
 end
 
 function T.a_frame_is_the_same_every_time_it_is_asked_for()
-  t.eq(dither.frame(40, 8, 0.37, 0.9), dither.frame(40, 8, 0.37, 0.9))
+  t.eq({ dither.frame(120, 36, 0.37, 0.9) }, { dither.frame(120, 36, 0.37, 0.9) })
+end
+
+function T.a_frame_is_fast_enough_for_a_big_terminal()
+  local started = vim.uv.hrtime()
+  for _ = 1, 5 do dither.frame(240, 70, 0.5, 0.5) end
+  local each = (vim.uv.hrtime() - started) / 5e6
+  t.ok(each < 50, each .. " ms")
+end
+
+function T.it_finds_the_logo_when_loaded_by_path()
+  local other = dofile(vim.env.AVI_ROOT .. "/lua/avi/ui/dither.lua")
+  t.eq({ dither.frame(120, 36, 0.5) }, { other.frame(120, 36, 0.5) })
+end
+
+function T.each_half_takes_half_the_duration()
+  screen()
+  t.eq(450, dither.duration)
+  for _, half in ipairs({ dither.cover, dither.uncover }) do
+    local done = false
+    clock = 1000
+    half(function() done = true end)
+    clock = 1000 + 224
+    vim.wait(50)
+    t.ok(not done, "not at 224 ms")
+    clock = 1000 + 225
+    t.wait(function() return done end, 1000, "finished at 225 ms")
+  end
+end
+
+local function rgb(name) return tonumber(dither.palette[name]:sub(2), 16) end
+
+-- The overlay's highlighted runs, as they are in its buffer.
+local function extmarks()
+  local float = vim.tbl_filter(function(window)
+    return vim.api.nvim_win_get_config(window).relative ~= ""
+  end, vim.api.nvim_list_wins())[1]
+  return vim.api.nvim_buf_get_extmarks(vim.api.nvim_win_get_buf(float), -1, 0, -1, { details = true })
+end
+
+function T.a_new_frame_clears_the_marks_of_the_last()
+  screen()
+  dither.solid()
+  local first = #extmarks()
+  t.ok(first > 0)
+  dither.solid()
+  t.eq(first, #extmarks())
 end
 
 function T.cover_ends_solid_and_uncover_clears_and_both_call_back()
@@ -118,10 +241,10 @@ function T.cover_ends_solid_and_uncover_clears_and_both_call_back()
   local windows = #vim.api.nvim_list_wins()
   local calls = 0
   dither.cover(function() calls = calls + 1 end)
-  clock = 1000 + dither.duration / 2
+  clock = 1000 + dither.duration / 4
   vim.wait(50)
   t.eq(0, calls, "not before it is solid")
-  clock = 1000 + dither.duration
+  clock = 1000 + dither.duration / 2
   t.wait(function() return calls == 1 end, 1000, "cover calls back")
   t.ok(all("█"), "solid")
   t.ok(dither.covered())
@@ -130,7 +253,7 @@ function T.cover_ends_solid_and_uncover_clears_and_both_call_back()
   local uncovered = 0
   dither.uncover(function() uncovered = uncovered + 1 end)
   t.ok(all("█"), "uncovering starts solid")
-  clock = 2000 + dither.duration
+  clock = 2000 + dither.duration / 2
   t.wait(function() return uncovered == 1 end, 1000, "uncover calls back")
   t.ok(all("x"), "the screen is back")
   t.ok(not dither.covered())
@@ -164,13 +287,53 @@ local function terminal()
     local ok, id = pcall(vim.fn.sockconnect, "pipe", dir .. "/nvim", { rpc = true })
     return ok and id > 0 and id
   end, 5000, "the other Neovim did not start")
-  return {
+  local ui = {
     lua = function(code) return vim.rpcrequest(channel, "nvim_exec_lua", code, {}) end,
     screen = function(...) return (tmux("capture-pane", "-p", ...):gsub("\n$", "")) end,
   }
+  -- The screen's cells as rows of { character, fg, bg }, colours as "r;g;b".
+  function ui.cells()
+    local rows, fg, bg = {}, nil, nil
+    for line in (ui.screen("-e") .. "\n"):gmatch("(.-)\n") do
+      local row, at = {}, 1
+      while at <= #line do
+        local params, after = line:match("^\27%[([%d;]*)m()", at)
+        if params then
+          local codes = vim.split(params, ";")
+          local i = 1
+          while i <= #codes do
+            local code = tonumber(codes[i]) or 0
+            if code == 38 or code == 48 then
+              local color = table.concat(codes, ";", i + 2, i + 4)
+              if code == 38 then fg = color else bg = color end
+              i = i + 4
+            elseif code == 0 then fg, bg = nil, nil
+            elseif code == 39 then fg = nil
+            elseif code == 49 then bg = nil
+            end
+            i = i + 1
+          end
+          at = after
+        else
+          local character = line:match("^[%z\1-\127\194-\244][\128-\191]*", at)
+          row[#row + 1] = { character, fg, bg }
+          at = at + #character
+        end
+      end
+      rows[#rows + 1] = row
+    end
+    return rows
+  end
+  return ui
 end
 
-function T.on_a_terminal_the_screen_shows_through_until_the_snow_is_solid()
+-- A palette colour as a terminal is told it.
+local function sgr(name)
+  local r, g, b = dither.palette[name]:match("#(%x%x)(%x%x)(%x%x)")
+  return ("%d;%d;%d"):format(tonumber(r, 16), tonumber(g, 16), tonumber(b, 16))
+end
+
+function T.on_a_terminal_the_screen_shows_through_until_the_mosaic_is_solid()
   if vim.fn.executable("tmux") ~= 1 then return end
   set(vim.env, "VIMRUNTIME", "/nonexistent") -- as inside an avi session, only worse
   local ui = terminal()
@@ -182,20 +345,52 @@ function T.on_a_terminal_the_screen_shows_through_until_the_snow_is_solid()
     clock = 1000
     dither.now = function() return clock end
     dither.cover(function() end)
-    clock = 1000 + dither.duration / 2
+    clock = 1000 + dither.duration / 8
   ]])
   t.wait(function()
     local screen = ui.screen()
     return screen:find("x", 1, true) and screen ~= text
   end, 5000, "half way, the screen shows through in places")
-  ui.lua("clock = 1000 + dither.duration")
+  -- Every ink is its own colour, not a mix with the text buried under it.
+  local inks = {}
+  for name in pairs(dither.palette) do inks[sgr(name)] = true end
+  local function strangers(allowed)
+    local found = {}
+    for color in ui.screen("-e"):gmatch("38;2;(%d+;%d+;%d+)") do
+      if not inks[color] and color ~= allowed then found[color] = true end
+    end
+    return vim.tbl_keys(found)
+  end
+  t.eq({}, strangers("255;0;0"), "half way") -- 255;0;0 is the text's own colour
+  ui.lua("clock = 1000 + dither.duration / 2")
   t.wait(function() return ui.screen() == solid end, 5000, "solid")
-  -- Solid snow is one colour, whatever text is buried under it.
-  local colors = {}
-  for color in ui.screen("-e"):gmatch("38;2;(%d+;%d+;%d+)") do colors[color] = true end
-  t.eq({ "230;237;243" }, vim.tbl_keys(colors))
-  ui.lua("clock = 2000; dither.uncover(); clock = 2000 + dither.duration")
+  t.eq({}, strangers(), "solid")
+  ui.lua("clock = 2000; dither.uncover(); clock = 2000 + dither.duration / 2")
   t.wait(function() return ui.screen() == text end, 5000, "the screen is back")
+end
+
+function T.on_a_terminal_the_ink_is_drawn_in_colour()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  local ui = terminal()
+  t.wait(function() return ui.screen():find("x", 1, true) end, 5000, "the text is drawn")
+  ui.lua('require("avi.ui.dither").solid()')
+  -- A cell of the V, found in the frame the terminal is showing.
+  local _, marks = dither.frame(80, 24, 1, 1)
+  local v
+  for _, mark in ipairs(marks) do
+    if mark[4] == "AviDitherWhite" then v = v or { mark[1] + 1, mark[2] / #"█" + 1 } end
+  end
+  local function white()
+    local rows = ui.cells()
+    local shown = rows[v[1]] and rows[v[1]][v[2]]
+    return shown and shown[1] == "█" and shown[2] == sgr("white") and rows
+  end
+  local rows = t.wait(white, 5000, "the V is white")
+  t.eq(sgr("white"), rows[v[1]][v[2]][3], "no gap where a font leaves one around the block")
+  t.ok(rows[1][1][2] ~= sgr("white"), "a corner is one of the patches")
+  ui.lua('vim.cmd.colorscheme("default")')
+  vim.wait(200)
+  t.ok(white(), "still white after a colorscheme change")
 end
 
 function T.the_overlay_follows_a_resize()
@@ -225,9 +420,12 @@ function T.the_screen_is_solid_where_a_block_is_two_cells_wide()
   set(vim.o, "ambiwidth", "double")
   dither.solid()
   t.ok(all("⣿"), "every dot of every cell")
-  t.ok(vim.iter(vim.fn.getmatches(vim.api.nvim_list_wins()[2])):any(function(match)
-    return match.group == "AviDitherSolid" and match.pattern:find("⣿", 1, true)
-  end), "and opaque")
+  -- Every character is under a highlight that puts its ink behind it too.
+  local covered = 0
+  for _, mark in ipairs(extmarks()) do
+    if mark[4].hl_group:find("Solid$") then covered = covered + mark[4].end_col - mark[3] end
+  end
+  t.eq(81 * vim.o.lines * #"⣿", covered, "and no gaps between the dots")
 end
 
 function T.the_overlay_stays_on_the_tab_being_looked_at()
@@ -241,14 +439,6 @@ function T.the_overlay_stays_on_the_tab_being_looked_at()
   t.ok(all("█"), "covering followed to the new tab")
   vim.cmd("tabprevious")
   t.ok(all("█"), "held solid, it follows too")
-end
-
-function T.the_snow_stays_opaque_through_a_colorscheme_change()
-  screen()
-  dither.solid()
-  vim.cmd.colorscheme("default")
-  t.eq(0, vim.api.nvim_get_hl(0, { name = "AviDitherSolid" }).blend)
-  t.eq(0xe6edf3, vim.api.nvim_get_hl(0, { name = "AviDither" }).fg)
 end
 
 function T.nothing_is_drawn_when_turned_off()
