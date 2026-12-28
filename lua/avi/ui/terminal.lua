@@ -1,7 +1,8 @@
--- Floating shells, numbered from 1 in each workspace. They live in avi's private
+-- Floating shells, numbered from 1 in each project. They live in avi's private
 -- tmux server, so what runs in them outlives both the window and avi; showing
 -- one only attaches to it.
 local M = {}
+local floats = require("avi.floats")
 local tmux = require("avi.tmux")
 
 local group = vim.api.nvim_create_augroup("avi-terminal", { clear = true })
@@ -28,24 +29,21 @@ local function type_in(window, cursor)
   end)
 end
 
-local function session_name(name, number)
-  return number == 1 and name or (name .. "_" .. number)
-end
-
 -- The terminal to show when no number is given: the last one used or, if it has
 -- ended, the first that is still running.
 local function default_number(name, live)
-  if last[name] and live[session_name(name, last[name])] then return last[name] end
+  if last[name] and live[floats.session(name, last[name])] then return last[name] end
   local first
   for session in pairs(live) do
-    local number = session == name and 1
-      or vim.startswith(session, name .. "_") and tonumber(session:sub(#name + 2)) or nil
+    local number = floats.number(name, session)
     if number and (not first or number < first) then first = number end
   end
   return first or 1
 end
 
 local function create(name, directory)
+  -- tmux would quietly start in the home folder instead.
+  if vim.fn.isdirectory(directory) ~= 1 then return false, directory .. " does not exist." end
   local created, why = tmux.create(name, directory, { vim.env.SHELL or "/bin/sh", "-l" })
   if not created then return false, why end
   -- Neovim cannot see tmux's history, so tmux handles the wheel and selections.
@@ -73,17 +71,17 @@ end
 
 function M.is_open() return open ~= nil end
 
--- options: name (of the first terminal's tmux session), number (optional),
--- directory, title, focus_sidebar.
+-- options: directory, number (optional), title, focus_sidebar.
 function M.show(options)
   local live = tmux.sessions()
-  local number = options.number or default_number(options.name, live)
-  local session = session_name(options.name, number)
+  local name = floats.name(options.directory)
+  local number = options.number or default_number(name, live)
+  local session = floats.session(name, number)
   if not live[session] then
     local ok, why = create(session, options.directory)
     if not ok then return vim.notify("Could not open the terminal: " .. why, vim.log.levels.ERROR) end
   end
-  last[options.name] = number
+  last[name] = number
   local view = {
     origin = vim.api.nvim_get_current_win(), cursor = vim.api.nvim_win_get_cursor(0),
     insert = vim.fn.mode():match("^[it]") ~= nil,
@@ -94,6 +92,8 @@ function M.show(options)
     style = "minimal", border = "rounded", footer = " Ctrl-\\ hide ",
     title = " Terminal " .. number .. " · " .. options.title .. " ",
   }))
+  local colour = floats.highlight(number)
+  vim.wo[view.window].winhighlight = "FloatBorder:" .. colour .. ",FloatTitle:" .. colour
   open = view
   vim.fn.termopen(tmux.command({ "attach-session", "-t", "=" .. session }), {
     env = { TMUX = "" },

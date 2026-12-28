@@ -337,16 +337,21 @@ open as normal Neovim buffers, so you can edit alongside the agent.
 
 `Ctrl-\` opens a shell in a floating window, from any mode, and hides it
 again. For more than one, type a number first in Normal mode: `2 Ctrl-\` opens
-terminal 2. `Ctrl-\` alone brings back the one you used last. Each workspace
-has its own terminals, in its worktree. On a project's heading, or with no
-workspace, they are the main checkout's. What runs in one keeps running while
-it is hidden and after you quit avi, so it is a good place for a server;
-nothing in the sidebar shows that one is running. It needs tmux.
+terminal 2. `Ctrl-\` alone brings back the one you used last. Terminals belong
+to a project and start in its folder, not in a worktree: open them from the
+project's heading or from any of its sessions. What runs in one keeps running
+while it is hidden and after you quit avi, so it is a good place for a server.
+It needs tmux.
 
-`exit` ends a shell. Archiving or deleting the workspace ends all of its
-shells; the main checkout's end only with `exit`. The mouse wheel scrolls
-back, and dragging copies to the macOS clipboard. `Ctrl-]` goes to the sidebar
-and `Ctrl-Z` suspends avi; every other key goes to the shell. In avi's other
+A line under the project's heading shows what is running, such as
+`▶ 1 npm run dev  ▶ 3 sleep 60`, and catches up within about 5 seconds. Each
+number has its own colour, which its terminal's border shares. Terminals at a
+prompt are not listed.
+
+`exit` ends a shell. Deleting the project ends all of its shells; archiving or
+deleting a session leaves them alone. The mouse wheel scrolls back, and
+dragging copies to the macOS clipboard. `Ctrl-]` goes to the sidebar and
+`Ctrl-Z` suspends avi; every other key goes to the shell. In avi's other
 terminals, too, `Ctrl-\` is taken, so `Ctrl-\ Ctrl-N` does not leave Terminal
 mode.
 

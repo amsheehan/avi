@@ -29,7 +29,8 @@ end
 
 -- Start `argv` in a detached tmux session.
 function M.create(name, directory, argv)
-  local args = { "new-session", "-d", "-s", name, "-c", directory, "--", "/usr/bin/env", "--" }
+  -- tmux expands #{…} and the like in the directory.
+  local args = { "new-session", "-d", "-s", name, "-c", (directory:gsub("#", "##")), "--", "/usr/bin/env", "--" }
   vim.list_extend(args, argv)
   -- tmux parses a trailing semicolon as a command separator, even in argv.
   for index, value in ipairs(args) do args[index] = value:gsub(";$", "\\;") end

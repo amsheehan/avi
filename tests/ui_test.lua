@@ -1233,6 +1233,77 @@ function T.deleting_a_project_offers_to_delete_its_hidden_archived_workspaces()
   t.eq(nil, client.state.workspaces[started_session.workspace])
 end
 
+function T.deleting_a_project_says_how_many_running_terminals_it_ends()
+  setup()
+  local id = client.call("project_create", { directory = t.repo(), name = "Servers" }).project
+  client.poll()
+  local function question(running)
+    client.terminals = { [id] = running }
+    vim.api.nvim_set_current_win(sidebar.window)
+    to_heading()
+    keys("D")
+    local title = vim.api.nvim_win_get_config(0).title
+    keys("n")
+    return vim.trim(type(title) == "table" and title[1][1] or title)
+  end
+  t.eq("Delete the project Servers?", question(nil))
+  t.eq("Delete the project Servers and its 1 running terminal?", question({ { number = 1, command = "a" } }))
+  local started_session = client.call("start", { project = id, text = "ECHO hi" })
+  client.poll()
+  settled(started_session.session)
+  client.call("archive", { workspace = started_session.workspace })
+  client.poll()
+  t.eq("Delete the project Servers, its 1 archived workspace and 2 running terminals?",
+    question({ { number = 1, command = "a" }, { number = 2, command = "b" } }))
+end
+
+function T.running_terminals_are_listed_under_the_projects_heading_in_their_colours()
+  setup()
+  local id = client.call("project_create", { directory = t.repo(), name = "Servers" }).project
+  client.poll()
+  local function line(running)
+    client.terminals = { [id] = running }
+    sidebar.draw()
+    for row, entry in pairs(sidebar.rows()) do
+      if entry.project == id and not entry.workspace then
+        local text = vim.api.nvim_buf_get_lines(sidebar.buffer, row - 1, row, false)[1]
+        if text:find("▶", 1, true) then return text, row end
+      end
+    end
+  end
+  t.eq(nil, line(nil), "no line with nothing running")
+  local text, row = line({ { number = 1, command = "npm run dev" }, { number = 8, command = "sleep 60" } })
+  t.eq("   ▶ 1 npm run dev  ▶ 8 sleep 60", text)
+  local colours = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(sidebar.buffer, -1, { row - 1, 0 }, { row - 1, -1 }, { details = true })) do
+    local group = mark[4].hl_group
+    if group then colours[group] = vim.trim(text:sub(mark[3] + 1, mark[4].end_col)) end
+  end
+  t.eq("▶ 1 npm run dev", colours.AviTerminal1)
+  t.eq("▶ 8 sleep 60", colours.AviTerminal2, "after six, the colours start again")
+  local seen = {}
+  for number = 1, 6 do
+    local colour = vim.api.nvim_get_hl(0, { name = "AviTerminal" .. number }).fg
+    t.ok(colour and not seen[colour], "a colour of its own")
+    seen[colour] = true
+  end
+  local width = vim.api.nvim_win_get_width(sidebar.window)
+  text = line({ { number = 1, command = ("x"):rep(80) }, { number = 2, command = "short" } })
+  t.ok(vim.fn.strdisplaywidth(text) < width, text)
+  t.match("▶ 1 x+…  ▶ 2 short$", text, "the long command gives way")
+  local many = {}
+  for number = 1, 6 do many[number] = { number = number, command = "npm run dev" } end
+  text = line(many)
+  t.ok(vim.fn.strdisplaywidth(text) < width, text)
+  for number = 1, 6 do t.match(" " .. number, text, "every number stays") end
+  vim.api.nvim_win_set_width(sidebar.window, 24)
+  for number = 7, 8 do many[number] = { number = number, command = "npm run dev" } end
+  t.eq("   ▶ 1 2 3 4 5 6 7 8", line(many), "also in a narrow sidebar")
+  local before = vim.uv.hrtime()
+  line({ { number = 1, command = ("x"):rep(3000) } })
+  t.ok(vim.uv.hrtime() - before < 100e6, "a very long command does not hold up drawing")
+end
+
 function T.slash_model_and_effort_change_one_setting_each()
   setup()
   avi.new_session()

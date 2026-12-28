@@ -5,6 +5,7 @@ local agents = require("avi.agents")
 local common = require("avi.provider.common")
 local config = require("avi.config")
 local devserver = require("avi.devserver")
+local floats = require("avi.floats")
 local git = require("avi.git")
 local names = require("avi.names")
 local spotlight = require("avi.spotlight")
@@ -22,6 +23,7 @@ local runtimes = {}    -- session id -> provider adapter
 local transcripts = {} -- session id -> { items, index, ops, first }
 local requests = {}    -- session id -> { request id -> full request }
 local replays = {}     -- session id -> input to resend if resuming fails
+local floating = {}    -- project id -> its floating terminals that run something; never saved
 local idle_ticks = 0 -- seconds of running time since a UI last polled
 local save_scheduled, loaded = false, false
 local op_limit = 4000
@@ -698,6 +700,7 @@ function api.poll(params)
   idle_ticks = 0
   local result = { rev = rev }
   if params.rev ~= rev then
+    result.terminals = next(floating) and floating or nil
     result.state = state
     if not next(state.workspaces) then
       result.state = { workspaces = vim.empty_dict(), sessions = vim.empty_dict(), projects = state.projects }
@@ -1052,6 +1055,8 @@ function api.project_delete(params)
   end
   for _, id in ipairs(archived) do api.delete({ workspace = id }) end
   state.projects[project.id] = nil
+  -- Another project may have the same folder, and so the same terminals.
+  if tmux.available() and not project_for(project.dir) then floats.kill(floats.name(project.dir)) end
   touch()
   return true
 end
@@ -1155,10 +1160,7 @@ local function teardown(workspace, force)
     local restored, why = spotlight_stop(workspace.repository)
     if not restored then fail("Spotlight could not restore your main checkout: " .. why) end
   end
-  local float = "float-" .. workspace.id -- its floating terminals: this, and this .. "_2" and so on
-  for name in pairs(tmux.sessions()) do
-    if name == float or vim.startswith(name, float .. "_") then tmux.kill(name) end
-  end
+  floats.kill("float-" .. workspace.id) -- from before terminals belonged to projects
   for _, session in ipairs(sessions_of(workspace.id)) do
     -- A terminal has nothing to keep once its process is gone.
     if session.kind == "terminal" then forget_session(session) else stop_session(session) end
@@ -1325,6 +1327,16 @@ busy = function()
   return false
 end
 
+local function refresh_floating()
+  util.async(function()
+    local running, found = floats.running(), {}
+    for id, project in pairs(state.projects) do found[id] = running[floats.name(project.dir)] end
+    if vim.deep_equal(found, floating) then return end
+    floating = found
+    rev = rev + 1
+  end)
+end
+
 local ticks = 0
 function M.tick()
   ticks = ticks + 1
@@ -1343,6 +1355,7 @@ function M.tick()
     end
   end
   if ticks % 5 == 0 and tmux.available() then
+    refresh_floating()
     local terminals = false
     for _, session in pairs(state.sessions) do terminals = terminals or session.kind == "terminal" end
     if terminals then
@@ -1402,6 +1415,7 @@ function M._reset()
   M.shutdown()
   state, rev, loaded, idle_ticks = { workspaces = {}, sessions = {}, projects = {} }, 1, false, 0
   runtimes, transcripts, requests, replays, refreshing, syncing = {}, {}, {}, {}, {}, {}
+  floating = {}
 end
 M._state = function() return state end
 M._spotlight_sync = spotlight_sync

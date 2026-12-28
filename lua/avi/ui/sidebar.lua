@@ -3,6 +3,7 @@
 -- server and pull request details.
 local agents = require("avi.agents")
 local client = require("avi.client")
+local floats = require("avi.floats")
 local motion = require("avi.ui.motion")
 local M = {}
 
@@ -155,6 +156,27 @@ local function detail_segments(workspace)
     add("#" .. tostring(pr.number) .. checks .. (pr.review == "approved" and " approved" or ""), group)
   end
   if workspace.pr_error then add("gh sign-in", "AviWarn") end
+  return segments
+end
+
+-- What runs in a project's floating terminals: { text, highlight } for each.
+-- To fit `room`, commands are cut, the longest first, and at last left out.
+local function terminal_segments(running, room)
+  local widest = 0
+  for _, entry in ipairs(running) do widest = math.max(widest, vim.fn.strdisplaywidth(entry.command)) end
+  for limit = math.min(widest, room), 2, -1 do
+    local segments, total = {}, 0
+    for index, entry in ipairs(running) do
+      local text = (index > 1 and "  " or "") .. "▶ " .. entry.number .. " " .. truncate(entry.command, limit)
+      segments[index] = { text, floats.highlight(entry.number) }
+      total = total + vim.fn.strdisplaywidth(text)
+    end
+    if total <= room then return segments end
+  end
+  local segments = {}
+  for index, entry in ipairs(running) do
+    segments[index] = { (index > 1 and " " or "▶ ") .. entry.number, floats.highlight(entry.number) }
+  end
   return segments
 end
 
@@ -339,6 +361,17 @@ function M.draw(prefer)
     mark(#lines, #project.name, -1, "AviDim")
     rows[#lines] = { project = project.id, repository = key }
     if prefer == project.id then cursor_row = #lines end
+    local running = client.terminals[project.id]
+    if running then
+      local text, spans = "   ", {}
+      for index, segment in ipairs(terminal_segments(running, columns - 4)) do
+        spans[index] = { #text, #text + #segment[1], segment[2] }
+        text = text .. segment[1]
+      end
+      lines[#lines + 1] = text
+      rows[#lines] = rows[#lines - 1]
+      for _, span in ipairs(spans) do mark(#lines, span[1], span[2], span[3]) end
+    end
     local entries = groups[project.id]
     table.sort(entries, function(a, b)
       if ranks[a.status] ~= ranks[b.status] then return ranks[a.status] < ranks[b.status] end
