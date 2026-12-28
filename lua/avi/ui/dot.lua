@@ -39,31 +39,50 @@ local function at_prompt(text)
 end
 
 local function in_menu(text) return text:find("open your Dot conversation", 1, true) ~= nil end
+local function summoning(text) return text:find("Summoning your Dot", 1, true) ~= nil end
+local function in_dot(text) return text:find("⌃c to close", 1, true) ~= nil end
+local function at_coding_prompt(text) return text:find(">_ OpenAI Codex", 1, true) ~= nil end
 
 -- Whether Dot was reached in this Codex. Kept in tmux, which outlives avi.
+-- (Earlier versions of avi wrote "open" there without checking.)
 local function opened()
-  return tmux.run({ "show-options", "-v", "-t", "=" .. M.id .. ":", "@avi_dot" }).stdout:find("open", 1, true) ~= nil
+  return tmux.run({ "show-options", "-v", "-t", "=" .. M.id .. ":", "@avi_dot" }).stdout:find("reached", 1, true) ~= nil
+end
+
+local function set_opened()
+  tmux.run({ "set-option", "-t", "=" .. M.id .. ":", "@avi_dot", "reached" })
 end
 
 -- Type /dot into a Codex that has not opened Dot yet. Returns what went wrong.
 -- An unknown command would go to the model as a message, so Enter waits for
 -- Codex's menu to offer it. (Codex sends a /dot given on its command line to
--- the model too.)
+-- the model too.) The menu offers it before Codex can open Dot, and Codex then
+-- refuses, so ask until it does.
 local function enter_dot()
   local ready = wait_for(M.ready_ms, at_prompt)
   if ready == false then
     return "Codex is asking something first, such as to sign in. Answer it, then press Enter on Dot again."
   end
-  for _ = 1, ready and 2 or 0 do -- again, in case the first keys came too early
+  if ready and in_dot(screen().stdout) then return set_opened() end
+  local deadline = vim.uv.now() + M.ready_ms
+  local not_offered = 0
+  while ready ~= nil and not_offered < 2 do -- twice, in case the first keys came too early
     press("C-u")
     press("-l", "/dot")
     ready = wait_for(menu_ms, in_menu)
     if ready then
       press("Enter")
-      tmux.run({ "set-option", "-t", "=" .. M.id .. ":", "@avi_dot", "open" })
-      return
+      ready = wait_for(1000, function(text) return summoning(text) or in_dot(text) end)
+      if ready then
+        ready = wait_for(M.ready_ms, function(text) return not summoning(text) end)
+        if ready and not at_coding_prompt(screen().stdout) then return set_opened() end
+        if ready ~= nil then return "Codex could not reach Dot. Press Enter on Dot to try again." end
+      elseif ready == false and vim.uv.now() > deadline then
+        return "Codex is taking long to start. Press Enter on Dot to try again."
+      end
+    elseif ready == false then
+      not_offered = not_offered + 1
     end
-    if ready == nil then break end
   end
   if ready == nil then return "Codex closed before Dot opened. Run `codex update`, then try again." end
   tmux.kill(M.id) -- so that the next try starts the updated Codex
@@ -71,13 +90,18 @@ local function enter_dot()
 end
 
 local starting = false
+local when_ready -- the latest on_ready; nil while nobody waits for Dot
 
 -- Make sure Codex runs, on its way to Dot. Returns "open" when Dot is there
 -- already, "starting" when `on_ready` will be called once Codex can be typed
--- into (never, if it ends first), or nil and why not.
+-- into (never, if it ends first), or nil and why not. Without `on_ready`, as
+-- when avi starts, problems wait to be reported until Dot is asked for.
 function M.start(on_ready)
   if not tmux.available() then return nil, "Dot needs tmux, which is not installed." end
-  if starting then return "starting" end
+  if starting then
+    when_ready = on_ready or when_ready
+    return "starting"
+  end
   if not tmux.sessions()[M.id] then
     local codex = vim.fn.exepath(vim.env.AVI_CODEX or "codex")
     if codex == "" then return nil, "Dot needs Codex, which is not installed (`codex` not found)." end
@@ -88,13 +112,14 @@ function M.start(on_ready)
   elseif opened() then
     return "open"
   end
-  starting = true
+  starting, when_ready = true, on_ready
   util.async(function()
     local ok, problem = pcall(enter_dot)
     starting = false
+    if not when_ready then return end
     if problem then vim.notify(ok and problem or "avi: " .. tostring(problem), vim.log.levels.WARN) end
     -- A terminal that is closing would swallow the next key.
-    if tmux.sessions()[M.id] then on_ready() end
+    if tmux.sessions()[M.id] then when_ready() end
   end)
   return "starting"
 end

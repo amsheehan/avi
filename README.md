@@ -114,7 +114,8 @@ chatgpt.com or claude.ai.
 **Dot** opens the conversation with your ChatGPT Dot. It is Codex's own
 screen, so its keys are Codex's, except that `Ctrl-C` and `Ctrl-]` return to
 the sidebar. It needs tmux and a Codex with the Dot screen (0.180.0 has it),
-signed in with ChatGPT; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
+signed in with ChatGPT. avi starts it in the background when avi itself starts,
+so that it is ready when you open it; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
 
 ## The sidebar
 

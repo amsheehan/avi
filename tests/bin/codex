@@ -4,8 +4,9 @@ import json, os, sys, uuid
 
 def screen():
     """Codex's own screen, as far as avi's Dot row needs it. FAKE_CODEX_SCREEN picks a variant:
-    "question" asks something first, "nodot" has no /dot command, "exit" does not start, "slow" takes a second."""
-    import termios, tty
+    "question" asks something first, "nodot" has no /dot command, "exit" does not start, "slow" takes a second,
+    "early" refuses /dot at first, "offline" cannot reach Dot the first time."""
+    import time, tty
     variant = os.environ.get("FAKE_CODEX_SCREEN", "")
     record = open(os.path.join(os.environ.get("FAKE_CLAUDE_DIR", "/tmp"), "screen.log"), "a", buffering=1)
     record.write("start %s\n" % " ".join(sys.argv[1:]))
@@ -13,30 +14,42 @@ def screen():
         sys.exit("error: Unknown feature flag: tui_dots")
     tty.setraw(0)
     if variant == "slow":
-        import time
         time.sleep(1)
         variant = ""
     def show(*lines):
         sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(lines))
         sys.stdout.flush()
+    refusals = 2 if variant == "early" else 0
     if variant == "question":
         show("Do you trust this directory?", "\u203a 1. Yes", "  2. No")
     else:
-        show("OpenAI Codex", "", "\u203a Ask Codex to do anything", "footer")
+        show(">_ OpenAI Codex", "", "\u203a Ask Codex to do anything", "footer")
     typed = ""
     while True:
         key = os.read(0, 1).decode("latin-1")
         record.write("key %r\n" % key)
         if key == "\r":
-            show("DOT ROOM" if typed == "/dot" and not variant else "SENT TO THE MODEL: " + typed)
+            if typed != "/dot" or variant == "nodot":
+                show("SENT TO THE MODEL: " + typed)
+            elif refusals:
+                refusals -= 1
+                show("Wait for the coding thread to start, then use /dot.", ">_ OpenAI Codex", "\u203a Ask Codex to do anything", "footer")
+            else:
+                show(">_ OpenAI Codex", "Summoning your Dot\u2026  Esc to cancel", "\u203a Ask Codex to do anything", "footer")
+                time.sleep(0.3)
+                if variant == "offline":
+                    variant = ""
+                    show(">_ OpenAI Codex", "Dot is unreachable", "\u203a Ask Codex to do anything", "footer")
+                else:
+                    show("DOT ROOM", "\u203a Ask Codex to do anything", "\u2303c to close")
             typed = ""
         elif key == "1" and variant == "question":
             variant = ""
-            show("OpenAI Codex", "", "\u203a Ask Codex to do anything", "footer")
+            show(">_ OpenAI Codex", "", "\u203a Ask Codex to do anything", "footer")
         else:
             typed = "" if key == "\x15" else typed + key
             menu = "\u203a /dot  open your Dot conversation" if typed == "/dot" and variant != "nodot" else ""
-            show("OpenAI Codex", menu, "\u203a " + typed, "footer")
+            show(">_ OpenAI Codex", menu, "\u203a " + typed, "footer")
 
 if "app-server" not in sys.argv:
     screen()

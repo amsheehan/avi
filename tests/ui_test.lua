@@ -26,6 +26,7 @@ local function setup(settings)
   vim.env.AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex"
   vim.env.FAKE_CLAUDE_DIR = fake
   vim.env.AVI_SOCKET = "avi-test-" .. vim.fn.getpid()
+  t.defer(function() require("avi.tmux").run({ "kill-server" }) end)
   t.write(vim.env.AVI_CONFIG, vim.json.encode(vim.tbl_extend("force", { dev_autostart = false, notify = false }, settings or {})))
   local repo = t.repo({ ["src/app.lua"] = "local a = 1\nreturn a\n" })
   vim.env.AVI_WORKSPACE = repo
