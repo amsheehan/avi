@@ -17,6 +17,8 @@ left edge, on both of its lines, and its name in the same colour:
     panther +40 −8
 ```
 
+- The block cursor is hidden on the open session's rows, so it does not cover
+  the bar; the grey band still shows where the cursor is.
 - Status marks, the unread dot and the glow when work ends stay as they are.
 - The same goes for pinned rows, sessions nested under a workspace, delegated
   agents, and the Dot, ChatGPT and Claude rows. A pinned session is marked in

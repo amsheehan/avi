@@ -9,6 +9,8 @@ local M = {}
 
 local namespace = vim.api.nvim_create_namespace("avi-sidebar")
 local rows = {}
+local bars = {} -- row -> true where the open session's bar is
+local usual_cursor -- 'guicursor' while the cursor is hidden
 local before = {} -- workspace id -> { status, dev } when last drawn
 M.show_archived = false
 M.selected = nil -- session id shown in the main pane
@@ -180,8 +182,24 @@ local function terminal_segments(running, room)
   return segments
 end
 
+-- The block cursor would cover a piece of the open session's bar. Hide it on
+-- those rows, where the line's background shows the cursor well enough. With
+-- an empty 'guicursor' Neovim would not bring it back, so leave it then.
+local function update_cursor()
+  local hide = vim.api.nvim_get_current_win() == M.window and bars[vim.api.nvim_win_get_cursor(M.window)[1]]
+  if hide and not usual_cursor and vim.o.guicursor ~= "" then
+    usual_cursor = vim.o.guicursor
+    vim.o.guicursor = usual_cursor .. ",n-v:block-AviNoCursor"
+  elseif usual_cursor and not hide then
+    vim.o.guicursor, usual_cursor = usual_cursor, nil
+  end
+end
+
 function M.setup(buffer, window)
   M.buffer, M.window = buffer, window
+  local group = vim.api.nvim_create_augroup("avi-sidebar-cursor", {})
+  vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = buffer, callback = update_cursor })
+  vim.api.nvim_create_autocmd("WinEnter", { group = group, callback = update_cursor })
 end
 
 local function width()
@@ -445,12 +463,12 @@ function M.draw(prefer)
     end
   end
   -- What is open has a bar down its left edge and its name in the same colour.
-  local bars = {}
+  bars = {}
   for _, row in pairs({ selected_row or false, selected_pin or false }) do
     if row then
       mark(row, names[row][1], names[row][2], "AviOpen")
-      bars[#bars + 1] = row
-      if rows[row + 1] == rows[row] then bars[#bars + 1] = row + 1 end -- the details under it
+      bars[row] = true
+      if rows[row + 1] == rows[row] then bars[row + 1] = true end -- the details under it
     end
   end
   vim.bo[M.buffer].modifiable = true
@@ -463,7 +481,7 @@ function M.draw(prefer)
       end_col = entry[3] >= 0 and math.min(entry[3], #text) or #text, hl_group = entry[4],
     })
   end
-  for _, row in ipairs(bars) do
+  for row in pairs(bars) do
     pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, row - 1, 0, {
       virt_text = { { "▌", "AviOpen" } }, virt_text_pos = "overlay", hl_mode = "combine",
     })
@@ -491,6 +509,7 @@ function M.draw(prefer)
     end
   end
   if target then vim.api.nvim_win_set_cursor(M.window, { math.min(target, #lines), 0 }) end
+  update_cursor()
 end
 
 -- Move the cursor to the next or previous project heading, workspace or session.

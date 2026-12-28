@@ -508,6 +508,41 @@ function T.an_open_agent_is_marked_instead_of_its_session()
   t.ok(vim.endswith(lines[1], " " .. names[1]), "the agent's label is coloured, not its icon")
 end
 
+function T.the_block_cursor_does_not_cover_the_open_sessions_bar()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  local second = client.call("start", { directory = repo, text = "ECHO two" })
+  settled(second.session)
+  avi.open(first.session)
+  local usual = vim.o.guicursor
+  local function hidden() return vim.o.guicursor:find("AviNoCursor", 1, true) ~= nil end
+  local function to_session(id)
+    to_row(function(row) return row.session == id end)
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = sidebar.buffer })
+  end
+  sidebar.draw(first.session)
+  t.ok(not hidden(), "the cursor is in the chat")
+  vim.api.nvim_set_current_win(sidebar.window)
+  t.ok(hidden(), "on the open session")
+  to_session(second.session)
+  t.eq(usual, vim.o.guicursor, "on another session")
+  to_session(first.session)
+  t.ok(hidden(), "back on the open session")
+  sidebar.selected = second.session
+  sidebar.draw()
+  t.eq(usual, vim.o.guicursor, "another session was opened")
+  sidebar.selected = first.session
+  sidebar.draw()
+  t.ok(hidden())
+  vim.api.nvim_set_current_win((chat.windows()))
+  t.eq(usual, vim.o.guicursor, "every other window has its cursor")
+  t.defer(function() vim.o.guicursor = usual end)
+  vim.o.guicursor = ""
+  vim.api.nvim_set_current_win(sidebar.window)
+  t.eq("", vim.o.guicursor, "Neovim would not bring the cursor back")
+end
+
 function T.the_open_chats_row_is_marked()
   setup()
   sidebar.selected = "dot"
