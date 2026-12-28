@@ -85,8 +85,11 @@ local function launch(address, directory, args)
   }, function() end)
   vim.uv.fs_close(null)
   if handle then handle:unref() end
-  if not handle or not wait(5000, answers) then return nil, "The IDE did not start." end
-  return address
+  if handle and wait(5000, answers) then return address end
+  -- Left behind, it would block every later start. No screen has shown it, so
+  -- there is no work to lose.
+  if handle then handle:kill("sigkill") end
+  return nil, "The IDE did not start."
 end
 
 -- Start the IDE for a directory, or find the one it has. `arrival` becomes

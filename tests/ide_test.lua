@@ -170,6 +170,28 @@ function T.an_ide_that_cannot_start_says_so()
   t.eq("The IDE did not start.", err)
 end
 
+-- Left behind, it would block every later start for its directory.
+function T.a_failed_start_leaves_no_process_behind()
+  helpers.isolate()
+  local directory = t.repo()
+  local address = helpers.start(directory)
+  helpers.kill(address)
+  local spawn = vim.uv.spawn
+  t.defer(function() vim.uv.spawn = spawn end)
+  vim.uv.spawn = function(path, options, ...)
+    local handle, pid = spawn(path, options, ...)
+    if options.args[1] == "--embed" then vim.uv.kill(pid, "sigstop") end
+    return handle, pid
+  end
+  local started, err = ide.start(directory, { ui = "", animations = false })
+  t.eq(nil, started)
+  t.eq("The IDE did not start.", err)
+  t.wait(function() return #helpers.pids(address) == 0 end, 2000, "its process is still there")
+  vim.uv.spawn = spawn
+  helpers.start(directory)
+  t.eq(true, ide.running(address), "the next start is free to try again")
+end
+
 function T.unsaved_buffers_are_reported_with_their_text()
   local address, server, directory = open()
   t.eq({}, ide.unsaved(address))
