@@ -1,0 +1,128 @@
+-- The IDE of a directory: the user's own Neovim, running as a separate process
+-- that avi starts, asks questions and stops over its socket. Used by both the
+-- UI and the background process.
+local util = require("avi.util")
+local M = {}
+
+-- One address for each directory, and for each avi state directory, so a
+-- second avi (or a test) never meets another one's IDEs.
+function M.address(directory)
+  local sockets, err = util.socket_dir()
+  if not sockets then return nil, err end
+  local key = vim.fn.sha256(util.state_dir() .. "\n" .. util.realpath(directory)):sub(1, 24)
+  return sockets .. "/ide-" .. key .. ".sock"
+end
+
+-- avi's own Neovim sets these for its children. Another Neovim that inherits
+-- them loads the wrong runtime and writes to the wrong log.
+function M.env()
+  local env = vim.fn.environ()
+  env.VIMRUNTIME, env.NVIM, env.NVIM_LOG_FILE = nil, nil, nil
+  return env
+end
+
+-- Ask through a client process, not a channel: an IDE that hangs then costs
+-- only the timeout, and inside util.async nothing waits for it.
+function M.call(address, expression, timeout)
+  local result = util.exec({ vim.v.progpath, "--server", address, "--remote-expr", expression },
+    { env = M.env(), clear_env = true, timeout = timeout or 2000 })
+  return result.ok and vim.trim(result.stdout) or nil
+end
+
+-- JSON inside a Vimscript single-quoted string, where only ' needs doubling.
+local function quoted(value)
+  return "'" .. vim.json.encode(value):gsub("'", "''") .. "'"
+end
+
+-- Call a function of the IDE's glue (ide_glue.lua).
+function M.send(address, name, value)
+  local reply = M.call(address, "v:lua.AviIde." .. name .. "(" .. quoted(value) .. ")")
+  if not reply then return nil end
+  local ok, decoded = pcall(vim.json.decode, reply, { luanil = { object = true, array = true } })
+  if ok then return decoded end
+  return reply
+end
+
+function M.running(address)
+  return M.call(address, "1") == "1"
+end
+
+-- Whether a process holds the socket, even one too busy to answer. A socket
+-- file left by a killed IDE refuses the connection.
+local function listening(address)
+  local ok, channel = pcall(vim.fn.sockconnect, "pipe", address)
+  if not ok or channel == 0 then return false end
+  vim.fn.chanclose(channel)
+  return true
+end
+
+-- Unhurried, because each look at a process that hangs stays in its queue of
+-- connections, and a full queue refuses the next one as a dead socket does.
+local function wait(timeout, done)
+  local deadline = vim.uv.hrtime() + timeout * 1e6
+  while not done() do
+    if vim.uv.hrtime() > deadline then return false end
+    if coroutine.running() then util.sleep(50) else vim.wait(50) end
+  end
+  return true
+end
+
+-- Start the IDE for a directory, or find the one it has. `arrival` becomes
+-- AviIde.state there. Its startup finishes once a screen attaches.
+function M.start(directory, arrival)
+  local address, err = M.address(directory)
+  if not address then return nil, err end
+  if M.running(address) then return address end
+  -- Replacing the socket of an IDE that only hangs would put its unsaved work
+  -- out of reach.
+  if listening(address) then return nil, "The IDE is not answering." end
+  os.remove(address)
+  local args = {
+    "--embed", "--listen", address,
+    "--cmd", "let g:avi_ide = " .. quoted(arrival),
+    "--cmd", "luafile " .. vim.fn.fnameescape(vim.env.AVI_ROOT .. "/lua/avi/ide_glue.lua"),
+  }
+  if arrival.file then vim.list_extend(args, { "+" .. (arrival.line or 1), arrival.file }) end
+  local env = {}
+  for name, value in pairs(M.env()) do env[#env + 1] = name .. "=" .. value end
+  local null = vim.uv.fs_open("/dev/null", "r+", 0)
+  local handle = vim.uv.spawn(vim.v.progpath, {
+    args = args, cwd = directory, env = env, detached = true, stdio = { null, null, null },
+  }, function() end)
+  vim.uv.fs_close(null)
+  if handle then handle:unref() end
+  if not handle or not wait(5000, function() return listening(address) end) then
+    return nil, "The IDE did not start."
+  end
+  return address
+end
+
+-- The files with unsaved edits, or nil when the IDE does not answer.
+function M.unsaved(address)
+  local files = M.send(address, "unsaved")
+  return type(files) == "table" and files or nil
+end
+
+function M.save(address)
+  return M.send(address, "save") == "ok"
+end
+
+-- Stop the IDE, dropping unsaved edits. Returns whether it is gone.
+function M.stop(address)
+  -- One that hangs would obey later, when nobody expects it any more.
+  if not M.running(address) then return not listening(address) end
+  -- Until a screen has attached the glue is not loaded; then quit directly.
+  if M.send(address, "stop") ~= "ok" then M.call(address, "execute('qa!')") end
+  return wait(3000, function() return not listening(address) end)
+end
+
+-- Whether stopping the directory's IDE could lose work: it has unsaved edits,
+-- or it is there and does not say.
+function M.busy(directory)
+  local address = M.address(directory)
+  if not address or not listening(address) then return false end
+  local files = M.unsaved(address)
+  return not files or #files > 0
+end
+
+return M
