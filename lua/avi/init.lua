@@ -385,7 +385,7 @@ function M.changes()
   if not workspace.dir or not git.repository(workspace.dir) then return vim.notify("Not a git repository.") end
   if workspace.archived_at then return vim.notify("This workspace is archived; its worktree is gone.") end
   if not ensure_chat(workspace) then return vim.notify("Open a chat session first.") end
-  changes.open(workspace.id, main)
+  changes.open(workspace.id)
 end
 
 local function dev_view(workspace)
@@ -891,7 +891,7 @@ function M.setup()
     explore = function() M.explore("files") end, spotlight = function() spotlight() end,
   })
   changes.setup({
-    prompt = prompt_agent, back = chat.restore, focus_sidebar = focus_sidebar, edit = M.edit, quote = chat.quote,
+    prompt = prompt_agent, edit = M.edit, quote = chat.quote,
   })
 
   local commands = {
