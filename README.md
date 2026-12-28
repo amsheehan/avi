@@ -8,7 +8,7 @@ and runs Claude Code or Codex there, all in the background. You watch,
 steer, review the diff and ship from one keyboard-driven screen, and run as
 many sessions side by side as you like.
 
-Requires Neovim 0.10 or newer, Git, and at least one of `claude` or `codex`.
+Requires Neovim 0.13 or newer, Git, and at least one of `claude` or `codex`.
 tmux is needed only for terminals, and `gh` for pull request status.
 
 ## Install
