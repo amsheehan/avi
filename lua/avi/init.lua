@@ -854,6 +854,10 @@ local function os_notify(title, text)
   pcall(vim.system, { "osascript", "-e", script }, {}, function() end)
 end
 
+local function play_sound(name)
+  pcall(vim.system, { "afplay", "/System/Library/Sounds/" .. name .. ".aiff" }, {}, function() end)
+end
+
 local function on_state()
   local viewing = chat.active() and chat.active().id
   for id, session in pairs(client.state.sessions) do
@@ -861,7 +865,8 @@ local function on_state()
     local requests = #(session.requests or {})
     if before and session.kind == "chat" then
       local message
-      if requests > 0 and before.requests == 0 then
+      local needs_you = requests > 0 and before.requests == 0
+      if needs_you then
         local kind = session.requests[1].kind
         message = (kind == "plan" and "has a plan to review" or kind == "question" and "has a question" or "needs approval")
       elseif before.agent == "active" and session.agent == "done" then
@@ -870,10 +875,13 @@ local function on_state()
         message = "failed"
       end
       local workspace = client.state.workspaces[session.workspace]
-      if message and (id ~= viewing or not focused)
-          and config.load(workspace and (workspace.repository or workspace.dir)).notify then
-        vim.notify((session.name or id) .. " " .. message)
-        os_notify("avi", (session.name or id) .. " " .. message)
+      if message and (id ~= viewing or not focused) then
+        local settings = config.load(workspace and (workspace.repository or workspace.dir))
+        if settings.notify then
+          vim.notify((session.name or id) .. " " .. message)
+          os_notify("avi", (session.name or id) .. " " .. message)
+        end
+        if needs_you and settings.sound then play_sound(settings.sound) end
       end
     end
     previous[id] = { agent = session.agent, requests = requests }

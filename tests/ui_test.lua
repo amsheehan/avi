@@ -790,6 +790,55 @@ function T.repository_notify_setting_is_respected()
   t.eq({}, messages)
 end
 
+-- Records the sounds avi plays instead of playing them.
+local function sounds()
+  local played, system = {}, vim.system
+  vim.system = function(command, ...)
+    if command[1] ~= "afplay" then return system(command, ...) end
+    played[#played + 1] = command[2]
+  end
+  t.defer(function() vim.system = system end)
+  return played
+end
+
+function T.a_sound_plays_when_another_session_needs_you()
+  local repo = setup({ sound = "Glass" })
+  local played = sounds()
+  local other = client.call("start", { directory = repo, text = "ASK" })
+  t.wait(function() return session(other.session) and #session(other.session).requests == 1 end)
+  vim.wait(300)
+  t.eq({ "/System/Library/Sounds/Glass.aiff" }, played)
+end
+
+function T.no_sound_plays_for_the_session_on_screen()
+  setup({ sound = "Glass" })
+  local played = sounds()
+  avi.new_session()
+  send("ASK")
+  local id = active_id()
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  vim.wait(300)
+  t.eq({}, played)
+end
+
+function T.no_sound_plays_when_a_session_finishes()
+  local repo = setup({ sound = "Glass" })
+  local played = sounds()
+  local other = client.call("start", { directory = repo, text = "ECHO other" })
+  t.wait(function() return session(other.session) and session(other.session).agent == "done" end)
+  vim.wait(300)
+  t.eq({}, played)
+end
+
+function T.sound_is_off_by_default()
+  local repo = setup()
+  local played = sounds()
+  local other = client.call("start", { directory = repo, text = "ASK" })
+  t.wait(function() return session(other.session) and #session(other.session).requests == 1 end)
+  vim.wait(300)
+  t.eq({}, played)
+end
+
 function T.draft_text_survives_looking_at_another_session()
   local repo = setup()
   local other = client.call("start", { directory = repo, text = "ECHO other" })

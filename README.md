@@ -354,11 +354,14 @@ optional.
   "suggestions": true,
   "auto_archive_merged": true,
   "notify": true,
+  "sound": "Glass",
   "animations": true
 }
 ```
 
 `permission` is `ask`, `edits` or `auto`. `setup` and `dev` are detected when
-unset; set them to `false` to turn them off. `"animations": false` keeps
+unset; set them to `false` to turn them off. `sound` is off when unset; it
+names a macOS sound from `/System/Library/Sounds`, played when a session you
+are not looking at needs an approval, an answer or a plan review. `"animations": false` keeps
 everything still; it is read from your own file only, when avi starts. Sessions, transcripts, logs and
 worktrees live under `~/.local/state/nvim/avi` (`AVI_STATE_DIR` overrides it).

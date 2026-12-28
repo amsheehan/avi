@@ -19,6 +19,7 @@ M.defaults = {
   suggestions = true,       -- suggest the next prompt after a turn
   auto_archive_merged = true,
   notify = true,
+  sound = false,            -- macOS sound when a session needs you, such as "Glass"; false: silent
   animations = true,        -- read from the user's own file only: the UI is shared by every repository
 }
 
