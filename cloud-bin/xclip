@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stands in for xclip on a cloud machine, which has no screen and so no
+# clipboard: asks the terminal to copy instead (OSC 52), which reaches the
+# clipboard of the computer in front of the user. It cannot paste.
+for option; do
+  case "$option" in -o | -out) echo "xclip: a cloud machine cannot read your clipboard" >&2; exit 1 ;; esac
+done
+text=$(base64 | tr -d '\n')
+{ printf '\033]52;c;%s\007' "$text" > /dev/tty; } 2>/dev/null

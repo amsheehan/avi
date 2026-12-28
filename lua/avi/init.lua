@@ -875,19 +875,32 @@ function M.quit_when_idle()
   end))
 end
 
--- The project's cloud machine, in a tab of its own: avi over there has the same
--- keys, so all of them go to it.
+-- The project's cloud machine. Connecting and signing in happen in a floating
+-- pane; avi over there then takes the whole screen, in a tab of its own. It has
+-- the same keys, so all of them go to it.
 function M.cloud()
   if vim.env.AVI_CLOUD then return vim.notify("This is already the cloud machine.") end
   local project = current_project()
   local directory = project and project.dir or launch_directory()
-  vim.cmd.tabnew()
-  local buffer = vim.api.nvim_get_current_buf()
+  local buffer = vim.api.nvim_create_buf(false, true)
+  local pane = vim.api.nvim_open_win(buffer, true, vim.tbl_extend("force", terminal.layout(), {
+    style = "minimal", border = "rounded", title = " Cloud · " .. vim.fs.basename(directory) .. " ", footer = " Ctrl-C cancel ",
+  }))
   vim.bo[buffer].bufhidden = "wipe"
-  vim.wo.winbar = ""
+  vim.api.nvim_create_autocmd("TermRequest", { buffer = buffer, callback = function()
+    if not vim.v.termrequest:find("7752;avi-opens", 1, true) or not valid(pane) then return end
+    vim.schedule(function()
+      if not vim.api.nvim_buf_is_valid(buffer) then return end
+      vim.o.tabline = "%#AviTitle#  Cloud · " .. vim.fs.basename(directory):gsub("%%", "%%%%") .. "%*  ·  q in the sidebar returns to this computer"
+      vim.cmd("tab sbuffer " .. buffer)
+      vim.wo.winbar = ""
+      vim.api.nvim_win_close(pane, true)
+      vim.cmd.startinsert()
+    end)
+  end })
   local job
   job = vim.fn.termopen({ vim.env.AVI_ROOT .. "/avi", "cloud" }, {
-    cwd = directory, env = { AVI_WORKSPACE = directory },
+    cwd = directory, env = { AVI_WORKSPACE = directory, AVI_PANE = "1" },
     on_exit = vim.schedule_wrap(function(_, code)
       -- A failure stays on the screen, to be read.
       if code == 0 and vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
@@ -898,6 +911,20 @@ function M.cloud()
   end
   vim.keymap.set("n", "q", "<Cmd>bdelete!<CR>", { buffer = buffer })
   vim.cmd.startinsert()
+end
+
+-- A cloud machine has no clipboard. Copies go through the terminal to the
+-- user's own computer; pasting gives back what was copied here.
+local function copy_through_terminal()
+  local copy, copied = require("vim.ui.clipboard.osc52").copy, { { "" }, "v" }
+  local function send(register)
+    return function(lines, kind)
+      copied = { lines, kind }
+      copy(register)(lines)
+    end
+  end
+  local function last() return copied end
+  vim.g.clipboard = { name = "avi", copy = { ["+"] = send("+"), ["*"] = send("*") }, paste = { ["+"] = last, ["*"] = last } }
 end
 
 -- Sessions of workspaces that are not archived, most recent first.
@@ -1083,6 +1110,7 @@ function M.setup()
   vim.opt.laststatus = 3
   vim.opt.swapfile = false
   vim.opt.termguicolors = true
+  if vim.env.AVI_CLOUD then copy_through_terminal() end
   vim.o.statusline = "  n New   a Add   d Changes   s Dev   ? Help %= Ctrl-P Commands   Ctrl-] Sidebar  "
   render.setup_highlights()
   sidebyside.setup_highlights()
@@ -1264,6 +1292,7 @@ M._on_state = on_state
 M._show_home = show_home
 M._palette = palette
 M._quit = quit
+M._copy_through_terminal = copy_through_terminal
 M._archive = archive
 
 return M

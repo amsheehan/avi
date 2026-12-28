@@ -394,7 +394,8 @@ over directly, and archiving the workspace restores the checkout.
 
 Sessions normally run on your computer and stop when it sleeps. `avi cloud`,
 or `C` in the sidebar, opens the project on a Linux machine of its own instead,
-where agents keep working after you close your laptop. avi works without any
+where agents keep working after you close your laptop. Setup and signing in
+happen in a floating pane; avi on the machine then opens in a tab of its own. avi works without any
 of this.
 
 **You bring the machine and pay for it.** There is no shared account and no
@@ -421,8 +422,8 @@ project share it, with its sign-ins.
 
 **Signing in.** Agents use your ChatGPT or Claude subscription, not an API key.
 You sign in to the unmodified `codex`, `claude` and `gh` on each machine once;
-avi never sees, stores or copies a login. ChatGPT first needs device code
-login turned on in its security settings. avi removes API keys from the
+avi never sees, stores or copies a login. If ChatGPT refuses the one-time code, turn
+on device code login in ChatGPT's security settings. avi removes API keys from the
 environment there, and does not open a machine whose agent is signed in with
 one. `gh` gives the machine access to your GitHub; at its prompt you can paste
 a token limited to one repository instead.
@@ -449,6 +450,12 @@ not counted, so set a spend alert in Fly's billing page too.
 | `avi cloud ls` | Machines, their limits and what they spent this month. |
 | `avi cloud limit 20` | Change this machine's monthly limit, within the cap. |
 | `avi cloud rm` | Delete the machine, after listing work that is not on GitHub. |
+
+**Copying.** What you copy on the machine lands in your own clipboard, if your
+terminal accepts OSC 52, as most do. There is nothing to install: a machine
+without a screen has no clipboard for `xclip`, `xsel` or `wl-clipboard` to
+use, so avi brings a stand-in `xclip` for `gh` and the agents. Paste text with your terminal's
+own paste; `Ctrl-V` and `<Leader>p` cannot read your clipboard from there.
 
 On the machine the keys are the same, except that `Ctrl-Z` disconnects, as `q`
 does. Its sessions are listed there, not in the sidebar on your computer, and

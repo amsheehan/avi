@@ -3,6 +3,9 @@ local cloud = require("avi.cloud")
 local git = require("avi.git")
 local M = {}
 
+-- Tells the pane avi shows this in that setup is over and avi itself comes next.
+M.opening = "\27]7752;avi-opens\7"
+
 local names = { codex = "ChatGPT", claude = "Claude", github = "GitHub" }
 
 local function ask(question)
@@ -142,6 +145,7 @@ function M.run(args, say, die)
     local ok, why = cloud.clone(machine, identity("user.name"), identity("user.email"))
     if not ok then die(why) end
   end
+  if vim.env.AVI_PANE then io.stdout:write(M.opening) end
   local code, why = interactive(cloud.open_command(machine))
   if code == 255 then die("The connection to " .. label .. " closed. Work there continues; run `avi cloud` to return.") end
   if code ~= 0 then die(why or ("avi on " .. label .. " exited with status " .. code)) end

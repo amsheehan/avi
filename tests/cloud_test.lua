@@ -145,4 +145,14 @@ function T.the_machine_stays_awake_only_while_an_agent_works()
   t.eq(true, cloud.working({ sessions = {}, workspaces = { w = { status = "preparing" } } }))
 end
 
+function T.the_machines_xclip_asks_the_terminal_to_copy()
+  local shown = ""
+  local job = vim.fn.jobstart({ "sh", "-c", "printf 'one-time\\ncode' | " .. vim.env.AVI_ROOT .. "/cloud-bin/xclip -in -selection clipboard" }, {
+    pty = true, on_stdout = function(_, data) shown = shown .. table.concat(data, "\n") end,
+  })
+  t.eq(0, vim.fn.jobwait({ job }, 5000)[1])
+  t.wait(function() return shown:find("\27]52;c;" .. vim.base64.encode("one-time\ncode") .. "\7", 1, true) end, 1000, "got " .. vim.inspect(shown))
+  t.eq(1, vim.system({ vim.env.AVI_ROOT .. "/cloud-bin/xclip", "-o" }):wait().code, "pasting is refused, not faked")
+end
+
 return T
