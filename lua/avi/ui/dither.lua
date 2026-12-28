@@ -49,6 +49,8 @@ function M.frame(columns, lines, progress, time)
     return y >= height * (1 - rise) or hash(x, y - falls[x]) < density
   end
 
+  -- Where the block is two cells wide (ambiwidth=double), all eight dots stand in.
+  local full = vim.fn.strwidth("█") == 1 and "█" or "⣿"
   local frame = {}
   for line = 0, lines - 1 do
     local row = {}
@@ -57,14 +59,14 @@ function M.frame(columns, lines, progress, time)
       for _, dot in ipairs(dots) do
         if snow(2 * column + dot[1], 4 * line + dot[2]) then bits = bits + dot[3] end
       end
-      row[column + 1] = bits == 0 and " " or bits == 0xff and "█" or vim.fn.nr2char(0x2800 + bits)
+      row[column + 1] = bits == 0 and " " or bits == 0xff and full or vim.fn.nr2char(0x2800 + bits)
     end
     frame[line + 1] = table.concat(row)
   end
   return frame
 end
 
-local window, buffer, timer, resized
+local window, buffer, timer, watch
 local shown -- { progress, time } of the frame on screen
 local draw
 
@@ -75,7 +77,17 @@ end
 -- Draw one frame, opening the float if it is not there.
 function draw(progress, time)
   shown = { progress, time }
-  local place = { relative = "editor", row = 0, col = 0, width = vim.o.columns, height = vim.o.lines }
+  local place = { relative = "editor", row = 0, col = 0, width = vim.o.columns, height = vim.o.lines,
+    border = "none" } -- not the user's 'winborder'
+  -- A float belongs to one tab page: follow the one being looked at.
+  if up() and vim.api.nvim_win_get_tabpage(window) ~= vim.api.nvim_get_current_tabpage() then
+    vim.api.nvim_win_close(window, true)
+  end
+  -- Every frame, since a colorscheme clears them.
+  vim.api.nvim_set_hl(0, "AviDither", { fg = M.color })
+  -- Blending would also tint the snow with the colour of the text under it, so
+  -- full cells are opaque: a buried screen shows nothing of what it covers.
+  vim.api.nvim_set_hl(0, "AviDitherSolid", { fg = M.color, bg = M.color, blend = 0 })
   if up() then
     vim.api.nvim_win_set_config(window, place)
   else
@@ -83,15 +95,11 @@ function draw(progress, time)
     vim.bo[buffer].bufhidden = "wipe"
     window = vim.api.nvim_open_win(buffer, false, vim.tbl_extend("error", place,
       { style = "minimal", focusable = false, zindex = 250, noautocmd = true }))
-    vim.api.nvim_set_hl(0, "AviDither", { fg = M.color })
     vim.wo[window][0].winhighlight = "NormalFloat:AviDither"
     vim.wo[window][0].winblend = 100 -- spaces show the screen beneath
-    -- Blending would also tint the snow with the colour of the text under it, so
-    -- full cells are opaque: a buried screen shows nothing of what it covers.
-    vim.api.nvim_set_hl(0, "AviDitherSolid", { fg = M.color, bg = M.color, blend = 0 })
-    vim.fn.matchadd("AviDitherSolid", "█", 10, -1, { window = window })
-    -- A screen held solid has no timer to resize it.
-    resized = resized or vim.api.nvim_create_autocmd("VimResized", {
+    vim.fn.matchadd("AviDitherSolid", "[█⣿]", 10, -1, { window = window })
+    -- A screen held solid has no timer to redraw it.
+    watch = watch or vim.api.nvim_create_autocmd({ "VimResized", "TabEnter", "ColorScheme" }, {
       callback = function()
         if up() then draw(shown[1], shown[2]) end
       end,
@@ -114,9 +122,9 @@ function M.close()
   stop()
   if up() then vim.api.nvim_win_close(window, true) end
   window = nil
-  if resized then
-    vim.api.nvim_del_autocmd(resized)
-    resized = nil
+  if watch then
+    vim.api.nvim_del_autocmd(watch)
+    watch = nil
   end
 end
 

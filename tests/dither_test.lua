@@ -157,8 +157,8 @@ local function terminal()
     t.eq(0, result.code, result.stderr)
     return result.stdout
   end
-  tmux("new-session", "-d", "-x", "80", "-y", "24", vim.fn.shellescape(vim.v.progpath)
-    .. " -i NONE -u " .. vim.fn.shellescape(dir .. "/init.lua") .. " --listen " .. vim.fn.shellescape(dir .. "/nvim"))
+  tmux("new-session", "-d", "-x", "80", "-y", "24", "env -u VIMRUNTIME -u NVIM -u NVIM_LOG_FILE "
+    .. vim.fn.shellescape(vim.v.progpath) .. " -i NONE -u " .. vim.fn.shellescape(dir .. "/init.lua") .. " --listen " .. vim.fn.shellescape(dir .. "/nvim"))
   t.defer(function() tmux("kill-server") end)
   local channel = t.wait(function()
     local ok, id = pcall(vim.fn.sockconnect, "pipe", dir .. "/nvim", { rpc = true })
@@ -172,6 +172,7 @@ end
 
 function T.on_a_terminal_the_screen_shows_through_until_the_snow_is_solid()
   if vim.fn.executable("tmux") ~= 1 then return end
+  set(vim.env, "VIMRUNTIME", "/nonexistent") -- as inside an avi session, only worse
   local ui = terminal()
   local text = (string.rep("x", 80) .. "\n"):rep(24):sub(1, -2)
   local solid = (string.rep("█", 80) .. "\n"):rep(24):sub(1, -2)
@@ -209,6 +210,45 @@ function T.the_overlay_follows_a_resize()
     vim.o.columns, vim.o.lines = size[1], size[2]
     t.ok(all("█"), "solid at " .. size[1] .. "x" .. size[2])
   end
+end
+
+function T.the_users_window_border_does_not_frame_the_overlay()
+  screen()
+  set(vim.o, "winborder", "rounded")
+  dither.solid()
+  t.ok(all("█"))
+end
+
+function T.the_screen_is_solid_where_a_block_is_two_cells_wide()
+  screen()
+  set(vim.o, "columns", 81)
+  set(vim.o, "ambiwidth", "double")
+  dither.solid()
+  t.ok(all("⣿"), "every dot of every cell")
+  t.ok(vim.iter(vim.fn.getmatches(vim.api.nvim_list_wins()[2])):any(function(match)
+    return match.group == "AviDitherSolid" and match.pattern:find("⣿", 1, true)
+  end), "and opaque")
+end
+
+function T.the_overlay_stays_on_the_tab_being_looked_at()
+  screen()
+  t.defer(function() vim.cmd("silent! tabonly!") end)
+  local done = false
+  dither.cover(function() done = true end)
+  vim.cmd("tabnew")
+  clock = 1000 + dither.duration
+  t.wait(function() return done end, 1000)
+  t.ok(all("█"), "covering followed to the new tab")
+  vim.cmd("tabprevious")
+  t.ok(all("█"), "held solid, it follows too")
+end
+
+function T.the_snow_stays_opaque_through_a_colorscheme_change()
+  screen()
+  dither.solid()
+  vim.cmd.colorscheme("default")
+  t.eq(0, vim.api.nvim_get_hl(0, { name = "AviDitherSolid" }).blend)
+  t.eq(0xe6edf3, vim.api.nvim_get_hl(0, { name = "AviDither" }).fg)
 end
 
 function T.nothing_is_drawn_when_turned_off()
