@@ -190,7 +190,7 @@ still belong to the main session.
 | `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. Leader keys work in Normal mode; in Insert mode use `Ctrl-G m`. |
 | `Tab` | Accept the suggested prompt shown dimmed in the empty composer, to edit or send. Typing anything else dismisses it. |
 | `/` | Typed first, lists the slash commands. Keep typing to narrow the list, `Up` / `Down` to move, `Tab` to complete, `Enter` to run. |
-| `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the models of every installed agent and switches agent when needed; type to filter. Add a value to skip the list and stay with the current agent: `/model opus`, `/effort high`, `/model default`. |
+| `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the latest version of each model of every installed agent and switches agent when needed; type to filter. Add a value to skip the list and stay with the current agent: `/model opus`, `/effort high`, `/model default`. |
 | `<Leader>q` | Queued messages: edit, send any of them now (`s`), reorder, remove. |
 | `<Leader>h`, `Up` / `Down` | Earlier prompts: a list, or one at a time. The arrows step through them from the first and last line of the composer, and `Down` past the newest brings back what you were typing. |
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |

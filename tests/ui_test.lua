@@ -1032,6 +1032,34 @@ function T.slash_model_lists_every_agents_models_and_can_switch_agents()
   t.match("ECHO one.*ECHO two", transcript():match("PROMPT%[<conversation.*") or "", "Claude gets the conversation so far")
 end
 
+function T.the_model_list_has_only_the_latest_version_of_each_model()
+  setup()
+  avi.new_session()
+  send("/model")
+  wait_for_models()
+  local listed
+  for _, window in ipairs(vim.api.nvim_list_wins()) do
+    local text = buffer_text(vim.api.nvim_win_get_buf(window))
+    if text:find("gpt-fake", 1, true) then listed = text end
+  end
+  local names = {}
+  for name in listed:gmatch("gpt%-%S+") do names[#names + 1] = name end
+  t.eq({ "gpt-fake", "gpt-6.10-astra", "gpt-6.1-luna" }, names)
+end
+
+function T.an_older_model_can_still_be_typed_and_keeps_its_own_efforts()
+  setup()
+  local model, details
+  require("avi.ui.models").choose_model({ "codex" }, vim.fn.getcwd(), function(_, chosen, found)
+    model, details = chosen, found
+  end)
+  wait_for_models()
+  answer_input("gpt-6.9-astra")
+  keys("G<CR>")
+  t.wait(function() return model == "gpt-6.9-astra" end, 3000, "the typed model is taken")
+  t.eq("low", details.supportedReasoningEfforts[1].reasoningEffort)
+end
+
 function T.slash_model_accepts_a_custom_model_of_another_agent()
   setup()
   avi.new_session()
