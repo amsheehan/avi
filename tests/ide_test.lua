@@ -771,4 +771,109 @@ function T.the_ide_can_return_to_any_avi()
   end
 end
 
+-- Messages while a side has no screen. Neovim crashes when one waits for a key
+-- then, and a hidden Neovim that waits for a key answers nobody.
+local several = "LSP: a\nb\nc"
+local endless = ("line\n"):rep(150) .. "the end"
+
+-- The IDE or avi, with something unsaved in it, on screen; and how to look at it.
+local function with_work(side)
+  local ui = helpers.avi()
+  local server, work, leave, come_back = ui, nil, to_ide, to_avi
+  if side == "ide" then
+    server, leave, come_back = to_ide(ui), to_avi, to_ide
+    edit(server)
+    work = function() return server.lua("return vim.bo.modified and vim.fn.getline(1)") end
+  else
+    ui.lua("require('avi').new_session(); require('avi.ui.chat').focus_composer(true)")
+    t.wait(function() return ui.lua("return vim.fn.mode()") == "i" end)
+    ui.keys("changed", "Escape")
+    work = function()
+      return ui.lua("return vim.api.nvim_buf_get_lines(require('avi.ui.chat').active().composer, 0, 1, false)[1]")
+    end
+    t.wait(function() return ui.lua("return vim.fn.mode()") == "n" and work() == "changed" end)
+  end
+  -- Not the default, to see that exactly this comes back.
+  server.lua("vim.o.messagesopt = 'wait:700,hit-enter,history:1234'")
+  return ui, server, work, leave, come_back
+end
+
+local function survives(side, message, during_the_cover)
+  local ui, server, work, leave, come_back = with_work(side)
+  local pid = server.lua("return vim.fn.getpid()")
+  if during_the_cover then
+    server.lua("_G.message = ...; local dither = AviIde and AviIde.dither or require('avi.ui.dither')\n" .. [[
+      local cover = dither.cover
+      dither.cover = function(done)
+        vim.defer_fn(function() vim.notify(_G.message, vim.log.levels.ERROR) end, 60)
+        dither.cover = cover
+        cover(done)
+      end
+    ]], message)
+    leave(ui)
+  else
+    leave(ui)
+    server.lua("local message = ...; vim.schedule(function() vim.notify(message, vim.log.levels.ERROR) end)", message)
+  end
+  vim.wait(300)
+  ui.keys("Space", ";")
+  local function alive() return vim.uv.kill(pid, 0) == 0 end
+  vim.wait(3000, function() return not alive() or ui.on() == side end)
+  t.ok(alive(), "the process of the " .. side .. " died")
+  t.eq(side, ui.on(), "on screen")
+  local covered = "return (AviIde and AviIde.dither or require('avi.ui.dither')).covered()"
+  t.wait(function() return not server.lua(covered) end, 3000, "it stayed covered")
+  clean(ui)
+  t.eq("changed", work())
+  t.eq("n", server.lua("return vim.api.nvim_get_mode().mode"))
+  t.ok(server.lua("return vim.fn.execute('messages')"):find(message, 1, true), "the message is lost")
+  t.eq({ "wait:700,hit-enter,history:1234", true }, server.lua("return { vim.o.messagesopt, vim.o.more }"))
+  -- And it all works a second time.
+  leave(ui)
+  come_back(ui)
+end
+
+function T.a_message_of_several_lines_does_not_end_the_hidden_ide() survives("ide", several) end
+function T.a_message_of_several_lines_does_not_end_the_hidden_avi() survives("avi", several) end
+function T.a_message_longer_than_the_screen_does_not_block_the_hidden_ide() survives("ide", endless) end
+function T.a_message_longer_than_the_screen_does_not_block_the_hidden_avi() survives("avi", endless) end
+function T.a_message_during_the_cover_does_not_end_the_ide() survives("ide", several, true) end
+function T.a_message_during_the_cover_does_not_end_avi() survives("avi", several, true) end
+function T.a_long_message_during_the_cover_does_not_block_the_ide() survives("ide", endless, true) end
+function T.a_long_message_during_the_cover_does_not_block_avi() survives("avi", endless, true) end
+
+-- The terminal can be closed while the IDE waits for Enter.
+function T.a_prompt_does_not_outlive_its_screen()
+  local ui, server, work = with_work("ide")
+  server.lua("local message = ...; vim.schedule(function() vim.notify(message, vim.log.levels.ERROR) end)", several)
+  local function mode() return server.lua("return vim.api.nvim_get_mode().mode") end
+  t.wait(function() return mode() == "r" end, 3000, "no prompt, which a screen still gets")
+  ui.close()
+  t.wait(function() return mode() == "n" end, 3000, "it still waits for Enter")
+  local again = helpers.avi({ repo = ui.repo })
+  to_ide(again)
+  clean(again)
+  t.eq("changed", work())
+end
+
+function T.a_switch_that_fails_leaves_the_prompts_as_they_were()
+  local ui, server = with_work("ide")
+  local options = "return { vim.o.messagesopt, vim.o.more }"
+  local before = server.lua(options)
+  local nobody = t.tmp() .. "/nobody.sock"
+  t.write(nobody, "")
+  server.lua("AviIde.state.ui = ...", nobody)
+  local said = listen(server)
+  ui.keys("Space", ";")
+  t.wait(function() return said():find("Cannot connect", 1, true) end, 3000, "it did not say why")
+  t.eq(before, server.lua(options))
+  server.lua("AviIde.state.ui = ...", ui.lua("return vim.v.servername"))
+  to_avi(ui)
+  before = ui.lua(options)
+  said = listen(ui)
+  ui.lua("local address = ...; require('avi.ide').start = function() return address end", nobody)
+  refused(ui, said, "Cannot connect")
+  t.eq(before, ui.lua(options))
+end
+
 return T

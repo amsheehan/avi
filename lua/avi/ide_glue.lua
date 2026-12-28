@@ -16,6 +16,8 @@ local dither = dofile(here .. "/ui/dither.lua")
 AviIde.dither = dither
 dither.enabled = AviIde.state.animations
 dither.solid() -- where avi's side of the transition ended
+local unseen = dofile(here .. "/ui/unseen.lua")
+unseen.setup()
 
 local leaving = false
 
@@ -51,6 +53,7 @@ function AviIde.leave()
     return vim.notify("avi is no longer running. Quit with :qa.", vim.log.levels.WARN)
   end
   leaving = true
+  unseen.hold()
   dither.cover(function()
     local ok, err = pcall(function()
       vim.cmd("detach!") -- or connecting would stop this Neovim
@@ -58,6 +61,7 @@ function AviIde.leave()
     end)
     if ok then return end
     leaving = false
+    unseen.release()
     dither.uncover()
     vim.notify(err:match("E%d+: .*") or err, vim.log.levels.ERROR) -- without the place in this file
   end)

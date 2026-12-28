@@ -19,6 +19,7 @@ local sidebar = require("avi.ui.sidebar")
 local sidebyside = require("avi.ui.sidebyside")
 local terminal = require("avi.ui.terminal")
 local tmux = require("avi.tmux")
+local unseen = require("avi.ui.unseen")
 local util = require("avi.util")
 local welcome = require("avi.ui.welcome")
 
@@ -236,6 +237,7 @@ function M.ide(options)
   })
   if not address then return report(err) end
   hidden, shown, ides[directory] = true, address, address
+  unseen.hold()
   dither.cover(function()
     local ok, connect_err = pcall(function()
       vim.cmd("detach!") -- or connecting would stop this Neovim
@@ -243,6 +245,7 @@ function M.ide(options)
     end)
     if ok then return end
     hidden, shown = false, nil
+    unseen.release()
     dither.uncover()
     report(connect_err:match("E%d+: .*") or connect_err) -- without the place in this file
   end)
@@ -1137,6 +1140,7 @@ function M.setup()
     on_state()
   end })
   vim.api.nvim_create_autocmd("FocusLost", { callback = function() focused = false end })
+  unseen.setup()
   vim.api.nvim_create_autocmd("UIEnter", { callback = function()
     if not hidden then return end -- avi's own start
     hidden, shown = false, nil
