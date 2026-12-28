@@ -15,7 +15,7 @@ local function start(options)
     rpc = true,
     env = {
       AVI_INPROCESS = "1", AVI_WORKSPACE = options.directory or repo, FAKE_CLAUDE_DIR = t.tmp(),
-      AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude", AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex",
+      AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude", AVI_CODEX = "/nonexistent", -- no Dot among the terminals
       SHELL = "/bin/sh", HOME = t.tmp(), PATH = options.path or vim.env.PATH,
     },
   })

@@ -1189,6 +1189,7 @@ function M.setup()
   client.on_transcript = chat.on_transcript
   client.start_polling()
   sidebar.draw()
+  dot.start() -- so that it is there when it is opened
   if client.stale then
     vim.notify("avi was updated. The background process keeps the old version until its current work finishes; restart avi then.")
   end
