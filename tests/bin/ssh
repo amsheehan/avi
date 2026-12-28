@@ -1,0 +1,6 @@
+#!/bin/sh
+# A stand-in for ssh: runs the command here, with $FAKE_REMOTE_HOME as home.
+for last; do :; done
+printf '%s\n' "$*" >> "$FAKE_FLY_DIR/ssh.log"
+export HOME="$FAKE_REMOTE_HOME"
+cd "$HOME" && exec /bin/sh -c "$last"

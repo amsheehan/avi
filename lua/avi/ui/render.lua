@@ -6,7 +6,7 @@ M.highlights = {
   AviUserBar = "Identifier", AviUserLine = "CursorLine", AviDim = "Comment", AviTool = "Function",
   AviError = "DiagnosticError", AviWarn = "DiagnosticWarn", AviOk = "DiagnosticOk", AviAdd = "Added",
   AviDel = "Removed", AviTitle = "Title", AviAccent = "Special", AviInfo = "DiagnosticInfo",
-  AviPlan = "Statement", AviUnread = "DiagnosticError",
+  AviPlan = "Statement", AviUnread = "DiagnosticError", AviOpen = "AviAccent",
   AviLogoV = "Normal",
 }
 

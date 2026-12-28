@@ -7,6 +7,7 @@ local changes = require("avi.ui.changes")
 local chat = require("avi.ui.chat")
 local chats = require("avi.ui.chats")
 local client = require("avi.client")
+local cloud = require("avi.cloud")
 local config = require("avi.config")
 local dot = require("avi.ui.dot")
 local explore = require("avi.ui.explore")
@@ -143,7 +144,7 @@ local function attach(session, waiting)
     end
     vim.keymap.set("t", "<C-]>", function() focus_sidebar() end, { buffer = buffer })
     vim.keymap.set("n", "<C-]>", focus_sidebar, { buffer = buffer })
-    vim.keymap.set("t", "<C-z>", [[<C-\><C-n><Cmd>suspend<CR>]], { buffer = buffer })
+    vim.keymap.set("t", "<C-z>", [[<C-\><C-n><Cmd>lua require("avi").suspend()<CR>]], { buffer = buffer })
     vim.keymap.set("n", "i", vim.cmd.startinsert, { buffer = buffer })
   end
   vim.wo[main].winbar = "  " .. (session.name or session.id):gsub("%%", "%%%%") .. "  ·  terminal  ·  Ctrl-] sidebar"
@@ -762,6 +763,7 @@ local help_lines = {
   "  a           add a chat or terminal to the workspace",
   "  N           new project",
   "  b           the project's base branch",
+  "  C           the project on its cloud machine",
   "  d           changes: diff, commit, push",
   "  p           pull request",
   "  s           dev server log",
@@ -854,6 +856,50 @@ local function quit()
   vim.cmd.qall({ bang = true })
 end
 
+-- On a cloud machine there is no shell to go back to, and a suspended UI would
+-- keep the machine awake.
+function M.suspend()
+  if vim.env.AVI_CLOUD then quit() else vim.cmd.suspend() end
+end
+
+-- An open UI keeps a cloud machine awake, and so does one whose connection
+-- dropped. Quit once nothing was typed for a while and no agent is working.
+M.cloud_idle_ms = 30 * 60 * 1000
+function M.quit_when_idle()
+  local last = vim.uv.now()
+  vim.on_key(function() last = vim.uv.now() end)
+  local idle = vim.uv.new_timer()
+  local every = math.min(60000, M.cloud_idle_ms)
+  idle:start(every, every, vim.schedule_wrap(function()
+    if vim.uv.now() - last >= M.cloud_idle_ms and not cloud.working(client.state) then M._quit() end
+  end))
+end
+
+-- The project's cloud machine, in a tab of its own: avi over there has the same
+-- keys, so all of them go to it.
+function M.cloud()
+  if vim.env.AVI_CLOUD then return vim.notify("This is already the cloud machine.") end
+  local project = current_project()
+  local directory = project and project.dir or launch_directory()
+  vim.cmd.tabnew()
+  local buffer = vim.api.nvim_get_current_buf()
+  vim.bo[buffer].bufhidden = "wipe"
+  vim.wo.winbar = ""
+  local job
+  job = vim.fn.termopen({ vim.env.AVI_ROOT .. "/avi", "cloud" }, {
+    cwd = directory, env = { AVI_WORKSPACE = directory },
+    on_exit = vim.schedule_wrap(function(_, code)
+      -- A failure stays on the screen, to be read.
+      if code == 0 and vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
+    end),
+  })
+  for key, byte in pairs({ ["<C-\\>"] = "\28", ["<C-z>"] = "\26" }) do
+    vim.keymap.set("t", key, function() vim.fn.chansend(job, byte) end, { buffer = buffer })
+  end
+  vim.keymap.set("n", "q", "<Cmd>bdelete!<CR>", { buffer = buffer })
+  vim.cmd.startinsert()
+end
+
 -- Sessions of workspaces that are not archived, most recent first.
 local function recent_sessions()
   local sessions = {}
@@ -886,6 +932,7 @@ local function palette()
       end)
     end },
     { "Add a chat or terminal to this workspace", function() M.new_tab() end },
+    { "Cloud: open this project on its cloud machine", function() M.cloud() end },
     { "Dot", M.open_dot },
     { "ChatGPT chats", function() show_chats("codex") end },
     { "Claude chats", function() show_chats("claude") end },
@@ -1098,7 +1145,7 @@ function M.setup()
   vim.keymap.set("n", "<C-]>", focus_sidebar)
   vim.keymap.set("n", "<C-\\>", function() M.terminal(vim.v.count > 0 and vim.v.count or nil) end)
   vim.keymap.set({ "i", "t" }, "<C-\\>", function() M.terminal() end)
-  vim.keymap.set({ "n", "i" }, "<C-z>", "<Cmd>suspend<CR>")
+  vim.keymap.set({ "n", "i" }, "<C-z>", function() M.suspend() end)
 
   local function map(key, action)
     vim.keymap.set("n", key, function()
@@ -1150,6 +1197,7 @@ function M.setup()
   end)
   map("N", new_project)
   map("b", project_base)
+  map("C", function() M.cloud() end)
   map("R", rename)
   map("u", toggle_unread)
   map("P", toggle_pin)
@@ -1188,6 +1236,7 @@ function M.setup()
   client.on_state = on_state
   client.on_transcript = chat.on_transcript
   client.start_polling()
+  if vim.env.AVI_CLOUD then M.quit_when_idle() end
   sidebar.draw()
   dot.start() -- so that it is there when it is opened
   if client.stale then
@@ -1215,6 +1264,7 @@ end
 M._on_state = on_state
 M._show_home = show_home
 M._palette = palette
+M._quit = quit
 M._archive = archive
 
 return M
