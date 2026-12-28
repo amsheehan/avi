@@ -40,39 +40,62 @@ end
 
 local function in_menu(text) return text:find("open your Dot conversation", 1, true) ~= nil end
 
--- Type /dot into a Codex that just started. An unknown command would go to the
--- model as a message, so Enter waits for Codex's menu to offer it. (Codex sends
--- a /dot given on its command line to the model too.)
-local function enter_dot()
-  local ready = wait_for(M.ready_ms, at_prompt)
-  if ready == false then return "Codex is asking something first. Answer it, then type /dot." end
-  for _ = 1, ready and 2 or 0 do -- again, in case the first keys came too early
-    press("-l", "/dot")
-    ready = wait_for(menu_ms, in_menu)
-    if ready then return press("Enter") end
-    if ready == nil then break end
-    press("C-u")
-  end
-  if ready == nil then return "Codex closed before Dot opened. Run `codex update`, then try again." end
-  return "This Codex has no Dot screen. Run `codex update`, then try again."
+-- Whether Dot was reached in this Codex. Kept in tmux, which outlives avi.
+local function opened()
+  return tmux.run({ "show-options", "-v", "-t", "=" .. M.id .. ":", "@avi_dot" }).stdout:find("open", 1, true) ~= nil
 end
 
--- Make sure Codex runs, on its way to Dot. Returns true, or nil and why not.
-function M.start()
+-- Type /dot into a Codex that has not opened Dot yet. Returns what went wrong.
+-- An unknown command would go to the model as a message, so Enter waits for
+-- Codex's menu to offer it. (Codex sends a /dot given on its command line to
+-- the model too.)
+local function enter_dot()
+  local ready = wait_for(M.ready_ms, at_prompt)
+  if ready == false then
+    return "Codex is asking something first, such as to sign in. Answer it, then press Enter on Dot again."
+  end
+  for _ = 1, ready and 2 or 0 do -- again, in case the first keys came too early
+    press("C-u")
+    press("-l", "/dot")
+    ready = wait_for(menu_ms, in_menu)
+    if ready then
+      press("Enter")
+      tmux.run({ "set-option", "-t", "=" .. M.id .. ":", "@avi_dot", "open" })
+      return
+    end
+    if ready == nil then break end
+  end
+  if ready == nil then return "Codex closed before Dot opened. Run `codex update`, then try again." end
+  tmux.kill(M.id) -- so that the next try starts the updated Codex
+  return "This Codex offers no Dot screen. It needs a ChatGPT sign-in (`codex login`) and a recent version (`codex update`)."
+end
+
+local starting = false
+
+-- Make sure Codex runs, on its way to Dot. Returns "open" when Dot is there
+-- already, "starting" when `on_ready` will be called once Codex can be typed
+-- into, or nil and why not.
+function M.start(on_ready)
   if not tmux.available() then return nil, "Dot needs tmux, which is not installed." end
-  if tmux.sessions()[M.id] then return true end
-  local codex = vim.fn.exepath(vim.env.AVI_CODEX or "codex")
-  if codex == "" then return nil, "Dot needs Codex, which is not installed (`codex` not found)." end
-  -- Codex's shared server would have to restart for this setting, interrupting
-  -- whatever else it runs, and would keep it; --no-daemon leaves it alone.
-  local created, why = tmux.create(M.id, util.mkdir(util.state_dir() .. "/pinned-chats"),
-    { codex, "--no-daemon", "--enable", "tui_dots" })
-  if not created then return nil, why end
+  if starting then return "starting" end
+  if not tmux.sessions()[M.id] then
+    local codex = vim.fn.exepath(vim.env.AVI_CODEX or "codex")
+    if codex == "" then return nil, "Dot needs Codex, which is not installed (`codex` not found)." end
+    -- Codex's shared server would have to restart for this setting, interrupting
+    -- whatever else it runs, and would keep it; --no-daemon leaves it alone.
+    local created, why = tmux.create(M.id, util.chats_dir(), { codex, "--no-daemon", "--enable", "tui_dots" })
+    if not created then return nil, why end
+  elseif opened() then
+    return "open"
+  end
+  starting = true
   util.async(function()
-    local problem = enter_dot()
-    if problem then vim.schedule(function() vim.notify(problem, vim.log.levels.WARN) end) end
+    local ok, problem = pcall(enter_dot)
+    starting = false
+    if problem then vim.notify(ok and problem or "avi: " .. tostring(problem), vim.log.levels.WARN) end
+    on_ready()
   end)
-  return true
+  return "starting"
 end
 
 return M

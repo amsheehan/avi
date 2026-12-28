@@ -100,8 +100,34 @@ end
 function T.a_codex_without_dot_is_never_sent_the_command()
   local child = start({ screen = "nodot" })
   child.open()
-  child.says("no Dot screen")
+  child.says("offers no Dot screen")
   t.ok(not child.log():find("\\r", 1, true), "Enter is not pressed")
+  child.lua([[vim.env.FAKE_CODEX_SCREEN = ""]]) -- as after `codex update`
+  child.lua([[require("avi.tmux").run({ "set-environment", "-g", "FAKE_CODEX_SCREEN", "" })]])
+  child.open()
+  child.shows("DOT ROOM")
+end
+
+function T.keys_typed_while_dot_starts_do_not_reach_codex()
+  local child = start({ screen = "slow" })
+  child.open()
+  child.type("dd")
+  child.type("dd")
+  child.shows("DOT ROOM")
+  t.ok(not child.log():find("key 'd'\nkey 'd'", 1, true), child.log())
+  t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 3000, "typing works once Dot is open")
+end
+
+function T.dot_from_the_palette_moves_the_sidebar_cursor_to_its_row()
+  local child = start()
+  child.lua([[
+    local sidebar = require("avi.ui.sidebar")
+    vim.api.nvim_win_set_cursor(sidebar.window, { 3, 0 })
+    require("avi").open_dot()
+  ]])
+  child.shows("DOT ROOM")
+  child.type("<C-c>")
+  t.eq("dot", child.lua([[return require("avi.ui.sidebar").current().pinned]]))
 end
 
 function T.a_question_from_codex_is_left_to_the_user()
@@ -109,8 +135,14 @@ function T.a_question_from_codex_is_left_to_the_user()
   child.lua([[require("avi.ui.dot").ready_ms = 1000]])
   child.open()
   child.shows("Do you trust")
-  child.says("type /dot")
+  child.says("Answer it, then press Enter on Dot again")
   t.ok(not child.log():find("key", 1, true), "nothing is typed into a question")
+  t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 3000, "it can be answered")
+  child.type("1")
+  child.shows("Ask Codex")
+  child.open()
+  child.shows("DOT ROOM")
+  t.eq(1, starts(child))
 end
 
 function T.a_codex_that_does_not_start_is_reported()

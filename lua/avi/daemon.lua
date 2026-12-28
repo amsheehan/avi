@@ -223,8 +223,6 @@ local function resolve_directory(directory)
   return directory
 end
 
-local function chats_dir() return util.state_dir() .. "/pinned-chats" end
-
 local function public_request(request)
   return {
     id = request.id, kind = request.kind, title = request.title, tool = request.tool, item = request.item,
@@ -718,8 +716,7 @@ end
 -- Create a workspace with its first session, optionally with a first prompt.
 function api.start(params)
   local project = params.project and get_project(params.project)
-  if params.chat then util.mkdir(chats_dir()) end
-  local directory = params.chat and chats_dir()
+  local directory = params.chat and util.chats_dir()
     or resolve_directory(params.directory or (project and project.dir) or ".")
   local toplevel = not params.chat and git.repository(directory) or nil
   local repository = toplevel and git.main_repository(directory) or nil
@@ -947,8 +944,10 @@ function api.plan_new_session(params)
   local plan = request.plan or ""
   local runtime = runtimes[session.id]
   if runtime then runtime:interrupt() end
-  return api.session_create({
-    workspace = session.workspace, provider = session.provider, model = session.model, effort = session.effort,
+  -- Each chat has a workspace of its own, so that it can be deleted alone.
+  local chat = get_workspace(session.workspace).chat
+  return (chat and api.start or api.session_create)({
+    chat = chat, workspace = session.workspace, provider = session.provider, model = session.model, effort = session.effort,
     permission = session.permission, mode = "code", text = "Implement the following plan:\n\n" .. plan,
   })
 end
@@ -1228,6 +1227,10 @@ function api.fork(params)
     base = workspace.base, base_ref = workspace.base_ref,
     ref = workspace.repository and git.head(workspace.dir) or nil,
   })
+  if workspace.chat then
+    -- Nothing else tells it apart in the list until its first message.
+    state.sessions[result.session].name, state.workspaces[result.workspace].name = source.name, source.name
+  end
   for index = 1, last do
     local item = data.items[index]
     if item.type == "user" or item.type == "assistant" then emit(result.session, vim.deepcopy(item)) end

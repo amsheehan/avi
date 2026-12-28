@@ -1181,6 +1181,18 @@ function T.forking_a_chat_makes_another_chat()
   t.eq(true, workspace(forked.workspace).chat)
   t.eq({}, daemon._state().projects)
   t.eq("Hello there", last_text(forked.session))
+  t.eq("Friendly greeting", session(forked.session).name, "it is listed under the same name until it gets its own")
+  t.eq(nil, session(forked.session).renamed)
+end
+
+function T.implementing_a_chats_plan_in_a_new_session_makes_a_chat_of_its_own()
+  setup()
+  local started = call("start", { chat = true, provider = "claude", text = "PLAN", mode = "plan" })
+  t.wait(function() return session(started.session).requests[1] end)
+  local new = call("plan_new_session", { session = started.session, request = session(started.session).requests[1].id })
+  t.ok(session(new.session).workspace ~= started.workspace, "deleting one must not delete the other")
+  t.eq(true, workspace(session(new.session).workspace).chat)
+  idle(new.session)
 end
 
 return T

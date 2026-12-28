@@ -1174,7 +1174,7 @@ function M.open_draft(draft, window)
   local old = views.draft
   -- Coming back to an unsent draft for the same place keeps what was typed.
   if old and not old.sent and old.draft.directory == draft.directory and old.draft.project == draft.project
-      and old.draft.chat == draft.chat and vim.api.nvim_buf_is_valid(old.composer) then
+      and (not draft.chat or old.draft.provider == draft.provider) and vim.api.nvim_buf_is_valid(old.composer) then
     show(old, window)
     return M.focus_composer(true)
   end

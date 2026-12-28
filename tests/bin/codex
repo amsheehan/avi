@@ -4,7 +4,7 @@ import json, os, sys, uuid
 
 def screen():
     """Codex's own screen, as far as avi's Dot row needs it. FAKE_CODEX_SCREEN picks a variant:
-    "question" asks something first, "nodot" has no /dot command, "exit" does not start."""
+    "question" asks something first, "nodot" has no /dot command, "exit" does not start, "slow" takes a second."""
     import termios, tty
     variant = os.environ.get("FAKE_CODEX_SCREEN", "")
     record = open(os.path.join(os.environ.get("FAKE_CLAUDE_DIR", "/tmp"), "screen.log"), "a", buffering=1)
@@ -12,6 +12,10 @@ def screen():
     if variant == "exit":
         sys.exit("error: Unknown feature flag: tui_dots")
     tty.setraw(0)
+    if variant == "slow":
+        import time
+        time.sleep(1)
+        variant = ""
     def show(*lines):
         sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(lines))
         sys.stdout.flush()
@@ -26,8 +30,11 @@ def screen():
         if key == "\r":
             show("DOT ROOM" if typed == "/dot" and not variant else "SENT TO THE MODEL: " + typed)
             typed = ""
+        elif key == "1" and variant == "question":
+            variant = ""
+            show("OpenAI Codex", "", "\u203a Ask Codex to do anything", "footer")
         else:
-            typed += key
+            typed = "" if key == "\x15" else typed + key
             menu = "\u203a /dot  open your Dot conversation" if typed == "/dot" and variant != "nodot" else ""
             show("OpenAI Codex", menu, "\u203a " + typed, "footer")
 

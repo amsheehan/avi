@@ -111,7 +111,8 @@ end
 
 -- Terminals -----------------------------------------------------------------------
 
-local function attach(session)
+-- With `waiting`, what is typed does not go to the terminal yet.
+local function attach(session, waiting)
   chat.close()
   vim.api.nvim_set_current_win(main)
   local buffer = terminals[session.id]
@@ -145,7 +146,7 @@ local function attach(session)
     vim.keymap.set("n", "i", vim.cmd.startinsert, { buffer = buffer })
   end
   vim.wo[main].winbar = "  " .. (session.name or session.id):gsub("%%", "%%%%") .. "  ·  terminal  ·  Ctrl-] sidebar"
-  vim.cmd.startinsert()
+  if waiting then vim.cmd.stopinsert() else vim.cmd.startinsert() end
 end
 
 -- Show or hide a floating shell of the workspace the user is pointing at or,
@@ -265,15 +266,16 @@ end
 
 -- Open a draft for a chat that belongs to no project.
 function M.new_chat(provider)
+  if client.stale then return report("Chats need avi's updated background process. Restart avi once its current work is done.") end
   local settings = config.load()
   local configured = settings.provider == provider -- the model is that agent's, and means nothing to another
   sidebar.selected = nil
   sidebar.draw()
   chat.open_draft({
-    chat = provider, directory = util.mkdir(util.state_dir() .. "/pinned-chats"), provider = provider,
+    chat = true, directory = util.chats_dir(), provider = provider,
     model = configured and settings.model or "", effort = configured and settings.effort or "",
     permission = settings.permission, mode = "code", worktree = false,
-    name = "New " .. sidebar.agent_names[provider] .. " chat",
+    name = "New chat",
   }, main)
 end
 
@@ -282,7 +284,7 @@ local function start_draft(draft, message)
     directory = draft.directory, text = message.text, parts = message.parts, labels = message.labels,
     provider = draft.provider, model = draft.model, effort = draft.effort, mode = draft.mode,
     permission = draft.permission, worktree = draft.worktree, base = draft.base, project = draft.project,
-    chat = draft.chat and true or nil,
+    chat = draft.chat,
   })
   if not result then return nil, err end
   client.poll()
@@ -455,6 +457,7 @@ end
 function M.changes()
   local workspace = current_workspace()
   if not workspace then return vim.notify("Select a workspace first.") end
+  if workspace.chat then return vim.notify("Chats have no changes to show.") end
   if not workspace.dir or not git.repository(workspace.dir) then return vim.notify("Not a git repository.") end
   if workspace.archived_at then return vim.notify("This workspace is archived; its worktree is gone.") end
   if not ensure_chat(workspace) then return vim.notify("Open a chat session first.") end
@@ -494,6 +497,7 @@ end
 function M.dev()
   local workspace = current_workspace()
   if not workspace then return vim.notify("Select a workspace first.") end
+  if workspace.chat then return vim.notify("Chats have no dev server.") end
   if not (workspace.dev and (workspace.dev.status == "running" or workspace.dev.status == "starting")) then
     if not call("dev", { workspace = workspace.id, action = "start" }) then return end
     workspace = client.state.workspaces[workspace.id]
@@ -692,11 +696,7 @@ local function show_chats(provider)
     end,
     delete = function(session)
       picker.confirm("Delete " .. (session.name or session.id) .. " and its conversation?", function()
-        if #client.sessions_of(session.workspace) > 1 then
-          call("session_delete", { session = session.id })
-        else
-          call("delete", { workspace = session.workspace })
-        end
+        call("delete", { workspace = session.workspace })
         again()
       end)
     end,
@@ -704,15 +704,21 @@ local function show_chats(provider)
 end
 
 function M.open_dot()
-  local started, why = dot.start()
-  if not started then return report(why) end
+  local progress, why = dot.start(function()
+    -- Unless the user went elsewhere meanwhile.
+    if terminals[dot.id] and vim.api.nvim_get_current_buf() == terminals[dot.id] then vim.cmd.startinsert() end
+  end)
+  if not progress then return report(why) end
   sidebar.selected = dot.id
-  attach({ id = dot.id, name = "Dot" })
+  local old = terminals[dot.id]
+  if progress == "starting" then terminals[dot.id] = nil end -- it may belong to a Codex that is just ending
+  attach({ id = dot.id, name = "Dot" }, progress == "starting")
+  if old and old ~= terminals[dot.id] then pcall(vim.api.nvim_buf_delete, old, { force = true }) end
   if terminals[dot.id] then
     -- Codex would close Dot and leave its coding prompt here.
-    vim.keymap.set("t", "<C-c>", focus_sidebar, { buffer = terminals[dot.id] })
+    vim.keymap.set({ "n", "t" }, "<C-c>", focus_sidebar, { buffer = terminals[dot.id] })
   end
-  sidebar.draw()
+  sidebar.draw(dot.id)
 end
 
 open_pinned = function(name)

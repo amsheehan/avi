@@ -1509,10 +1509,16 @@ function T.a_new_chat_starts_from_the_list_and_slash_clear_starts_another()
   t.eq("opus", chat.active().draft.model, "the configured agent keeps its model")
 end
 
-function T.an_unsent_chat_draft_is_kept_for_its_own_agent()
+function T.a_chat_draft_belongs_to_the_agent_it_would_go_to()
   setup()
   avi.new_chat("claude")
   type_prompt("half a thought")
+  chat.active().draft.provider = "codex" -- as <Leader>m does
+  avi.new_chat("codex")
+  t.eq("half a thought", buffer_text(chat.active().composer))
+  avi.new_chat("claude")
+  t.eq("claude", chat.active().draft.provider)
+  t.eq("", buffer_text(chat.active().composer))
   avi.new_chat("codex")
   t.eq("codex", chat.active().draft.provider)
   t.eq("", buffer_text(chat.active().composer))
@@ -1539,6 +1545,29 @@ function T.a_chat_is_renamed_and_deleted_from_the_list()
   keys("y")
   t.wait(function() return not session(id) and not client.state.workspaces[workspace] end)
   t.wait(function() return not chat.active() end, 3000, "the open chat closes with it")
+end
+
+function T.a_chat_has_no_dev_server_and_no_changes()
+  setup({ dev = "sleep 30" })
+  local id = start_chat("claude", "ECHO one")
+  avi.open(id)
+  chat.focus_composer()
+  local said = {}
+  local original = vim.notify
+  vim.notify = function(text) said[#said + 1] = text end
+  t.defer(function() vim.notify = original end)
+  avi.dev()
+  avi.changes()
+  t.eq({ "Chats have no dev server.", "Chats have no changes to show." }, said)
+  t.eq(nil, client.state.workspaces[session(id).workspace].dev)
+end
+
+function T.no_chat_starts_while_an_older_background_process_runs()
+  setup()
+  client.stale = true
+  t.defer(function() client.stale = nil end)
+  avi.new_chat("claude")
+  t.eq(nil, chat.active())
 end
 
 function T.archiving_a_chat_deletes_it_after_asking()

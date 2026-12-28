@@ -4,6 +4,11 @@ function M.state_dir()
   return vim.env.AVI_STATE_DIR or (vim.fn.stdpath("state") .. "/avi")
 end
 
+-- Where the chats that belong to no project run.
+function M.chats_dir()
+  return M.mkdir(M.state_dir() .. "/pinned-chats")
+end
+
 function M.mkdir(path)
   vim.fn.mkdir(path, "p", 448)
   return path
