@@ -30,7 +30,8 @@ end
 
 function AviIde.save()
   vim.cmd("silent! wall")
-  return "ok"
+  -- silent! also hides why a file could not be written.
+  return AviIde.unsaved() == "[]" and "ok" or "unsaved"
 end
 
 function AviIde.stop()

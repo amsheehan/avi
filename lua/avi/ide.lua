@@ -128,8 +128,10 @@ function M.unsaved(address)
   return type(files) == "table" and files or nil
 end
 
+-- Write every file with unsaved edits. Returns whether nothing is left unsaved,
+-- so false also for an untitled buffer. Formatting on save can be slow.
 function M.save(address)
-  return M.send(address, "save") == "ok"
+  return M.send(address, "save", nil, 10000) == "ok"
 end
 
 -- Stop the IDE, dropping unsaved edits. Returns whether it is gone.

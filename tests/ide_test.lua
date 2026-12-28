@@ -227,6 +227,31 @@ function T.save_writes_and_stop_ends_it()
   t.eq(false, ide.busy(directory))
 end
 
+-- Whoever is told that all is saved may stop the IDE next.
+function T.save_says_when_a_file_could_not_be_written()
+  local address, server, directory = open()
+  local before = t.read(directory .. "/README.md")
+  t.eq(true, vim.uv.fs_chmod(directory .. "/README.md", 292)) -- 0444
+  edit(server)
+  t.eq(false, ide.save(address))
+  t.eq(before, t.read(directory .. "/README.md"))
+  t.eq({ "changed" }, ide.unsaved(address)[1].lines)
+end
+
+function T.save_says_when_a_buffer_has_no_file()
+  local address, server = open()
+  server.lua('vim.api.nvim_buf_set_lines(0, 0, -1, false, { "scratch" })')
+  t.eq(false, ide.save(address))
+end
+
+function T.save_waits_for_slow_formatting()
+  local address, server, directory = open()
+  edit(server)
+  server.lua('vim.api.nvim_create_autocmd("BufWritePre", { command = "sleep 3" })')
+  t.eq(true, ide.save(address))
+  t.eq("changed\n", t.read(directory .. "/README.md"))
+end
+
 function T.an_ide_no_screen_ever_showed_can_be_stopped()
   helpers.isolate()
   local address = helpers.start(t.repo())
