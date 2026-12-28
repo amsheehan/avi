@@ -712,7 +712,7 @@ function T.terminal_sessions_run_in_tmux()
   t.ok(session(started.session), "the conversation is kept")
 end
 
-function T.archiving_or_deleting_a_workspace_ends_its_floating_terminal()
+function T.archiving_or_deleting_a_workspace_ends_its_floating_terminals()
   if vim.fn.executable("tmux") ~= 1 then return end
   setup()
   local tmux = require("avi.tmux")
@@ -723,9 +723,14 @@ function T.archiving_or_deleting_a_workspace_ends_its_floating_terminal()
     local started = call("start", { directory = repo, text = "hello" })
     idle(started.session)
     local name = "float-" .. started.workspace
-    t.ok(tmux.create(name, repo, { "sleep", "300" }))
+    local other = "float-" .. started.workspace .. "-2" -- a workspace may be called that
+    for _, session_name in ipairs({ name, name .. "_2", name .. "_10", other }) do
+      t.ok(tmux.create(session_name, repo, { "sleep", "300" }))
+    end
     call(method, { workspace = started.workspace })
-    t.eq(nil, tmux.sessions()[name], method)
+    local live = tmux.sessions()
+    t.eq({}, { live[name], live[name .. "_2"], live[name .. "_10"] }, method)
+    t.ok(live[other], "another workspace's terminal is left alone")
   end
   t.ok(tmux.sessions()["float-main"], "the main checkout's shell is left alone")
 end

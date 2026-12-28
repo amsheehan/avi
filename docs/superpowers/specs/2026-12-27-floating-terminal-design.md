@@ -19,7 +19,7 @@ window and quitting avi.
 
 ## Non-goals
 
-- Numbered terminals, and LunarVim's `Alt-1/2/3` split terminals.
+- LunarVim's `Alt-1/2/3` split terminals.
 - Listing the shell in the sidebar, or marking that something runs in it.
 - Changing avi's own dev servers. `dev_autostart` keeps its default.
 
@@ -39,6 +39,11 @@ window and quitting avi.
 the cursor in the sidebar, otherwise the open session's workspace. On a project
 heading, or with no workspace, the repository's main checkout. It is a login
 shell (`$SHELL -l`), created on first use and reattached afterwards.
+
+**More than one.** As in LunarVim, a number typed first in Normal mode picks a
+terminal: `2 Ctrl-\` opens the workspace's second. Without a number, the one
+used last opens or, if it has ended, the lowest-numbered one still running.
+(Added after the first version, at the user's request.)
 
 **The window.** Centred, rounded border, 20 columns narrower and 10 lines
 shorter than the screen (at least 80x20, never larger than the screen). It
@@ -72,8 +77,9 @@ workspace is archived, or its worktree is not ready yet.
 - Neovim's own scrollback cannot see tmux's history, hence tmux mouse mode.
   Checked with Neovim 0.10.4 and tmux 3.7b: the wheel scrolls inside a float.
 - tmux session names are derived, not stored: `float-<workspace id>`, or
-  `float-<hash of the directory>` for a main checkout. The background process
-  kills `float-<workspace id>` on archive and delete.
+  `float-<hash of the directory>` for a main checkout, then `_2` and so on for
+  further terminals. The background process kills all of a workspace's on
+  archive and delete.
 
 ## Calls made here, not by the user
 
