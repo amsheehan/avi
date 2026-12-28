@@ -4,7 +4,7 @@ root=$(CDPATH='' cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 export AVI_ROOT="$root"
 export AVI_WORKSPACE="$PWD"
 case "${1:-}" in
-  new|ls|stop|help|--help|-h)
+  new|ls|stop|cloud|help|--help|-h)
     exec nvim --headless -u NONE -i NONE -l "$root/lua/avi/cli.lua" "$@" ;;
   test)
     exec nvim --headless -u NONE -i NONE -l "$root/tests/run.lua" ;;

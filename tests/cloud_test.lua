@@ -1,0 +1,148 @@
+-- Cloud machines, against stand-ins for `fly` and `ssh`.
+local t = require("helpers")
+local cloud = require("avi.cloud")
+local T = {}
+
+local settings = { fly_org = "acme", monthly_cap = 50, machine_cap = 10 }
+
+local function setup()
+  local dir = t.tmp()
+  vim.env.AVI_FLY = vim.env.AVI_ROOT .. "/tests/bin/fly"
+  vim.env.AVI_SSH = vim.env.AVI_ROOT .. "/tests/bin/ssh"
+  vim.env.FAKE_FLY_DIR, vim.env.FAKE_REMOTE_HOME, vim.env.FAKE_FLY_FAIL = dir, t.tmp(), nil
+  t.defer(function() vim.env.FAKE_FLY_FAIL = nil end)
+  return dir
+end
+local function sprites(dir) return vim.json.decode(t.read(dir .. "/sprites.json")) end
+local function machine(name) return { org = "acme", name = name, slug = "me/app", dir = "avi-projects/me/app" } end
+local function create(name) return cloud.create(machine(name), settings, assert(cloud.machines("acme"))) end
+
+function T.settings_come_from_the_users_own_file_and_have_no_default_organization()
+  local repo = t.repo({ [".avi.json"] = '{ "cloud": { "fly_org": "someone-else" } }' })
+  local found, why = cloud.settings(repo)
+  t.eq(nil, found)
+  t.match("not set up", why)
+  t.write(vim.env.AVI_CONFIG, '{ "cloud": { "fly_org": "acme" } }')
+  t.eq(settings, cloud.settings(repo))
+  t.write(vim.env.AVI_CONFIG, vim.json.encode({ cloud = { fly_org = "acme" }, repos = { [repo] = { cloud = { ssh = "me@box" } } } }))
+  t.eq("me@box", cloud.settings(repo).ssh)
+end
+
+function T.a_machine_belongs_to_the_github_repository()
+  t.eq("me/app.js", cloud.github("git@github.com:me/app.js.git"))
+  t.eq("me/app", cloud.github("https://github.com/me/app/"))
+  t.eq(nil, cloud.github("https://gitlab.com/me/app"))
+  local repo = t.repo()
+  t.eq(nil, (cloud.machine(repo, settings)))
+  t.sh(repo, "git remote add origin git@github.com:Me/My_App.git")
+  local first = cloud.machine(repo, settings)
+  t.match("^avi%-my%-app%-%x+$", first.name)
+  t.sh(repo, "git remote set-url origin https://github.com/me/my_app")
+  t.eq(first.name, cloud.machine(repo, settings).name, "however the remote is written")
+end
+
+function T.a_sprite_gets_its_limit_before_it_runs()
+  local dir = setup()
+  t.eq(10, create("one"))
+  t.eq(1000, sprites(dir).one.cents)
+  local log = t.read(dir .. "/fly.log")
+  t.match("create [^\n]*%-%-no%-start[^\n]*\nspend%-limit set", log)
+end
+
+function T.a_sprite_without_a_limit_is_deleted_again()
+  local dir = setup()
+  vim.env.FAKE_FLY_FAIL = "spend-limit set"
+  local limit, why = create("one")
+  t.eq(nil, limit)
+  t.match("deleted again", why)
+  t.eq({}, sprites(dir))
+end
+
+function T.all_limits_together_stay_under_the_monthly_cap()
+  local dir = setup()
+  local limits = {}
+  for number = 1, 6 do limits[number] = create("m" .. number) or false end
+  t.eq({ 10, 10, 10, 10, 5, false }, limits, "each machine also reserves a dollar for its disk")
+  local total = 0
+  for _, sprite in pairs(sprites(dir)) do total = total + sprite.cents / 100 + 1 end
+  t.ok(total <= 50, "claimed $" .. total)
+  t.eq(false, (cloud.change_limit(machine("m1"), 11, 50, cloud.machines("acme"))))
+  t.ok(cloud.change_limit(machine("m1"), 5, 50, cloud.machines("acme")))
+  t.ok(cloud.change_limit(machine("m2"), 15, 50, cloud.machines("acme")))
+end
+
+function T.deleted_machines_still_count_this_month()
+  setup()
+  create("one")
+  t.ok(cloud.destroy(machine("one"), 7))
+  t.eq(43, cloud.unclaimed("acme", 50, cloud.machines("acme")))
+  t.eq(50, cloud.unclaimed("other", 50, {}), "per organization")
+  create("two")
+  vim.env.FAKE_FLY_FAIL = "destroy"
+  t.eq(false, (cloud.destroy(machine("two"), 3)))
+  t.eq(43, cloud.unclaimed("acme", 50, {}), "a failed deletion is not counted")
+end
+
+function T.a_sprite_with_no_limit_blocks_new_ones()
+  local dir = setup()
+  t.write(dir .. "/sprites.json", '{ "stray": { "cents": null, "spent": 0 } }')
+  local limit, why = create("one")
+  t.eq(nil, limit)
+  t.match("stray has no spending limit", why)
+end
+
+function T.only_subscriptions_count_as_signed_in()
+  local function status(codex, claude)
+    return cloud.parse_status("@codex\n" .. codex .. "\n@claude\n" .. claude .. "\n@github\nyes\n@version\n12\n@cloned\n")
+  end
+  local plan = status("Logged in using ChatGPT", '{ "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty" }')
+  t.eq({ codex = "plan", claude = "plan", github = "plan", version = "12", cloned = false }, plan)
+  local key = status("Logged in using an API key - sk-***", '{ "loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty" }')
+  t.eq("key", key.codex)
+  t.eq("key", key.claude)
+  local out = status("Not logged in", '{ "loggedIn": false }')
+  t.eq(nil, out.codex)
+  t.eq(nil, out.claude)
+end
+
+function T.nothing_on_the_machine_sees_an_api_key()
+  for _, argv in ipairs({ cloud.open_command(machine("one")), cloud.login_command(machine("one"), "codex") }) do
+    t.match("unset OPENAI_API_KEY [^;]*ANTHROPIC_API_KEY", argv[#argv])
+  end
+end
+
+function T.installing_keeps_a_servers_own_avi()
+  setup()
+  local home = vim.env.FAKE_REMOTE_HOME
+  t.write(home .. "/.avi/mine", "keep")
+  local server = { host = "me@box", name = "x", slug = "me/app", dir = "avi-projects/me/app" }
+  local ok, why = cloud.install(server, "42")
+  if not ok then t.match("missing:", why) return end -- this computer lacks one of the tools
+  t.ok(vim.uv.fs_stat(home .. "/.avi-cloud/lua/avi/daemon.lua"))
+  t.eq("42\n", t.read(home .. "/.avi-cloud/version"))
+  t.eq("keep", t.read(home .. "/.avi/mine"))
+  t.eq("42", cloud.status(server).version)
+end
+
+function T.unsaved_work_is_listed_before_deleting()
+  setup()
+  local home = vim.env.FAKE_REMOTE_HOME
+  local repo = home .. "/avi-projects/me/app"
+  vim.fn.mkdir(repo, "p")
+  t.sh(repo, "git init -q -b main && git config user.email t@e.com && git config user.name T && git commit -q --allow-empty -m 'only here'")
+  t.write(repo .. "/new.txt", "x")
+  local unsaved = cloud.unsaved(machine("one"))
+  t.eq(2, #unsaved)
+  t.match("only here", unsaved[1])
+  t.match("uncommitted changes in ", unsaved[2])
+end
+
+function T.the_machine_stays_awake_only_while_an_agent_works()
+  local function state(agent, requests) return { workspaces = {}, sessions = { a = { kind = "chat", agent = agent, requests = requests } } } end
+  t.eq(true, cloud.working(state("active", {})))
+  t.eq(false, cloud.working(state("active", { {} })), "an agent waiting for an answer can sleep")
+  t.eq(false, cloud.working(state("done", {})))
+  t.eq(true, cloud.working({ sessions = {}, workspaces = { w = { status = "preparing" } } }))
+end
+
+return T

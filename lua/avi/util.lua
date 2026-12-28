@@ -83,7 +83,8 @@ end
 -- asynchronous. Without one it blocks, or yields when called inside M.async.
 function M.exec(argv, options, callback)
   options = options or {}
-  local co = not callback and coroutine.running()
+  local co, is_main = coroutine.running()
+  if callback or is_main then co = nil end -- some builds of Neovim return the main thread too
   if co then
     callback = function(result) step(co, result) end
   end
