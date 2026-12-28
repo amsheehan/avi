@@ -554,6 +554,7 @@ local function send(view, steer)
     ok, err = client.call("send", message)
   end
   if not ok then return notify_error(err) end
+  vim.cmd.stopinsert()
   table.insert(view.history, text)
   view.recall = nil
   set_composer(view, "")

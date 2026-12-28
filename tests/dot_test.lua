@@ -127,7 +127,7 @@ function T.dot_from_the_palette_moves_the_sidebar_cursor_to_its_row()
   ]])
   child.shows("DOT ROOM")
   child.type("<C-c>")
-  t.eq("dot", child.lua([[return require("avi.ui.sidebar").current().pinned]]))
+  t.eq("dot", child.lua([[return require("avi.ui.sidebar").current().chats]]))
 end
 
 function T.a_question_from_codex_is_left_to_the_user()

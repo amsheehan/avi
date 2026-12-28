@@ -156,7 +156,9 @@ for line in sys.stdin:
         out({"id": mid, "result": {}})
     elif method == "model/list":
         out({"id": mid, "result": {"data": [{"model": "gpt-fake", "isDefault": True,
-             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]}], "nextCursor": None}})
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
+            {"model": "gpt-6.10-astra"}, {"model": "gpt-6.9-astra", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]},
+            {"model": "gpt-6-astra"}, {"model": "gpt-6-luna"}, {"model": "gpt-6.1-luna"}], "nextCursor": None}})
     elif method in ("thread/start", "thread/resume"):
         log({method: params})
         if method == "thread/resume" and not os.path.exists(os.path.join(store, params["threadId"])):

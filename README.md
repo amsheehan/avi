@@ -11,6 +11,22 @@ many sessions side by side as you like.
 Requires Neovim 0.10 or newer, Git, and at least one of `claude` or `codex`.
 tmux is needed only for terminals and Dot, and `gh` for pull request status.
 
+## Install
+
+On macOS with [Homebrew](https://brew.sh), paste this into a terminal:
+
+```sh
+brew install neovim git tmux gh &&
+{ command -v claude || command -v codex || brew install --cask claude-code; } &&
+{ gh auth status || gh auth login; } &&
+gh repo clone amsheehan/avi ~/.avi &&
+ln -sf ~/.avi/avi "$(brew --prefix)/bin/avi"
+```
+
+It installs everything avi needs, adds Claude Code if you have neither agent,
+and puts `avi` on your `PATH`. The repository is private, so your GitHub
+account needs access to it. Run `claude` (or `codex`) once to sign in, then:
+
 ```sh
 cd your/project
 avi                              # open the UI
@@ -83,13 +99,14 @@ directory.
 
 ## Chats outside projects
 
-Three rows at the top of the sidebar are for questions that belong to no
+The three rows at the very top of the sidebar are for questions that belong to no
 project.
 
 **ChatGPT** and **Claude** each keep a list of chats. `Enter` opens the list:
 `Enter` opens a chat, `n` starts one, `R` renames and `D` deletes. `n` on the
 row itself starts a chat right away, and `/clear` in a chat starts another
-with the same agent. They run through Codex and Claude Code in one shared
+with the same agent. An open chat can be pinned from the command palette, like
+any session. They run through Codex and Claude Code in one shared
 folder, with no worktree, so they are not the conversations you have on
 chatgpt.com or claude.ai.
 
@@ -103,6 +120,11 @@ signed in with ChatGPT; what you type goes to Dot once it is open. OpenAI still 
 Workspaces are grouped by project, with projects in alphabetical order, and
 sorted within each by what needs you first. A project with no workspaces
 stays listed.
+
+`P` pins a session, from any project. Pinned sessions are listed above the
+projects, in the order you pinned them, each with its project's name; they also
+stay in their place under their workspace. A pin is kept until you remove it
+with `P`, and is hidden while its workspace is archived.
 
 | Mark | Meaning |
 | --- | --- |
@@ -135,6 +157,7 @@ once the server accepts connections.
 | `S` | Spotlight: show the workspace's commits in your main checkout. |
 | `A` / `D` | Archive (stops everything and removes the worktree, keeps the conversation) / delete. On a heading, `D` deletes the project. |
 | `R` / `u` / `x` | Rename (on a heading, the project) / toggle unread / close one session. |
+| `P` | Pin the session to the top of the sidebar, or unpin it. |
 | `r` | Retry a failed setup, or refresh Git and pull request status. |
 | `f` / `/` | Look around the workspace: find a file / find text. |
 | `za` | Show archived workspaces. |
@@ -198,7 +221,7 @@ still belong to the main session.
 
 | Key (composer) | Action |
 | --- | --- |
-| `Enter`, `Ctrl-S` | Send, in Normal or Insert mode. While the agent works, the message is queued and sent when the turn ends. |
+| `Enter`, `Ctrl-S` | Send, in Normal or Insert mode, and return to Normal mode. While the agent works, the message is queued and sent when the turn ends. |
 | `Cmd-Enter`, `Ctrl-G Enter` | Add a line (Insert mode). `Cmd-Enter` needs a terminal that passes it on; `Ctrl-G Enter` works everywhere. |
 | `<Leader>Enter` | Send now and steer the running turn. |
 | `Shift-Tab` | Cycle **code → plan → ask**. Plan mode produces a plan for review; ask mode is read-only. |
@@ -207,7 +230,7 @@ still belong to the main session.
 | `<Leader>m` / `<Leader>P` | Agent, model and effort / permissions. Leader keys work in Normal mode; in Insert mode use `Ctrl-G m`. |
 | `Tab` | Accept the suggested prompt shown dimmed in the empty composer, to edit or send. Typing anything else dismisses it. |
 | `/` | Typed first, lists the slash commands. Keep typing to narrow the list, `Up` / `Down` to move, `Tab` to complete, `Enter` to run. |
-| `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the models of every installed agent and switches agent when needed; type to filter. Add a value to skip the list and stay with the current agent: `/model opus`, `/effort high`, `/model default`. |
+| `/model`, `/effort` | Pick another model (at its default effort), or another effort. `/model` lists the latest version of each model of every installed agent and switches agent when needed; type to filter. Add a value to skip the list and stay with the current agent: `/model opus`, `/effort high`, `/model default`. |
 | `<Leader>q` | Queued messages: edit, send any of them now (`s`), reorder, remove. |
 | `<Leader>h`, `Up` / `Down` | Earlier prompts: a list, or one at a time. The arrows step through them from the first and last line of the composer, and `Down` past the newest brings back what you were typing. |
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |

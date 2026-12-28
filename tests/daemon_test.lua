@@ -995,6 +995,13 @@ function T.cli_writes_to_stdout()
   t.eq("\n", listed.stdout:sub(-1))
 end
 
+function T.the_launcher_runs_through_a_symlink()
+  local link = t.tmp() .. "/avi"
+  assert(vim.uv.fs_symlink(vim.env.AVI_ROOT .. "/avi", link))
+  local result = vim.system({ link, "help" }, { text = true }):wait(30000)
+  t.eq(0, result.code, result.stderr)
+end
+
 function T.a_session_joins_the_project_for_its_repository_or_creates_one()
   setup()
   local repo = t.repo()
@@ -1119,6 +1126,25 @@ function T.a_project_remembers_the_permission_level_chosen_in_it()
   local third = call("start", { directory = repo, text = "ECHO four" })
   t.eq("auto", session(third.session).permission)
   idle(third.session)
+end
+
+function T.a_pinned_session_stays_pinned_until_unpinned()
+  setup()
+  local id = call("start", { directory = t.repo(), text = "ECHO one" }).session
+  idle(id)
+  t.eq(nil, session(id).pinned_at)
+  call("session_update", { session = id, fields = { pinned = true } })
+  local pinned_at = session(id).pinned_at
+  t.ok(pinned_at)
+  call("session_update", { session = id, fields = { name = "Other" } })
+  t.eq(pinned_at, session(id).pinned_at, "other updates leave the pin alone")
+  -- It survives a restart.
+  vim.wait(300)
+  daemon._reset()
+  call("hello")
+  t.eq(pinned_at, session(id).pinned_at)
+  call("session_update", { session = id, fields = { pinned = false } })
+  t.eq(nil, session(id).pinned_at)
 end
 
 function T.a_permission_level_chosen_mid_turn_applies_when_the_turn_ends()

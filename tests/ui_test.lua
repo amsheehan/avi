@@ -360,6 +360,88 @@ function T.sidebar_groups_sorts_and_navigates()
   t.match("└ ✓ ECHO tab", sidebar_text())
 end
 
+-- Put the sidebar cursor on a session's row, in the pinned list or under its workspace.
+local function sidebar_cursor(id, pinned)
+  vim.api.nvim_set_current_win(sidebar.window)
+  t.wait(function()
+    for row, entry in pairs(sidebar.rows()) do
+      if entry.session == id and (entry.pinned or false) == pinned then
+        vim.api.nvim_win_set_cursor(sidebar.window, { row, 0 })
+        return true
+      end
+    end
+  end, 3000, "the session has a row")
+end
+
+local function pinned_rows()
+  local found = {}
+  for row = 1, vim.api.nvim_buf_line_count(sidebar.buffer) do
+    local entry = sidebar.rows()[row]
+    if entry and entry.pinned then found[#found + 1] = entry.session end
+  end
+  return found
+end
+
+function T.pinned_sessions_are_listed_above_the_projects_and_stay_in_their_workspace()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  local tab = client.call("session_create", { workspace = first.workspace, text = "ECHO tab" })
+  settled(tab.session)
+  local other = client.call("start", { directory = t.repo(), text = "ECHO other" })
+  settled(other.session)
+  t.ok(not sidebar_text():find("Pinned", 1, true), "no heading without pins")
+
+  sidebar_cursor(tab.session, false)
+  keys("P")
+  t.wait(function() return #pinned_rows() == 1 end, 3000, "P pins the session")
+  t.eq(false, sidebar.current().pinned or false, "the cursor stays in the workspace")
+  sidebar_cursor(other.session, false)
+  keys("P")
+  t.wait(function() return #pinned_rows() == 2 end, 3000, "sessions of any project can be pinned")
+  t.match("\n\nPinned\n ✓ ECHO [^\n]*\n ✓ ECHO [^\n]*\n\n", sidebar_text())
+  t.match("└ ✓ ECHO tab", sidebar_text(), "the session is still under its workspace")
+
+  -- Opening from the pinned list keeps the cursor there.
+  sidebar_cursor(tab.session, true)
+  keys("<CR>")
+  t.eq(tab.session, active_id())
+  t.eq(true, sidebar.current().pinned, "the cursor stays in the pinned list")
+
+  -- Unpinning from the pinned list moves the cursor to the session's own row.
+  sidebar_cursor(tab.session, true)
+  keys("P")
+  t.wait(function() return #pinned_rows() == 1 end, 3000, "P unpins the session")
+  t.eq(tab.session, sidebar.current().session)
+  t.eq({ other.session }, pinned_rows())
+end
+
+function T.a_workspace_with_several_sessions_is_not_pinned_itself()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  settled(client.call("session_create", { workspace = first.workspace, text = "ECHO tab" }).session)
+  vim.api.nvim_set_current_win(sidebar.window)
+  sidebar.draw(first.workspace)
+  t.eq(nil, sidebar.current().session)
+  keys("P")
+  vim.wait(200)
+  t.eq({}, pinned_rows())
+end
+
+function T.pins_of_archived_workspaces_show_only_with_the_archived_ones()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  client.call("session_update", { session = first.session, fields = { pinned = true } })
+  t.wait(function() return #pinned_rows() == 1 end)
+  client.call("archive", { workspace = first.workspace, force = true })
+  t.wait(function() return #pinned_rows() == 0 end, 5000, "archiving hides the pin")
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("za")
+  t.eq({ first.session }, pinned_rows(), "the pin is kept")
+end
+
 -- Open the changes float and put the cursor of its diff on a line of `path`.
 local function diff_cursor(view, path, text)
   for index, file in ipairs(view.files) do
@@ -1042,6 +1124,34 @@ function T.slash_model_lists_every_agents_models_and_can_switch_agents()
   t.match("ECHO one.*ECHO two", transcript():match("PROMPT%[<conversation.*") or "", "Claude gets the conversation so far")
 end
 
+function T.the_model_list_has_only_the_latest_version_of_each_model()
+  setup()
+  avi.new_session()
+  send("/model")
+  wait_for_models()
+  local listed
+  for _, window in ipairs(vim.api.nvim_list_wins()) do
+    local text = buffer_text(vim.api.nvim_win_get_buf(window))
+    if text:find("gpt-fake", 1, true) then listed = text end
+  end
+  local names = {}
+  for name in listed:gmatch("gpt%-%S+") do names[#names + 1] = name end
+  t.eq({ "gpt-fake", "gpt-6.10-astra", "gpt-6.1-luna" }, names)
+end
+
+function T.an_older_model_can_still_be_typed_and_keeps_its_own_efforts()
+  setup()
+  local model, details
+  require("avi.ui.models").choose_model({ "codex" }, vim.fn.getcwd(), function(_, chosen, found)
+    model, details = chosen, found
+  end)
+  wait_for_models()
+  answer_input("gpt-6.9-astra")
+  keys("G<CR>")
+  t.wait(function() return model == "gpt-6.9-astra" end, 3000, "the typed model is taken")
+  t.eq("low", details.supportedReasoningEfforts[1].reasoningEffort)
+end
+
 function T.slash_model_accepts_a_custom_model_of_another_agent()
   setup()
   avi.new_session()
@@ -1197,6 +1307,21 @@ function T.enter_sends_from_insert_mode_and_ctrl_g_enter_adds_a_line()
   t.eq("ECHO first\nsecond", client.transcripts[id].items[1].text, "Enter sent both lines as one message")
   t.eq("", buffer_text(chat.active().composer))
   t.eq("<CR>", vim.fn.maparg("<D-CR>", "i"), "Cmd-Enter adds a line")
+end
+
+function T.sending_from_insert_mode_returns_to_normal_mode()
+  setup()
+  avi.new_session()
+  chat.focus_composer()
+  local record_mode = "<Cmd>let g:avi_test_mode = mode()<CR>"
+  keys("iECHO first<CR>" .. record_mode)
+  t.eq("n", vim.g.avi_test_mode, "after the first prompt of a new session")
+  settled(active_id())
+  chat.focus_composer()
+  keys("iECHO second<CR>" .. record_mode)
+  t.eq("n", vim.g.avi_test_mode, "after a prompt in an open session")
+  keys("i<CR>" .. record_mode)
+  t.eq("i", vim.g.avi_test_mode, "nothing was sent, so typing continues")
 end
 
 function T.avi_opens_on_a_welcome_screen_with_working_keys()
@@ -1436,9 +1561,9 @@ function T.the_logo_lights_up_and_leaves_nothing_behind()
   t.eq({}, motion_marks(buffer), "nothing to light when the logo does not fit")
 end
 
-local function to_pinned(name)
+local function to_chats(name)
   vim.api.nvim_set_current_win(sidebar.window)
-  to_row(function(row) return row.pinned == name end)
+  to_row(function(row) return row.chats == name end)
 end
 local function start_chat(provider, text)
   local id = client.call("start", { chat = true, provider = provider, text = text }).session
@@ -1449,7 +1574,7 @@ end
 local function float_text() return buffer_text(vim.api.nvim_get_current_buf()) end
 local function in_float() return vim.api.nvim_win_get_config(0).relative ~= "" end
 
-function T.pinned_chats_come_before_the_projects()
+function T.chats_come_before_the_projects()
   local repo = setup()
   local lines = vim.split(sidebar_text(), "\n")
   t.match("Dot", lines[1])
@@ -1464,12 +1589,12 @@ function T.pinned_chats_come_before_the_projects()
   t.ok(not found:find("No sessions yet", 1, true))
 end
 
-function T.a_pinned_row_lists_only_its_own_agents_chats_and_opens_one()
+function T.an_agents_row_lists_only_its_own_agents_chats_and_opens_one()
   setup()
   local claude = start_chat("claude", "ECHO from claude")
   local codex = start_chat("codex", "ECHO from codex")
   t.match("ChatGPT ●", sidebar_text(), "an unread chat marks its row")
-  to_pinned("claude")
+  to_chats("claude")
   keys("<CR>")
   t.ok(in_float(), "the list floats")
   t.match("Claude chats", vim.inspect(vim.api.nvim_win_get_config(0).title))
@@ -1477,7 +1602,7 @@ function T.a_pinned_row_lists_only_its_own_agents_chats_and_opens_one()
   t.ok(not float_text():find("from codex", 1, true))
   keys("j<CR>")
   t.wait(function() return chat.active() and chat.active().id == claude end)
-  to_pinned("codex")
+  to_chats("codex")
   keys("<CR>j<CR>")
   t.wait(function() return chat.active() and chat.active().id == codex end)
   t.wait(function() return not sidebar_text():find("ChatGPT ●", 1, true) end, 3000, "reading it clears the mark")
@@ -1486,7 +1611,7 @@ end
 
 function T.a_new_chat_starts_from_the_list_and_slash_clear_starts_another()
   setup({ provider = "claude", model = "opus" })
-  to_pinned("codex")
+  to_chats("codex")
   keys("<CR><CR>")
   t.wait(function() return chat.active() and chat.active().draft end)
   local draft = chat.active().draft
@@ -1503,7 +1628,7 @@ function T.a_new_chat_starts_from_the_list_and_slash_clear_starts_another()
   t.wait(function() return chat.active().draft end)
   t.eq("codex", chat.active().draft.provider)
   t.ok(chat.active().draft.chat)
-  to_pinned("claude")
+  to_chats("claude")
   keys("n")
   t.eq("claude", chat.active().draft.provider)
   t.eq("opus", chat.active().draft.model, "the configured agent keeps its model")
@@ -1529,7 +1654,7 @@ function T.a_chat_is_renamed_and_deleted_from_the_list()
   local id = start_chat("claude", "ECHO one")
   local workspace = session(id).workspace
   avi.open(id)
-  to_pinned("claude")
+  to_chats("claude")
   answer_input("Trip plans")
   keys("<CR>jR")
   t.wait(function() return session(id).name == "Trip plans" end)
@@ -1539,7 +1664,7 @@ function T.a_chat_is_renamed_and_deleted_from_the_list()
   keys("n")
   vim.wait(100)
   t.ok(session(id), "declining keeps the chat")
-  to_pinned("claude")
+  to_chats("claude")
   keys("<CR>jD")
   t.wait(function() return in_float() and vim.inspect(vim.api.nvim_win_get_config(0).title):find("Delete", 1, true) end)
   keys("y")
@@ -1582,12 +1707,12 @@ function T.archiving_a_chat_deletes_it_after_asking()
   t.wait(function() return not session(id) end)
 end
 
-function T.workspace_keys_do_nothing_on_a_pinned_row()
+function T.workspace_keys_do_nothing_on_an_agents_row()
   setup()
   local id = start_chat("claude", "ECHO one")
   for _, name in ipairs({ "dot", "codex", "claude" }) do
     for _, key in ipairs({ "a", "d", "s", "p", "A", "D", "R", "u", "x", "r", "b" }) do
-      to_pinned(name)
+      to_chats(name)
       keys(key)
       vim.wait(20)
       t.ok(not in_float(), key .. " opened something on " .. name)
@@ -1595,6 +1720,26 @@ function T.workspace_keys_do_nothing_on_a_pinned_row()
     end
   end
   t.ok(session(id))
+end
+
+function T.a_chat_can_be_pinned_between_the_chats_and_the_projects()
+  local repo = setup()
+  client.call("start", { directory = repo, text = "ECHO task" })
+  local id = start_chat("claude", "ECHO question")
+  avi.open(id)
+  client.call("session_update", { session = id, fields = { pinned = true } })
+  client.poll()
+  t.wait(function() return #pinned_rows() == 1 end)
+  t.match("Dot.*ChatGPT.*Claude.*\n\nPinned\n [^\n]*ECHO question[^\n]*Claude\n\n.*ECHO task", sidebar_text())
+  chat.focus_composer()
+  avi.new_session()
+  sidebar_cursor(id, true)
+  keys("<CR>")
+  t.wait(function() return chat.active() and chat.active().id == id end)
+  sidebar_cursor(id, true)
+  keys("P")
+  t.wait(function() return #pinned_rows() == 0 end, 3000, "P unpins it")
+  t.ok(session(id), "and keeps the chat")
 end
 
 return T

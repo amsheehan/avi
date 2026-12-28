@@ -38,21 +38,43 @@ function M.available(current)
   return vim.tbl_filter(function(provider) return provider == current or installed(provider) end, { "claude", "codex" })
 end
 
+-- "gpt-6.3-astra" is version 6.3 of "gpt--astra"; nil for a name without a version.
+local function version_of(name)
+  local version = name:match("%d[%d.]*")
+  return version and vim.version.parse(version), (name:gsub("%d[%d.]*", "", 1))
+end
+
+-- The catalog without the models that have a newer version in it.
+local function latest(catalog)
+  local newest = {}
+  for _, model in ipairs(catalog) do
+    local version, family = version_of(model.model or "")
+    if version and (not newest[family] or version > newest[family]) then newest[family] = version end
+  end
+  return vim.tbl_filter(function(model)
+    local version, family = version_of(model.model or "")
+    return not version or version == newest[family]
+  end, catalog)
+end
+
 -- Ask for a model of one of `providers`; callback(provider, model, details),
 -- model "" for the CLI's default.
 function M.choose_model(providers, directory, callback)
   local several = #providers > 1
   local function show(catalog)
+    catalog = catalog or {}
     local items = {}
     for _, provider in ipairs(providers) do
       local default, seen = { provider = provider, model = "", label = default_choice }, {}
       items[#items + 1] = default
-      for _, model in ipairs(provider == "codex" and catalog or {}) do
+      for _, model in ipairs(provider == "codex" and latest(catalog) or {}) do
         if model.model and not seen[model.model] then
           seen[model.model] = true
           items[#items + 1] = { provider = provider, model = model.model, label = model.model, details = model }
-          if model.isDefault then default.details = model end
         end
+      end
+      for _, model in ipairs(provider == "codex" and catalog or {}) do
+        if model.isDefault then default.details = model end
       end
       for _, model in ipairs(provider == "claude" and claude_models or {}) do
         items[#items + 1] = { provider = provider, model = model, label = model }
@@ -66,8 +88,9 @@ function M.choose_model(providers, directory, callback)
         if choice.model then return callback(choice.provider, choice.model, choice.details) end
         picker.input({ prompt = "Model ID: " }, function(model)
           model = vim.trim(model)
-          local known = vim.tbl_filter(function(item) return item.provider == choice.provider and item.model == model end, items)[1]
-          callback(choice.provider, model, known and known.details)
+          -- An older version is not listed, but its efforts are still known.
+          local known = vim.tbl_filter(function(entry) return choice.provider == "codex" and entry.model == model end, catalog)[1]
+          callback(choice.provider, model, known)
         end)
       end,
     })
