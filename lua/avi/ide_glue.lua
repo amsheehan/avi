@@ -8,8 +8,9 @@ local function decode(json)
   return vim.json.decode(json, { luanil = { object = true, array = true } })
 end
 
--- What avi said when it last showed this IDE.
-AviIde.state = decode(vim.g.avi_ide)
+-- What avi said when it last showed this IDE. :restart repeats the arguments the
+-- IDE was first started with, so what arrived later is in the environment.
+AviIde.state = decode(vim.env.AVI_IDE_STATE or vim.g.avi_ide)
 
 local here = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
 local dither = dofile(here .. "/ui/dither.lua")
@@ -40,6 +41,7 @@ end
 function AviIde.arrive(json)
   if #vim.api.nvim_list_uis() > 0 then return "shown" end
   AviIde.state = decode(json)
+  vim.env.AVI_IDE_STATE = json
   unseen.watch(AviIde.state.tui, screen_lost)
   dither.enabled = AviIde.state.animations
   if AviIde.state.file then
@@ -108,8 +110,10 @@ end })
 function AviIde.unsaved()
   local files = {}
   for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
-    -- Other buffer types are plugins' windows, prompts and terminals.
-    if vim.bo[buffer].modified and vim.bo[buffer].buftype == "" then
+    -- A plugin writes "acwrite" buffers itself. Other types are plugins'
+    -- windows, prompts and terminals.
+    local kind = vim.bo[buffer].buftype
+    if vim.bo[buffer].modified and (kind == "" or kind == "acwrite") then
       local path = vim.api.nvim_buf_get_name(buffer)
       files[#files + 1] = {
         path = path,

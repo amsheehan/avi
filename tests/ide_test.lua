@@ -32,6 +32,7 @@ function T.an_ide_starts_in_its_directory_with_a_clean_environment()
   helpers.setenv("VIMRUNTIME", "/nonexistent")
   helpers.setenv("NVIM", "/nonexistent/socket")
   helpers.setenv("NVIM_LOG_FILE", "/nonexistent/log")
+  helpers.setenv("AVI_IDE_STATE", '{"animations":true}') -- as inside another IDE
   local directory = t.repo()
   local address = helpers.start(directory)
   t.eq(ide.address(directory), address)
@@ -211,6 +212,20 @@ function T.unsaved_buffers_are_reported_with_their_text()
     { path = "", name = "[No Name]", lines = { "scratch" } },
   }, ide.unsaved(address))
   t.ok(ide.busy(directory))
+end
+
+-- Neovim refuses to quit with these too; a plugin writes them somewhere.
+function T.unsaved_edits_that_a_plugin_writes_are_reported()
+  local address, server = open()
+  server.lua([[
+    vim.cmd.enew()
+    vim.bo.buftype = "acwrite"
+    vim.api.nvim_buf_set_name(0, "plugin://it")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "changed" })
+  ]])
+  local files = ide.unsaved(address)
+  t.eq(1, #files)
+  t.eq({ "changed" }, files[1].lines)
 end
 
 function T.save_writes_and_stop_ends_it()
@@ -964,6 +979,28 @@ function T.restarting_the_ide_stays_on_it()
   to_avi(ui)
 end
 
+-- Neovim restarts with the arguments it was first started with.
+function T.a_restarted_ide_returns_to_the_avi_that_showed_it_last()
+  local first = helpers.avi()
+  local server = to_ide(first)
+  local before = pid(server)
+  local avi = pid(first)
+  edit(server)
+  first.close()
+  ends(avi, "avi")
+  local ui = helpers.avi({ repo = first.repo })
+  to_ide(ui)
+  server.lua("vim.cmd('silent write')")
+  ui.keys(":restart", "Enter")
+  ends(before, "the old IDE")
+  t.wait(function() return ui.on() == "ide" end, 5000, "the new IDE is not on screen")
+  server = ui.ide(ui.repo)
+  local state = server.lua("return AviIde.state")
+  t.eq({ ui.lua("return vim.v.servername"), ui.lua("return vim.uv.os_getppid()") }, { state.ui, state.tui })
+  ui.keys(":qa", "Enter")
+  t.wait(function() return ui.on() == "avi" end, 5000, "avi never took the screen back")
+end
+
 function T.closing_the_terminal_on_the_ide_stops_everything_clean()
   local ui = helpers.avi()
   local avi, editor = pid(ui), pid(to_ide(ui))
@@ -1027,6 +1064,21 @@ function T.closing_the_terminal_leaves_an_ide_on_another_screen_alone()
   to_avi(second)
 end
 
+-- Hidden, but the other avi returns to it.
+function T.closing_the_terminal_leaves_an_ide_another_avi_has_taken_over_alone()
+  local first = helpers.avi()
+  local editor = pid(to_ide(first))
+  to_avi(first)
+  local second = helpers.avi({ repo = first.repo })
+  to_ide(second)
+  to_avi(second)
+  local avi = pid(first)
+  first.close()
+  ends(avi, "avi")
+  t.ok(not vim.wait(3000, function() return ended(editor) end), "the IDE ended")
+  t.eq(editor, pid(to_ide(second)))
+end
+
 -- A Neovim that waits at "-- More --" runs nothing it has scheduled.
 local function closed_at_more(ui, server)
   server.lua("local message = ...; vim.schedule(function() vim.api.nvim_echo({ { message } }, true, {}) end)",
@@ -1082,6 +1134,26 @@ function T.closing_the_terminal_at_the_question_about_saving_keeps_unsaved_files
   clean(again)
   t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
   to_avi(again)
+end
+
+function T.closing_the_terminal_while_an_ide_starts_leaves_no_ide()
+  local ui = helpers.avi()
+  ui.lua([[
+    local ide = require("avi.ide")
+    local start = ide.start
+    ide.start = function(...)
+      local address, err, running = start(...)
+      _G.starting = true
+      vim.wait(4000)
+      return address, err, running
+    end
+  ]])
+  ui.keys("Space", ";")
+  t.wait(function() return ui.lua("return _G.starting") == true end)
+  local avi, editor = pid(ui), t.ok(helpers.pids(ide.address(ui.repo))[1])
+  ui.close()
+  ends(avi, "avi", 12000)
+  ends(editor, "the IDE")
 end
 
 -- mini.ai and others read a key inside an expression mapping, where Neovim

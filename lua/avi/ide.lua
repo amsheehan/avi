@@ -22,6 +22,7 @@ end
 function M.env()
   local env = vim.fn.environ()
   env.VIMRUNTIME, env.NVIM, env.NVIM_LOG_FILE = nil, nil, nil
+  env.AVI_IDE_STATE = nil -- another IDE's, when avi runs in a terminal inside it
   return env
 end
 

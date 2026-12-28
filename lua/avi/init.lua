@@ -35,6 +35,7 @@ local hidden = false -- the screen is on an IDE
 local shown -- the address of that IDE
 local ides = {} -- directory -> address of every IDE this run has switched to
 local tui -- the process id of the terminal's client
+local starting = false -- an IDE is, and is not in `ides` yet
 
 local function valid(window)
   return window and vim.api.nvim_win_is_valid(window)
@@ -235,9 +236,11 @@ function M.ide(options)
   -- Connecting would stop this Neovim otherwise. Before the IDE starts, as from
   -- then on a closed terminal must leave this Neovim running to stop it.
   vim.cmd("detach!")
+  starting = true
   address, err = prepare_ide(directory, {
     ui = own, tui = tui, animations = dither.enabled, attention = {}, file = options.file, line = options.line,
   })
+  starting = false
   if not address then return report(err) end
   hidden, shown, ides[directory] = true, address, address
   unseen.hold()
@@ -254,10 +257,12 @@ end
 -- The terminal is gone, so nobody can come back to this avi. IDEs with unsaved
 -- files keep running for the next one.
 function M._screen_lost()
+  if starting then return end -- called again in 2 s, when it can be stopped too
+  -- Not one that is on a screen, or that another avi has shown since.
+  local ours = ("luaeval('(not AviIde or AviIde.state.tui == %d) and #vim.api.nvim_list_uis() == 0 and 1 or 0')"):format(tui)
   for _, address in pairs(ides) do
     local files = ide.unsaved(address)
-    -- Another avi may be showing it.
-    if files and #files == 0 and ide.call(address, "len(nvim_list_uis())") == "0" then ide.stop(address) end
+    if files and #files == 0 and ide.call(address, ours) == "1" then ide.stop(address) end
   end
   vim.cmd.qall({ bang = true })
 end
