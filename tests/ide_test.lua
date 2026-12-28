@@ -84,12 +84,19 @@ function T.one_ide_for_each_directory()
   t.ok(ide.call(second, "getpid()") ~= pid)
 end
 
--- Two windows can ask for the same IDE at once, also after a crash.
-function T.starting_at_the_same_time_gives_one_ide()
+-- Two windows can ask for the same IDE at once, also after a crash. Neovim
+-- alone does not settle it: one can unlink the socket the other just made.
+function T.starting_at_the_same_time_launches_one_ide()
   helpers.isolate()
   local directory = t.repo()
   local address = helpers.start(directory)
   helpers.kill(address)
+  local spawn, launched = vim.uv.spawn, 0
+  t.defer(function() vim.uv.spawn = spawn end)
+  vim.uv.spawn = function(path, options, ...)
+    if options.args[1] == "--embed" then launched = launched + 1 end
+    return spawn(path, options, ...)
+  end
   local seen = {}
   for index = 1, 4 do
     require("avi.util").async(function()
@@ -99,27 +106,37 @@ function T.starting_at_the_same_time_gives_one_ide()
   end
   t.wait(function() return #vim.tbl_keys(seen) == 4 end, 10000)
   t.eq({ address, address, address, address }, seen)
-  t.wait(function() return #helpers.pids(address) == 1 end, 2000, "more than one process")
-  t.eq(true, ide.running(address))
+  t.eq(1, launched)
 end
 
-function T.an_ide_started_by_someone_else_meanwhile_is_used()
+function T.two_avis_starting_at_the_same_time_launch_one_ide()
   helpers.isolate()
-  local util = require("avi.util")
   local directory = t.repo()
-  local exec = util.exec
-  t.defer(function() util.exec = exec end)
-  -- The other one starts just after the first look finds nothing.
-  util.exec = function(...)
-    util.exec = exec
-    local result = exec(...)
-    helpers.start(directory)
-    return result
+  local address = helpers.start(directory)
+  helpers.kill(address)
+  local script = t.tmp() .. "/start.lua"
+  t.write(script, [[
+    vim.opt.runtimepath:prepend(vim.env.AVI_ROOT)
+    local spawn, launched = vim.uv.spawn, 0
+    vim.uv.spawn = function(path, options, ...)
+      if options.args[1] == "--embed" then launched = launched + 1 end
+      return spawn(path, options, ...)
+    end
+    local address, err = require("avi.ide").start(arg[1], { ui = "", animations = false })
+    io.write(address or err, " ", launched)
+  ]])
+  local avis = {}
+  for index = 1, 4 do
+    avis[index] = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script, directory }, { text = true })
   end
-  local address = ide.address(directory)
-  local started, err = ide.start(directory, { ui = "", animations = false })
-  t.eq(address, started, err)
-  t.eq(1, #helpers.pids(address))
+  local launched = 0
+  for _, avi in ipairs(avis) do
+    local result = avi:wait()
+    local started, count = result.stdout:match("^(%S+) (%d)$")
+    t.eq(address, started, result.stdout .. result.stderr)
+    launched = launched + tonumber(count)
+  end
+  t.eq(1, launched)
 end
 
 function T.addresses_are_short_and_belong_to_one_avi()
@@ -146,7 +163,9 @@ end
 
 function T.an_ide_that_cannot_start_says_so()
   helpers.isolate()
-  local address, err = ide.start(t.tmp() .. "/missing", { ui = "", animations = false })
+  local missing = t.tmp() .. "/missing"
+  t.defer(function() os.remove(ide.address(missing) .. ".lock") end)
+  local address, err = ide.start(missing, { ui = "", animations = false })
   t.eq(nil, address)
   t.eq("The IDE did not start.", err)
 end
@@ -203,7 +222,9 @@ function T.an_ide_that_does_not_answer_costs_only_the_timeout()
   t.eq(nil, ide.unsaved(address))
   t.eq(true, ide.busy(directory))
   -- Its unsaved work would be out of reach behind a second IDE.
+  before = vim.uv.hrtime()
   local started, err = ide.start(directory, { ui = "", animations = false })
+  t.ok(vim.uv.hrtime() - before < 3e9, "it took more than one timeout")
   t.eq(nil, started)
   t.eq("The IDE is not answering.", err)
   t.eq(false, ide.stop(address), "it is still there")

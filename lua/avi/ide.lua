@@ -1,8 +1,12 @@
 -- The IDE of a directory: the user's own Neovim, running as a separate process
 -- that avi starts, asks questions and stops over its socket. Used by both the
 -- UI and the background process.
+local ffi = require("ffi")
 local util = require("avi.util")
 local M = {}
+
+ffi.cdef("int flock(int fd, int operation);")
+local EXCLUSIVE_NOW = 2 + 4 -- LOCK_EX and LOCK_NB, the same on macOS and Linux
 
 -- One address for each directory, and for each avi state directory, so a
 -- second avi (or a test) never meets another one's IDEs.
@@ -66,27 +70,13 @@ local function wait(timeout, done)
   return true
 end
 
--- Start the IDE for a directory, or find the one it has. `arrival` becomes
--- AviIde.state there. Its startup finishes once a screen attaches.
-function M.start(directory, arrival)
-  local address, err = M.address(directory)
-  if not address then return nil, err end
+-- Needs the address's lock.
+local function launch(address, directory, args)
   local function answers() return M.running(address) end
   if answers() then return address end
-  if alive(address) then
-    -- Someone else may have started it just now. A second IDE behind one that
-    -- hangs would put its unsaved work out of reach.
-    if wait(1000, answers) then return address end
-    return nil, "The IDE is not answering."
-  end
-  -- Neovim replaces the socket file of a dead process itself, and refuses that
-  -- of a live one, so of two started at once only one stays.
-  local args = {
-    "--embed", "--listen", address,
-    "--cmd", "let g:avi_ide = " .. quoted(arrival),
-    "--cmd", "luafile " .. vim.fn.fnameescape(vim.env.AVI_ROOT .. "/lua/avi/ide_glue.lua"),
-  }
-  if arrival.file then vim.list_extend(args, { "+" .. (arrival.line or 1), arrival.file }) end
+  -- A second IDE behind one that hangs would put its unsaved work out of reach.
+  if alive(address) then return nil, "The IDE is not answering." end
+  os.remove(address)
   local env = {}
   for name, value in pairs(M.env()) do env[#env + 1] = name .. "=" .. value end
   local null = vim.uv.fs_open("/dev/null", "r+", 0)
@@ -95,10 +85,33 @@ function M.start(directory, arrival)
   }, function() end)
   vim.uv.fs_close(null)
   if handle then handle:unref() end
-  if not handle or not wait(5000, answers) then
-    return nil, "The IDE did not start."
-  end
+  if not handle or not wait(5000, answers) then return nil, "The IDE did not start." end
   return address
+end
+
+-- Start the IDE for a directory, or find the one it has. `arrival` becomes
+-- AviIde.state there. Its startup finishes once a screen attaches.
+function M.start(directory, arrival)
+  local address, err = M.address(directory)
+  if not address then return nil, err end
+  local args = {
+    "--embed", "--listen", address,
+    "--cmd", "let g:avi_ide = " .. quoted(arrival),
+    "--cmd", "luafile " .. vim.fn.fnameescape(vim.env.AVI_ROOT .. "/lua/avi/ide_glue.lua"),
+  }
+  if arrival.file then vim.list_extend(args, { "+" .. (arrival.line or 1), arrival.file }) end
+  -- Two starts at once would launch two IDEs, one of them out of reach. The
+  -- system drops this lock by itself if avi dies.
+  local lock = vim.uv.fs_open(address .. ".lock", "a", 384)
+  if not lock then return nil, "The IDE did not start." end
+  local started
+  if wait(10000, function() return ffi.C.flock(lock, EXCLUSIVE_NOW) == 0 end) then
+    started, err = launch(address, directory, args)
+  else
+    err = "The IDE did not start."
+  end
+  vim.uv.fs_close(lock)
+  return started, err
 end
 
 -- The files with unsaved edits, or nil when the IDE does not answer.
