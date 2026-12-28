@@ -52,7 +52,7 @@ function M.start(directory, arrival)
     os.remove(address)
     os.remove(address .. ".lock")
   end)
-  local started, err = ide.start(directory, arrival or { ui = "", animations = false })
+  local started, err = ide.start(directory, arrival or { ui = "", tui = vim.fn.getpid(), animations = false })
   t.eq(address, started, err)
   return address
 end

@@ -314,6 +314,12 @@ has its own IDE. Both sides stay alive while you look at the other: agents keep
 working, and the IDE keeps its files, windows and unsaved edits. Files an agent
 changed meanwhile are read again when you come back to them.
 
+Quitting the IDE (`:qa`) ends it and returns the screen to avi. Neovim asks or
+refuses as usual when files are unsaved. When the terminal closes, on either
+side, avi's screen stops within a few seconds and so does every IDE with nothing
+unsaved. An IDE with unsaved files keeps running, and the next switch to its
+directory returns to it. Agents and dev servers carry on as always.
+
 The IDE is your own Neovim configuration, with your plugins, keys and colours.
 avi adds only the `<Leader>;` key and the transition, and writes nothing into
 your configuration. `"animations": false` switches without the transition.

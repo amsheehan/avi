@@ -21,6 +21,15 @@ unseen.setup()
 
 local leaving = false
 
+-- avi's terminal is gone, and with it the only way to reach this IDE until avi
+-- runs again. Unsaved edits are kept for that; otherwise there is nothing to keep.
+local function screen_lost()
+  if AviIde.unsaved() == "[]" then return vim.cmd("qa!") end
+  unseen.unwatch()
+  vim.api.nvim_input("<Esc>") -- a question or a mapping that waits for a key would block the next arrival
+end
+unseen.watch(AviIde.state.tui, screen_lost)
+
 local function uncover()
   -- Uncovering starts from the solid mosaic, so without a cover it would flash.
   if dither.covered() then dither.uncover() end
@@ -31,6 +40,7 @@ end
 function AviIde.arrive(json)
   if #vim.api.nvim_list_uis() > 0 then return "shown" end
   AviIde.state = decode(json)
+  unseen.watch(AviIde.state.tui, screen_lost)
   dither.enabled = AviIde.state.animations
   if AviIde.state.file then
     -- Not :edit, which refuses a file that is already open with unsaved edits;
@@ -84,6 +94,15 @@ vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
   leaving = false
   uncover()
   vim.cmd("silent! checktime") -- the agent may have changed files meanwhile
+end })
+
+-- Quitting returns the screen to avi. Not on ExitPre: Neovim can still refuse
+-- to quit then, or ask about unsaved files.
+vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = function()
+  -- :restart quits as well, but takes the screen to the new Neovim itself.
+  if #vim.api.nvim_list_uis() == 0 or vim.v.exitreason:find("restart", 1, true) then return end
+  if not vim.uv.fs_stat(AviIde.state.ui) then return end
+  pcall(vim.cmd.connect, AviIde.state.ui)
 end })
 
 function AviIde.unsaved()

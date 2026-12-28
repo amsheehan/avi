@@ -64,12 +64,12 @@ function T.the_arrival_opens_its_file_at_its_line()
   helpers.isolate()
   local directory = t.repo({ ["it's here.txt"] = "one\ntwo\nthree\n" })
   local file = directory .. "/it's here.txt"
-  local address = helpers.start(directory, { ui = "/tmp/it's", animations = true, file = file, line = 3 })
+  local address = helpers.start(directory, { ui = "/tmp/it's", tui = vim.fn.getpid(), animations = true, file = file, line = 3 })
   helpers.attach(address)
   local server = helpers.server(address)
   t.eq(file, server.lua("return vim.api.nvim_buf_get_name(0)"))
   t.eq(3, server.lua("return vim.fn.line('.')"))
-  t.eq({ ui = "/tmp/it's", animations = true, file = file, line = 3 }, server.lua("return AviIde.state"))
+  t.eq({ ui = "/tmp/it's", tui = vim.fn.getpid(), animations = true, file = file, line = 3 }, server.lua("return AviIde.state"))
 end
 
 function T.one_ide_for_each_directory()
@@ -456,6 +456,7 @@ function T.the_ide_is_told_where_avi_is_every_time()
   local server = to_ide(ui)
   local before = server.lua("return AviIde.state.ui")
   t.eq(ui.lua("return vim.v.servername"), before)
+  edit(server) -- or it would not outlive this terminal
   to_avi(ui)
   ui.close()
   local again = helpers.avi({ repo = ui.repo })
@@ -592,6 +593,7 @@ function T.turning_animations_off_also_removes_the_last_cover()
   local server = to_ide(ui)
   to_avi(ui)
   t.eq(true, server.lua("return AviIde.dither.covered()"))
+  edit(server) -- or it would not outlive this terminal
   ui.close()
   to_ide(helpers.avi({ repo = ui.repo, settings = { animations = false } }))
   t.eq(false, server.lua("return AviIde.dither.covered()"))
@@ -885,6 +887,258 @@ function T.a_bare_autocmd_in_the_configuration_does_not_remove_the_way_back()
   to_ide(ui)
   clean(ui)
   t.ok(not server.lua("return vim.fn.execute('messages')"):find("Error", 1, true))
+end
+
+-- Leaving -------------------------------------------------------------------------
+
+local function ended(pid) return vim.uv.kill(pid, 0) ~= 0 end
+
+local function pid(server) return server.lua("return vim.fn.getpid()") end
+
+-- Neovims notice every 2 s whether their terminal is still there.
+local function ends(process, name, timeout)
+  t.wait(function() return ended(process) end, timeout or 6000, name .. " is still running")
+end
+
+function T.quitting_the_ide_returns_to_avi()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local first = pid(server)
+  edit(server)
+  ui.keys(":qa!", "Enter")
+  t.wait(function() return ui.on() == "avi" end, 5000, "avi never took the screen back")
+  t.wait(function() return not ui.lua("return require('avi.ui.dither').covered()") end, 3000, "avi stayed covered")
+  clean(ui)
+  t.match("Sessions", ui.screen())
+  t.eq(false, ui.lua("return require('avi')._hidden()"))
+  ends(first, "the IDE")
+  t.ok(not ide.running(ide.address(ui.repo)))
+  t.ok(pid(to_ide(ui)) ~= first, "a later switch starts a new one")
+end
+
+function T.quitting_that_neovim_refuses_stays_on_the_ide()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  edit(server)
+  ui.keys(":qa", "Enter")
+  t.wait(function() return ui.screen():find("E%d+: No write since last change") end, 3000, "no error\n" .. ui.screen())
+  t.ok(not vim.wait(1000, function() return ui.on() ~= "ide" end), "it stays on the IDE")
+  ui.keys("Enter")
+  t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+end
+
+function T.quitting_asks_first_when_the_configuration_says_so()
+  local ui = helpers.avi({ config = "vim.g.mapleader = ' '\nvim.o.confirm = true" })
+  local server = to_ide(ui)
+  local process = pid(server)
+  edit(server)
+  local function quit()
+    ui.keys(":qa", "Enter")
+    t.wait(function() return ui.screen():find("Save changes to", 1, true) end, 3000, "no question\n" .. ui.screen())
+  end
+  quit()
+  t.ok(not vim.wait(1000, function() return ui.on() ~= "ide" end), "it stays on the IDE")
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+  ui.keys("c")
+  t.wait(function() return server.lua("return vim.api.nvim_get_mode().mode") == "n" end, 3000, "it still asks")
+  t.eq("ide", ui.on())
+  t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
+  quit()
+  ui.keys("n")
+  t.wait(function() return ui.on() == "avi" end, 5000, "avi never took the screen back")
+  ends(process, "the IDE")
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+end
+
+-- :restart quits too, but it takes the screen to the new Neovim itself.
+function T.restarting_the_ide_stays_on_it()
+  local ui = helpers.avi()
+  local before = pid(to_ide(ui))
+  ui.keys(":restart", "Enter")
+  ends(before, "the old IDE")
+  t.wait(function() return ui.on() == "ide" end, 5000, "the new IDE is not on screen")
+  t.ok(not vim.wait(1000, function() return ui.on() ~= "ide" end), "it stays there")
+  t.eq(1, #helpers.pids(ide.address(ui.repo)))
+  t.wait(function() return not ui.ide(ui.repo).lua("return AviIde.dither.covered()") end, 3000, "it stayed covered")
+  to_avi(ui)
+end
+
+function T.closing_the_terminal_on_the_ide_stops_everything_clean()
+  local ui = helpers.avi()
+  local avi, editor = pid(ui), pid(to_ide(ui))
+  ui.close()
+  ends(avi, "avi")
+  ends(editor, "the IDE")
+end
+
+function T.closing_the_terminal_keeps_an_ide_with_unsaved_files()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local avi, editor = pid(ui), pid(server)
+  edit(server)
+  ui.close()
+  ends(avi, "avi")
+  t.ok(not vim.wait(3000, function() return ended(editor) end), "the IDE ended")
+  local again = helpers.avi({ repo = ui.repo })
+  t.eq(editor, pid(to_ide(again)))
+  t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
+  -- From then on it belongs to the new terminal.
+  server.lua("vim.cmd('silent write')")
+  t.ok(not vim.wait(3000, function() return ended(editor) end), "the IDE ended under its new terminal")
+  -- It stops by itself, also when avi has crashed and cannot stop it.
+  vim.uv.kill(pid(again), "sigkill")
+  again.close()
+  ends(editor, "the IDE")
+end
+
+function T.closing_the_terminal_on_avi_after_a_round_trip_stops_avi()
+  local ui = helpers.avi()
+  local avi, editor = pid(ui), pid(to_ide(ui))
+  to_avi(ui)
+  ui.close()
+  ends(avi, "avi")
+  ends(editor, "the IDE")
+end
+
+-- The attempt already made this Neovim one that survives its terminal.
+function T.closing_the_terminal_after_a_failed_switch_stops_avi()
+  local ui = helpers.avi()
+  local said = listen(ui)
+  local nobody = t.tmp() .. "/nobody.sock"
+  ui.lua("local address = ...; require('avi.ide').start = function() return address end", nobody)
+  refused(ui, said, "Cannot connect")
+  local avi = pid(ui)
+  ui.close()
+  ends(avi, "avi")
+end
+
+function T.closing_the_terminal_leaves_an_ide_on_another_screen_alone()
+  local first = helpers.avi()
+  local server = to_ide(first)
+  to_avi(first)
+  local second = helpers.avi({ repo = first.repo })
+  to_ide(second)
+  local avi, editor = pid(first), pid(server)
+  first.close()
+  ends(avi, "avi")
+  t.ok(not vim.wait(3000, function() return ended(editor) end), "the IDE ended")
+  t.eq("ide", second.on())
+  to_avi(second)
+end
+
+-- A Neovim that waits at "-- More --" runs nothing it has scheduled.
+local function closed_at_more(ui, server)
+  server.lua("local message = ...; vim.schedule(function() vim.api.nvim_echo({ { message } }, true, {}) end)",
+    ("line\n"):rep(150) .. "the end")
+  t.wait(function() return ui.screen():find("-- More --", 1, true) end, 3000, "no prompt\n" .. ui.screen())
+  ui.close()
+end
+
+function T.closing_the_terminal_at_a_more_prompt_stops_a_clean_ide()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local avi, editor = pid(ui), pid(server)
+  closed_at_more(ui, server)
+  ends(avi, "avi", 10000)
+  ends(editor, "the IDE", 10000)
+end
+
+function T.closing_the_terminal_at_a_more_prompt_keeps_unsaved_files_in_reach()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local editor = pid(server)
+  edit(server)
+  closed_at_more(ui, server)
+  t.ok(not vim.wait(5000, function() return ended(editor) end), "the IDE ended")
+  local again = helpers.avi({ repo = ui.repo })
+  t.eq(editor, pid(to_ide(again)))
+  clean(again)
+  t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
+  to_avi(again)
+end
+
+function T.closing_the_terminal_at_a_more_prompt_stops_avi()
+  local ui = helpers.avi()
+  to_ide(ui)
+  to_avi(ui)
+  local avi = pid(ui)
+  closed_at_more(ui, ui)
+  ends(avi, "avi", 10000)
+end
+
+function T.closing_the_terminal_at_the_question_about_saving_keeps_unsaved_files_in_reach()
+  local ui = helpers.avi({ config = "vim.g.mapleader = ' '\nvim.o.confirm = true" })
+  local server = to_ide(ui)
+  local editor = pid(server)
+  edit(server)
+  ui.keys(":qa", "Enter")
+  t.wait(function() return ui.screen():find("Save changes to", 1, true) end, 3000, "no question\n" .. ui.screen())
+  ui.close()
+  t.ok(not vim.wait(5000, function() return ended(editor) end), "the IDE ended")
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+  local again = helpers.avi({ repo = ui.repo })
+  t.eq(editor, pid(to_ide(again)))
+  clean(again)
+  t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
+  to_avi(again)
+end
+
+-- mini.ai and others read a key inside an expression mapping, where Neovim
+-- refuses both to quit and to change windows.
+local function closed_in_a_mapping(change)
+  local ui = helpers.avi({ config = [[
+    vim.g.mapleader = " "
+    vim.keymap.set("n", "Q", function() _G.reading = true; return vim.fn.getcharstr() end, { expr = true })
+  ]] })
+  local server = to_ide(ui)
+  if change then edit(server) end
+  ui.keys("Q")
+  t.wait(function() return server.lua("return _G.reading") == true end, 3000)
+  ui.close()
+  return ui, server, pid(server)
+end
+
+function T.closing_the_terminal_in_a_waiting_mapping_stops_a_clean_ide()
+  local _, _, editor = closed_in_a_mapping(false)
+  ends(editor, "the IDE", 10000)
+end
+
+function T.closing_the_terminal_in_a_waiting_mapping_keeps_unsaved_files_in_reach()
+  local ui, server, editor = closed_in_a_mapping(true)
+  t.ok(not vim.wait(5000, function() return ended(editor) end), "the IDE ended")
+  local again = helpers.avi({ repo = ui.repo })
+  t.eq(editor, pid(to_ide(again)))
+  t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
+  to_avi(again)
+end
+
+-- The IDE runs by then, but no screen has shown it, so it cannot watch by itself.
+function T.closing_the_terminal_during_the_first_switch_leaves_no_ide()
+  local ui = helpers.avi()
+  ui.lua([[require("avi.ui.dither").cover = function(done) _G.covering = true; vim.defer_fn(done, 1000) end]])
+  ui.keys("Space", ";")
+  t.wait(function() return ui.lua("return _G.covering") == true end)
+  local avi, editor = pid(ui), t.ok(helpers.pids(ide.address(ui.repo))[1])
+  ui.close()
+  ends(avi, "avi")
+  ends(editor, "the IDE")
+end
+
+-- :restart! gives avi another parent process, on the same terminal.
+function T.a_restarted_avi_still_knows_its_terminal()
+  local ui = helpers.avi()
+  local address, before = ui.lua("return vim.v.servername"), pid(ui)
+  ui.keys(":restart!", "Enter")
+  ends(before, "the old avi")
+  t.wait(function() return ui.on() == "avi" end, 5000, "avi did not start again")
+  local again = helpers.server(address)
+  t.wait(function() return again.lua("return vim.v.vim_did_enter") == 1 end)
+  local avi, editor = pid(again), pid(to_ide(ui))
+  t.ok(not vim.wait(5000, function() return ended(avi) or ended(editor) end), "one of them ended")
+  ui.close()
+  ends(avi, "avi")
+  ends(editor, "the IDE")
 end
 
 return T

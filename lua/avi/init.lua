@@ -232,6 +232,9 @@ function M.ide(options)
   local own, address
   own, err = own_address()
   if not own then return report(err) end
+  -- Connecting would stop this Neovim otherwise. Before the IDE starts, as from
+  -- then on a closed terminal must leave this Neovim running to stop it.
+  vim.cmd("detach!")
   address, err = prepare_ide(directory, {
     ui = own, tui = tui, animations = dither.enabled, attention = {}, file = options.file, line = options.line,
   })
@@ -239,16 +242,24 @@ function M.ide(options)
   hidden, shown, ides[directory] = true, address, address
   unseen.hold()
   dither.cover(function()
-    local ok, connect_err = pcall(function()
-      vim.cmd("detach!") -- or connecting would stop this Neovim
-      vim.cmd.connect(address)
-    end)
+    local ok, connect_err = pcall(vim.cmd.connect, address)
     if ok then return end
     hidden, shown = false, nil
     unseen.release()
     dither.uncover()
     report(connect_err:match("E%d+: .*") or connect_err) -- without the place in this file
   end)
+end
+
+-- The terminal is gone, so nobody can come back to this avi. IDEs with unsaved
+-- files keep running for the next one.
+function M._screen_lost()
+  for _, address in pairs(ides) do
+    local files = ide.unsaved(address)
+    -- Another avi may be showing it.
+    if files and #files == 0 and ide.call(address, "len(nvim_list_uis())") == "0" then ide.stop(address) end
+  end
+  vim.cmd.qall({ bang = true })
 end
 
 -- Sessions ------------------------------------------------------------------------
@@ -1015,7 +1026,6 @@ function M.setup()
   sidebyside.setup_highlights()
   motion.setup(config.load().animations ~= false)
   dither.enabled = motion.enabled
-  tui = vim.uv.os_getppid()
 
   main = vim.api.nvim_get_current_win()
   welcome_entries = {
@@ -1142,6 +1152,12 @@ function M.setup()
   end })
   vim.api.nvim_create_autocmd("FocusLost", { callback = function() focused = false end })
   unseen.setup()
+  local screen = vim.api.nvim_list_uis()[1]
+  if screen then
+    -- After :restart the parent process is another one.
+    tui = vim.tbl_get(vim.api.nvim_get_chan_info(screen.chan), "client", "attributes", "pid") or vim.uv.os_getppid()
+    unseen.watch(tui, M._screen_lost)
+  end
   vim.api.nvim_create_autocmd("UIEnter", { callback = function()
     if not hidden then return end -- avi's own start
     hidden, shown = false, nil

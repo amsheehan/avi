@@ -1,8 +1,8 @@
--- No prompts while no screen is attached. Neovim (0.13) crashes when a message
--- waits at "Press ENTER" as a screen attaches, and one that waits at
--- "-- More --" answers nobody until a key is pressed. Messages still go to
--- :messages. Another Neovim loads this file with dofile, so it must not require
--- anything of avi's.
+-- While no screen is attached: no prompts, and an end to it once the terminal is
+-- gone for good. Neovim (0.13) crashes when a message waits at "Press ENTER" as
+-- a screen attaches, and one that waits at "-- More --" answers nobody until a
+-- key is pressed. Messages still go to :messages. Another Neovim loads this file
+-- with dofile, so it must not require anything of avi's.
 local M = {}
 
 local kept -- the user's own options, while they are replaced
@@ -32,5 +32,28 @@ function M.setup()
   end })
   vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = M.release })
 end
+
+local timer = vim.uv.new_timer()
+
+-- Call `lost` when no screen is attached and the terminal is gone too: its
+-- client, the process `client`, has ended. Neovim itself keeps running then,
+-- once it has switched. Called again every 2 s until M.unwatch().
+function M.watch(client, lost)
+  local waiting = false
+  timer:start(2000, 2000, function()
+    if vim.uv.kill(client, 0) == 0 then return end
+    -- What was scheduled last time has not run: something like "-- More --"
+    -- waits for a key, and nobody is left to press one.
+    if waiting then return vim.api.nvim_input("<Esc>") end
+    waiting = true
+    vim.schedule(function()
+      -- Neovim refuses to quit while a mapping waits for a key.
+      if #vim.api.nvim_list_uis() == 0 and not pcall(lost) then vim.api.nvim_input("<Esc>") end
+      waiting = false
+    end)
+  end)
+end
+
+function M.unwatch() timer:stop() end
 
 return M
