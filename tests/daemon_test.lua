@@ -869,6 +869,38 @@ function T.a_merge_archives_only_once_the_agent_is_idle()
   t.wait(function() return ws.archived_at ~= nil end, 5000, "an idle merged workspace is archived")
 end
 
+function T.a_github_sign_in_problem_keeps_the_known_pull_request_until_it_is_solved()
+  setup()
+  local _, open = fake_gh()
+  local repo = t.repo()
+  t.sh(repo, "git switch -q -c feature && git update-ref refs/remotes/origin/feature HEAD")
+  t.write(open, "1")
+  local ws = workspace(call("start", { directory = repo, worktree = false }).workspace)
+  t.wait(function() return ws.pr end, 5000, "the pull request should be noticed")
+  local gh = vim.fs.dirname(open) .. "/gh"
+  local working = t.read(gh)
+  t.write(gh, "#!/bin/sh\nexit 4\n")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr_error end, 5000, "the sign-in problem should be noticed")
+  t.eq("GitHub sign-in needed", ws.pr_error)
+  t.eq(1, ws.pr and ws.pr.number, "the pull request is still there")
+  t.write(gh, working)
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return not ws.pr_error end, 5000, "signing in clears the problem")
+  t.eq(1, ws.pr.number)
+end
+
+function T.a_failed_fetch_is_mentioned_in_the_new_session()
+  setup()
+  local repo = t.repo()
+  t.sh(repo, "git remote add origin " .. t.tmp() .. "/missing")
+  local started = call("start", { directory = repo, text = "hello" })
+  idle(started.session)
+  local notices = items(started.session, "notice")
+  t.eq(1, #notices)
+  t.match("^Could not fetch origin, so the worktree starts from local refs%.", notices[1].text)
+end
+
 function T.opening_a_workspace_restarts_the_dev_server_that_was_stopped_to_make_room()
   setup({ dev = "exec python3 -m http.server $PORT --bind 127.0.0.1", dev_autostart = true, max_dev_servers = 1 })
   local repo = t.repo()

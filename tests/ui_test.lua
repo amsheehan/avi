@@ -788,6 +788,28 @@ function T.diff_rows_locate_non_ascii_files()
   t.eq({ "zoë.txt", 1 }, { changes.locate(view, diff_cursor(view, "zoë.txt", "one")) })
 end
 
+function T.a_github_sign_in_problem_is_shown_with_what_to_do()
+  setup()
+  avi.new_session()
+  send("ECHO hi")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  sidebar.draw()
+  t.ok(not sidebar_text():find("gh sign-in", 1, true))
+  avi.changes()
+  local view = changes._views[workspace.id]
+  workspace.pr_error = "GitHub sign-in needed"
+  sidebar.draw()
+  changes.on_state()
+  t.match("gh sign%-in", sidebar_text())
+  t.match("GitHub sign%-in needed\n run `gh auth login`", buffer_text(view.tree_buffer))
+  changes.pull_request(workspace.id)
+  local title = vim.api.nvim_win_get_config(0).title
+  t.eq(" GitHub sign-in needed: run `gh auth login` ", title and title[1][1])
+  keys("<Esc>")
+end
+
 function T.changes_header_is_fresh_after_refresh()
   setup()
   avi.new_session()

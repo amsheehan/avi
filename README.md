@@ -310,7 +310,9 @@ In a managed worktree the agent commits its work at the end of each turn
 (set `autosave` to `"push"` to also push, or `"off"`). avi never commits in
 your own checkout. With `gh` installed, avi checks pushed branches for a pull
 request every minute. A merged pull request archives the workspace unless it
-has uncommitted changes or an agent is still working in it.
+has uncommitted changes or an agent is still working in it. `gh sign-in` in the
+sidebar means GitHub refused the check: run `gh auth login`, and approve access
+to your organization if it uses single sign-on.
 
 ## Looking around the code
 
