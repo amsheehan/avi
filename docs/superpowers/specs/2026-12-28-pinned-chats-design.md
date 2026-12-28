@@ -1,6 +1,6 @@
 # Pinned chats: Dot, ChatGPT and Claude above the sessions
 
-Status: proposed, awaiting approval.
+Status: approved 2026-12-28. The Dot launch was proven by hand the same day.
 
 **Why.** Some questions don't belong to a repository or a worktree. Today every
 conversation has to be a session in a project.
@@ -33,7 +33,7 @@ first. `Enter` on Dot opens the Dot conversation straight away.
   list in a floating pane.
 - Dot is a separate, single conversation, and its row is above the other two.
 
-## ChatGPT and Claude chats (proposed)
+## ChatGPT and Claude chats
 
 - They use avi's normal chat view: composer, streaming, attachments, model
   picker, interrupt, unread marks and notifications.
@@ -42,7 +42,7 @@ first. `Enter` on Dot opens the Dot conversation straight away.
   and claude.ai do not appear here, nor these there.
 - "New chat" opens a draft; the first message creates the chat, and the agent
   names it. `/clear` starts a new chat with the same agent.
-- All chats run in one shared folder, `<state>/chats`, with no repository,
+- All chats run in one shared folder, `<state>/pinned-chats`, with no repository,
   worktree, setup command or dev server. Permissions follow the configuration.
 - The configured model and effort apply only to the configured provider; the
   other agent uses its CLI's default.
@@ -54,20 +54,20 @@ first. `Enter` on Dot opens the Dot conversation straight away.
 - Workspace actions (changes, pull request, dev server, archive, add) do
   nothing on the pinned rows.
 
-## Dot (proposed)
+## Dot
 
 - Shows Codex's own Dot screen in the main pane, in avi's private tmux server,
   so it stays connected while hidden. `Ctrl-]` returns to the sidebar.
-- avi starts `codex --enable tui_dots` and types `/dot` once Codex is ready.
+- avi starts `codex --no-daemon --enable tui_dots` and types `/dot` once Codex
+  is ready. `--no-daemon` matters: Codex's shared background server otherwise
+  asks to restart, which can interrupt other work and saves the setting.
   Passing `/dot` as the launch prompt does not work: Codex 0.180.0 sends it to
   the model as an ordinary message.
+- `Ctrl-C`, Codex's key for closing Dot, returns to the sidebar instead: closing
+  would leave a coding prompt behind the Dot row.
 - It looks and behaves like Codex, and the row has no unread mark or time.
 - It needs tmux, a ChatGPT login in Codex, and a Codex with this feature, which
   OpenAI marks "under development". Without them, `Enter` says what is missing.
-
-**First step of the build:** prove the Dot launch by hand, with the user's
-agreement because it opens their real conversation. If it fails, stop and
-return to the user; the other two rows do not depend on it.
 
 ## Approaches
 
