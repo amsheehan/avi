@@ -9,7 +9,7 @@ local group = vim.api.nvim_create_augroup("avi-terminal", { clear = true })
 local open -- { window, buffer, origin, insert, cursor } while one is on screen
 local last = {} -- name -> number of the terminal shown last
 
-local function layout()
+function M.layout()
   local columns, lines = vim.o.columns, vim.o.lines
   local width = math.max(1, math.min(columns - 2, math.max(80, columns - 20)))
   local height = math.max(1, math.min(lines - vim.o.cmdheight - 2, math.max(20, lines - 10)))
@@ -48,7 +48,11 @@ local function create(name, directory)
   if not created then return false, why end
   -- Neovim cannot see tmux's history, so tmux handles the wheel and selections.
   tmux.run({ "set-option", "-t", name, "mouse", "on" })
-  if vim.fn.executable("pbcopy") == 1 then tmux.run({ "set-option", "-s", "copy-command", "pbcopy" }) end
+  if vim.fn.executable("pbcopy") == 1 then
+    tmux.run({ "set-option", "-s", "copy-command", "pbcopy" })
+  elseif vim.env.AVI_CLOUD then
+    tmux.run({ "set-option", "-s", "set-clipboard", "on" }) -- pass copies on to the terminal
+  end
   return true
 end
 
@@ -88,7 +92,7 @@ function M.show(options)
   }
   vim.cmd.stopinsert()
   view.buffer = vim.api.nvim_create_buf(false, true)
-  view.window = vim.api.nvim_open_win(view.buffer, true, vim.tbl_extend("force", layout(), {
+  view.window = vim.api.nvim_open_win(view.buffer, true, vim.tbl_extend("force", M.layout(), {
     style = "minimal", border = "rounded", footer = " Ctrl-\\ hide ",
     title = " Terminal " .. number .. " · " .. options.title .. " ",
   }))
@@ -110,7 +114,7 @@ function M.show(options)
     end),
   })
   vim.api.nvim_create_autocmd("VimResized", {
-    group = group, callback = function() vim.api.nvim_win_set_config(view.window, layout()) end,
+    group = group, callback = function() vim.api.nvim_win_set_config(view.window, M.layout()) end,
   })
   type_in(view.window)
 end

@@ -2347,24 +2347,50 @@ function T.a_cloud_ui_quits_when_left_alone_but_not_while_an_agent_works()
   t.wait(function() return quits > 0 end, 2000, "an idle UI should quit")
 end
 
-function T.the_cloud_opens_in_its_own_tab_and_gets_every_key()
+function T.the_cloud_signs_in_in_a_float_then_opens_in_its_own_tab()
   setup()
   local root = vim.env.AVI_ROOT
   local fake = t.tmp()
-  t.write(fake .. "/avi", "#!/bin/sh\npwd > " .. fake .. "/pwd\nstty raw -echo\nhead -c 2 | od -An -tx1 > " .. fake .. "/keys\n")
+  t.write(fake .. "/avi", "#!/bin/sh\npwd > " .. fake .. "/pwd\necho signing in\nstty raw -echo\nhead -c 1 > /dev/null\n"
+    .. "printf '" .. require("avi.cloud_cli").opening:gsub("\27", "\\033"):gsub("\a", "\\007") .. "'\n"
+    .. "head -c 2 | od -An -tx1 > " .. fake .. "/keys\n")
   t.sh(fake, "chmod +x avi")
   vim.env.AVI_ROOT = fake
   t.defer(function() vim.env.AVI_ROOT = root end)
   avi.cloud()
   vim.env.AVI_ROOT = root
-  t.eq(2, #vim.api.nvim_list_tabpages())
-  local pwd = t.wait(function() local text = t.read(fake .. "/pwd") return text ~= "" and text end)
-  t.eq(vim.env.AVI_WORKSPACE, vim.trim(pwd))
-  vim.wait(200)
+  local pane, buffer = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+  t.eq("editor", vim.api.nvim_win_get_config(pane).relative, "signing in floats")
+  t.wait(function() return buffer_text(buffer):find("signing in", 1, true) end)
+  t.eq(vim.env.AVI_WORKSPACE, vim.trim(t.read(fake .. "/pwd")))
+  t.eq(1, #vim.api.nvim_list_tabpages())
+  vim.fn.chansend(vim.bo[buffer].channel, "x")
+  t.wait(function() return #vim.api.nvim_list_tabpages() == 2 end, 3000, "avi itself gets a tab")
+  t.eq(false, vim.api.nvim_win_is_valid(pane))
+  t.eq(buffer, vim.api.nvim_get_current_buf())
+  t.eq("", vim.api.nvim_win_get_config(0).relative)
+  t.match("Cloud · ", vim.o.tabline, "the tab line says which avi this is")
   vim.fn.maparg("<C-\\>", "t", false, true).callback()
   vim.fn.maparg("<C-z>", "t", false, true).callback()
   t.match("1c%s+1a", t.wait(function() local keys = t.read(fake .. "/keys") return keys ~= "" and keys end))
   t.wait(function() return #vim.api.nvim_list_tabpages() == 1 end, 3000, "the tab closes with it")
+end
+
+function T.a_cloud_ui_copies_through_the_terminal()
+  local before = vim.g.clipboard
+  vim.env.AVI_CLOUD = "1"
+  t.defer(function() vim.env.AVI_CLOUD, vim.g.clipboard = nil, before end)
+  setup()
+  t.eq("avi", vim.g.clipboard.name)
+  local sent
+  local osc52 = require("vim.ui.clipboard.osc52")
+  local real = osc52.copy
+  t.defer(function() osc52.copy = real end)
+  osc52.copy = function() return function(lines) sent = lines end end
+  avi._copy_through_terminal()
+  vim.g.clipboard.copy["+"]({ "one", "two" }, "V")
+  t.eq({ "one", "two" }, sent)
+  t.eq({ { "one", "two" }, "V" }, vim.g.clipboard.paste["+"](), "pasting never waits for the terminal")
 end
 
 return T

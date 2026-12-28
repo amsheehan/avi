@@ -9,7 +9,7 @@ local util = require("avi.util")
 local M = {}
 
 M.agents = { "codex", "claude" }
-local neovim = { version = "v0.10.4", sha256 = "95aaa8e89473f5421114f2787c13ae0ec6e11ebbd1a13a1bd6fcf63420f8073f" }
+local neovim = { version = "v0.13.0", sha256 = "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0" }
 local storage_reserve = 1 -- dollars a month per machine: sleeping disks are outside Fly's limit
 -- API keys would be billed by use, and win over a subscription.
 local api_keys = {
@@ -205,6 +205,7 @@ end
 local function environment(machine)
   return "unset " .. table.concat(api_keys, " ") .. "; "
     .. (machine.org and 'export PATH="$HOME/.avi-tools/bin:$HOME/.local/bin:$PATH"; ' or "")
+    .. 'export PATH="$HOME/.avi-cloud/cloud-bin:$PATH"; '
 end
 
 -- Copy this avi to the machine: the repository is private, and both ends then
@@ -213,19 +214,22 @@ end
 function M.install(machine, version)
   local root = vim.env.AVI_ROOT
   local archive = vim.fn.tempname()
-  local packed = util.exec({ "tar", "-czf", archive, "-C", root, "avi", "init.lua", "lua", "scripts" }, { env = { COPYFILE_DISABLE = "1" } })
+  local packed = util.exec({ "tar", "-czf", archive, "-C", root, "avi", "init.lua", "lua", "scripts", "cloud-bin" }, { env = { COPYFILE_DISABLE = "1" } })
   if not packed.ok then return false, problem(packed) end
   local data = util.read_file(archive)
   os.remove(archive)
   -- Ubuntu's own Neovim, 0.11.6, crashes in avi's tests.
   local needs = machine.org and ([[
-mkdir -p ~/.avi-tools
-if [ ! -x ~/.avi-tools/bin/nvim ]; then
+mkdir -p ~/.avi-tools/bin
+nvim=~/.avi-tools/nvim-]] .. neovim.version .. [[
+
+if [ ! -x $nvim/bin/nvim ]; then
   curl -fsSL -o /tmp/avi-nvim.tgz https://github.com/neovim/neovim/releases/download/]] .. neovim.version .. [[/nvim-linux-x86_64.tar.gz
   echo "]] .. neovim.sha256 .. [[  /tmp/avi-nvim.tgz" | sha256sum -c --quiet -
-  tar -xzf /tmp/avi-nvim.tgz -C ~/.avi-tools --strip-components=1
+  mkdir -p $nvim && tar -xzf /tmp/avi-nvim.tgz -C $nvim --strip-components=1
   rm /tmp/avi-nvim.tgz
 fi
+ln -sfn $nvim/bin/nvim ~/.avi-tools/bin/nvim
 command -v bwrap >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap; } >/dev/null 2>&1 # for Codex's sandbox
 npm install --silent --no-fund --no-audit -g --prefix ~/.avi-tools @openai/codex@latest >&2 &
 codex=$!
@@ -278,7 +282,7 @@ end
 M.logins = {
   codex = "codex login --device-auth",
   claude = "claude auth login --claudeai",
-  github = "gh auth login --hostname github.com --git-protocol https && gh auth setup-git",
+  github = "gh auth login --hostname github.com --git-protocol https --clipboard && gh auth setup-git",
 }
 
 function M.login_command(machine, name)
@@ -294,11 +298,11 @@ function M.clone(machine, name, email)
   return result.ok, not result.ok and problem(result) or nil
 end
 
--- avi's own screen, running on the machine. SSH_TTY lets Neovim copy to this
--- computer's clipboard; AVI_CLOUD makes the UI quit when it is left alone.
+-- avi's own screen, running on the machine. AVI_CLOUD makes the UI quit when it
+-- is left alone, and copy through the terminal.
 function M.open_command(machine)
   return M.ssh(machine, environment(machine) .. "cd " .. M.quote(machine.dir)
-    .. ' && export AVI_CLOUD=1 COLORTERM=truecolor SSH_TTY="${SSH_TTY:-$(tty)}" && exec ~/.avi-cloud/avi', true)
+    .. ' && export AVI_CLOUD=1 COLORTERM=truecolor && exec ~/.avi-cloud/avi', true)
 end
 
 -- Work on the machine that is not on GitHub, one line each.
