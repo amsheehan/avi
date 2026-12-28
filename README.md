@@ -103,6 +103,11 @@ Workspaces are grouped by project, with projects in alphabetical order, and
 sorted within each by what needs you first. A project with no workspaces
 stays listed.
 
+`P` pins a session, from any project. Pinned sessions are listed at the very
+top, in the order you pinned them, each with its project's name; they also
+stay in their place under their workspace. A pin is kept until you remove it
+with `P`, and is hidden while its workspace is archived.
+
 | Mark | Meaning |
 | --- | --- |
 | `?` | The agent is waiting for an approval, an answer or a plan review. |
@@ -134,6 +139,7 @@ once the server accepts connections.
 | `S` | Spotlight: show the workspace's commits in your main checkout. |
 | `A` / `D` | Archive (stops everything and removes the worktree, keeps the conversation) / delete. On a heading, `D` deletes the project. |
 | `R` / `u` / `x` | Rename (on a heading, the project) / toggle unread / close one session. |
+| `P` | Pin the session to the top of the sidebar, or unpin it. |
 | `r` | Retry a failed setup, or refresh Git and pull request status. |
 | `f` / `/` | Look around the workspace: find a file / find text. |
 | `za` | Show archived workspaces. |

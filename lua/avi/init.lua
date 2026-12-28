@@ -624,6 +624,19 @@ local function toggle_unread()
   if target then call("session_update", { session = target.id, fields = { unread = not target.unread } }) end
 end
 
+-- Pin the session under the sidebar cursor, elsewhere the open one, or unpin it.
+local function toggle_pin()
+  local id = sidebar.selected
+  if vim.api.nvim_get_current_win() == sidebar_window then
+    local row = sidebar.current()
+    if not row or not row.workspace then return end
+    id = row.session
+  end
+  local session = id and client.state.sessions[id]
+  if not session then return vim.notify("Select a session to pin.") end
+  call("session_update", { session = session.id, fields = { pinned = not session.pinned_at } })
+end
+
 local function retry()
   local workspace = current_workspace()
   if not workspace then return end
@@ -669,6 +682,7 @@ local help_lines = {
   "  D           delete; on a project heading, the project (once it is empty)",
   "  R           rename; on a project heading, the project",
   "  u           toggle unread",
+  "  P           pin the session to the top of the sidebar, or unpin it",
   "  x           close a session",
   "  r           retry a failed setup, or refresh",
   "  f           find a file",
@@ -802,6 +816,7 @@ local function palette()
     { "Find text in this workspace", function() M.explore("text") end },
     { "Terminal: show or hide", function() M.terminal() end },
     { "Rename session", rename },
+    { "Pin or unpin session", toggle_pin },
     { "Archive workspace", function() archive() end },
     { "Delete workspace", function() archive(true) end },
     { "Show or hide archived workspaces", function()
@@ -991,7 +1006,7 @@ function M.setup()
   local function map(key, action)
     vim.keymap.set("n", key, function()
       local row = sidebar.current()
-      if row and (row.agent or row.directory) and key:match("^[ADRxu]$") then
+      if row and (row.agent or row.directory) and key:match("^[ADPRxu]$") then
         return vim.notify("Select the parent session to change it.")
       end
       action()
@@ -1034,6 +1049,7 @@ function M.setup()
   map("b", project_base)
   map("R", rename)
   map("u", toggle_unread)
+  map("P", toggle_pin)
   map("r", retry)
   map("x", close_session)
   map("za", function()

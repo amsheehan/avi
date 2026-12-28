@@ -350,6 +350,88 @@ function T.sidebar_groups_sorts_and_navigates()
   t.match("└ ✓ ECHO tab", sidebar_text())
 end
 
+-- Put the sidebar cursor on a session's row, in the pinned list or under its workspace.
+local function sidebar_cursor(id, pinned)
+  vim.api.nvim_set_current_win(sidebar.window)
+  t.wait(function()
+    for row, entry in pairs(sidebar.rows()) do
+      if entry.session == id and (entry.pinned or false) == pinned then
+        vim.api.nvim_win_set_cursor(sidebar.window, { row, 0 })
+        return true
+      end
+    end
+  end, 3000, "the session has a row")
+end
+
+local function pinned_rows()
+  local found = {}
+  for row = 1, vim.api.nvim_buf_line_count(sidebar.buffer) do
+    local entry = sidebar.rows()[row]
+    if entry and entry.pinned then found[#found + 1] = entry.session end
+  end
+  return found
+end
+
+function T.pinned_sessions_are_listed_above_the_projects_and_stay_in_their_workspace()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  local tab = client.call("session_create", { workspace = first.workspace, text = "ECHO tab" })
+  settled(tab.session)
+  local other = client.call("start", { directory = t.repo(), text = "ECHO other" })
+  settled(other.session)
+  t.ok(not sidebar_text():find("Pinned", 1, true), "no heading without pins")
+
+  sidebar_cursor(tab.session, false)
+  keys("P")
+  t.wait(function() return #pinned_rows() == 1 end, 3000, "P pins the session")
+  t.eq(false, sidebar.current().pinned or false, "the cursor stays in the workspace")
+  sidebar_cursor(other.session, false)
+  keys("P")
+  t.wait(function() return #pinned_rows() == 2 end, 3000, "sessions of any project can be pinned")
+  t.match("^Pinned\n ✓ ECHO [^\n]*\n ✓ ECHO [^\n]*\n\n", sidebar_text())
+  t.match("└ ✓ ECHO tab", sidebar_text(), "the session is still under its workspace")
+
+  -- Opening from the pinned list keeps the cursor there.
+  sidebar_cursor(tab.session, true)
+  keys("<CR>")
+  t.eq(tab.session, active_id())
+  t.eq(true, sidebar.current().pinned, "the cursor stays in the pinned list")
+
+  -- Unpinning from the pinned list moves the cursor to the session's own row.
+  sidebar_cursor(tab.session, true)
+  keys("P")
+  t.wait(function() return #pinned_rows() == 1 end, 3000, "P unpins the session")
+  t.eq(tab.session, sidebar.current().session)
+  t.eq({ other.session }, pinned_rows())
+end
+
+function T.a_workspace_with_several_sessions_is_not_pinned_itself()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  settled(client.call("session_create", { workspace = first.workspace, text = "ECHO tab" }).session)
+  vim.api.nvim_set_current_win(sidebar.window)
+  sidebar.draw(first.workspace)
+  t.eq(nil, sidebar.current().session)
+  keys("P")
+  vim.wait(200)
+  t.eq({}, pinned_rows())
+end
+
+function T.pins_of_archived_workspaces_show_only_with_the_archived_ones()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  client.call("session_update", { session = first.session, fields = { pinned = true } })
+  t.wait(function() return #pinned_rows() == 1 end)
+  client.call("archive", { workspace = first.workspace, force = true })
+  t.wait(function() return #pinned_rows() == 0 end, 5000, "archiving hides the pin")
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("za")
+  t.eq({ first.session }, pinned_rows(), "the pin is kept")
+end
+
 -- Open the changes float and put the cursor of its diff on a line of `path`.
 local function diff_cursor(view, path, text)
   for index, file in ipairs(view.files) do

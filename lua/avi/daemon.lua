@@ -980,6 +980,7 @@ function api.session_update(params)
     runtimes[session.id] = nil
   end
   if fields.unread ~= nil then session.unread = fields.unread or nil end
+  if fields.pinned ~= nil then session.pinned_at = fields.pinned and (session.pinned_at or os.time()) or nil end
   touch()
   return true
 end

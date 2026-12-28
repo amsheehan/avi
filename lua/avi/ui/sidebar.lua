@@ -1,5 +1,5 @@
--- The session list: projects, their workspaces, and each workspace's
--- sessions, with live status, git, dev server and pull request details.
+-- The session list: pinned sessions, then projects, their workspaces, and each
+-- workspace's sessions, with live status, git, dev server and pull request details.
 local agents = require("avi.agents")
 local client = require("avi.client")
 local motion = require("avi.ui.motion")
@@ -149,7 +149,7 @@ end
 
 local function same(a, b)
   return a and b and a.workspace == b.workspace and a.session == b.session and a.project == b.project
-    and a.agent == b.agent and a.directory == b.directory
+    and a.agent == b.agent and a.directory == b.directory and a.pinned == b.pinned
 end
 
 function M.select_agent(id)
@@ -163,11 +163,27 @@ function M.toggle_agents(row)
   M.draw()
 end
 
+-- Pinned sessions of every project, in the order they were pinned.
+local function pinned_sessions()
+  local list = {}
+  for _, session in pairs(client.state.sessions) do
+    local workspace = client.state.workspaces[session.workspace]
+    if session.pinned_at and workspace and (M.show_archived or not workspace.archived_at) then list[#list + 1] = session end
+  end
+  table.sort(list, function(a, b)
+    if a.pinned_at ~= b.pinned_at then return a.pinned_at < b.pinned_at end
+    return a.id < b.id
+  end)
+  return list
+end
+
 -- Redraw; `prefer` is a session, workspace or project id to put the cursor on.
 function M.draw(prefer)
   if not M.buffer or not vim.api.nvim_buf_is_valid(M.buffer) then return end
   local state = client.state
   local previous = M.current()
+  -- A session opened from the pinned list keeps the cursor there.
+  if previous and previous.pinned and previous.session == prefer and not selected_agent then prefer = nil end
   -- Every project is listed, with or without workspaces.
   local groups, order = {}, vim.tbl_values(state.projects)
   for _, project in ipairs(order) do groups[project.id] = {} end
@@ -187,7 +203,7 @@ function M.draw(prefer)
   end)
   local lines, marks = {}, {}
   rows = {}
-  local cursor_row, selected_row
+  local cursor_row, selected_row, selected_pin
   local glowing = {} -- row -> highlight
   local columns = width()
   local function mark(line, col_start, col_end, group)
@@ -224,6 +240,33 @@ function M.draw(prefer)
         if prefer == session.id then cursor_row = #lines end
       end
     end
+  end
+  local pins = pinned_sessions()
+  if #pins > 0 then
+    lines[1] = "Pinned"
+    mark(1, 0, -1, "AviTitle")
+  end
+  for _, session in ipairs(pins) do
+    local workspace = state.workspaces[session.workspace]
+    local project = state.projects[workspace.project]
+    local icon, group = icon_for(workspace.archived_at and "archived" or session_status(session))
+    if session.kind == "terminal" then icon, group = "$", "AviDim" end
+    local dot = session.unread and " ●" or ""
+    local place = truncate(project.name, math.floor(columns / 3))
+    local taken = 5 + vim.fn.strdisplaywidth(dot) + vim.fn.strdisplaywidth(place)
+    local text = " " .. icon .. " " .. truncate(session.name or session.id, math.max(6, columns - taken)) .. dot
+    local padding = math.max(1, columns - 1 - vim.fn.strdisplaywidth(text) - vim.fn.strdisplaywidth(place))
+    lines[#lines + 1] = text .. string.rep(" ", padding) .. place
+    rows[#lines] = {
+      workspace = workspace.id, session = session.id, repository = project.dir, project = project.id, pinned = true,
+    }
+    mark(#lines, 1, 1 + #icon, group)
+    if session.unread then
+      mark(#lines, 2 + #icon, #text - #dot, "AviBold")
+      mark(#lines, #text - #dot, #text, "AviUnread")
+    end
+    mark(#lines, #text, -1, "AviDim")
+    if session.id == M.selected then selected_pin = #lines end
   end
   for _, project in ipairs(order) do
     local key = project.dir
@@ -320,8 +363,8 @@ function M.draw(prefer)
       end_col = entry[3] >= 0 and math.min(entry[3], #text) or #text, hl_group = entry[4],
     })
   end
-  if selected_row then
-    pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, selected_row - 1, 0, { line_hl_group = "CursorLine" })
+  for _, row in pairs({ selected_row or false, selected_pin or false }) do
+    if row then pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, row - 1, 0, { line_hl_group = "CursorLine" }) end
   end
   for row, group in pairs(glowing) do
     pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, row - 1, 0, { line_hl_group = group, priority = 5000 })
@@ -334,6 +377,8 @@ function M.draw(prefer)
         target = row
         break
       end
+      -- Without its pin, the session is still under its workspace.
+      if previous.pinned and rows[row] and rows[row].session == previous.session then target = target or row end
     end
   end
   if not target then

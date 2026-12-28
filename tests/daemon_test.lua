@@ -1128,6 +1128,25 @@ function T.a_project_remembers_the_permission_level_chosen_in_it()
   idle(third.session)
 end
 
+function T.a_pinned_session_stays_pinned_until_unpinned()
+  setup()
+  local id = call("start", { directory = t.repo(), text = "ECHO one" }).session
+  idle(id)
+  t.eq(nil, session(id).pinned_at)
+  call("session_update", { session = id, fields = { pinned = true } })
+  local pinned_at = session(id).pinned_at
+  t.ok(pinned_at)
+  call("session_update", { session = id, fields = { name = "Other" } })
+  t.eq(pinned_at, session(id).pinned_at, "other updates leave the pin alone")
+  -- It survives a restart.
+  vim.wait(300)
+  daemon._reset()
+  call("hello")
+  t.eq(pinned_at, session(id).pinned_at)
+  call("session_update", { session = id, fields = { pinned = false } })
+  t.eq(nil, session(id).pinned_at)
+end
+
 function T.a_permission_level_chosen_mid_turn_applies_when_the_turn_ends()
   local fake = setup()
   local started = call("start", { directory = t.repo(), text = "SLOW" })
