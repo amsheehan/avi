@@ -807,7 +807,8 @@ local help_lines = {
   "  Ctrl-F      look around: find a file; Tab switches to text search",
   "  Ctrl-\\      show or hide a terminal in the workspace; it keeps running",
   "  2 Ctrl-\\    terminal 2, and so on (Normal mode)",
-  "  Space ;     the IDE for this workspace, and back (Ctrl-G ; in the composer's Insert mode)",
+  "  Space ;     the IDE for this workspace, and back",
+  "  Ctrl-G ;    the same, from the composer's Insert mode",
   "  Ctrl-]      sidebar",
   "  Ctrl-Z      suspend",
 }
