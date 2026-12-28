@@ -20,26 +20,26 @@ starts and stops it with focus, and maps the keys.
 
 Files: `lua/avi/ui/sidebar.lua`, `tests/ui_test.lua`
 
-- [ ] Tests: order across pins, workspaces and agents; duplicates; nine at most;
+- [x] Tests: order across pins, workspaces and agents; duplicates; nine at most;
       drawn at the right edge, kept by a redraw, removed on release.
-- [ ] `sidebar.numbered() -> { row, ... }`: buffer rows, index = number.
-- [ ] `sidebar.show_numbers(on)`: draws them in their own namespace; `draw()` and
+- [x] `sidebar.numbered() -> { row, ... }`: buffer rows, index = number.
+- [x] `sidebar.show_numbers(on)`: draws them in their own namespace; `draw()` and
       scrolling draw them again.
 
 ### Task 2: Know when Cmd is held
 
 Files: `scripts/command-key.js`, `lua/avi/command_key.lua`, `tests/command_key_test.lua`
 
-- [ ] Tests, with a stand-in command: reports down and up; nothing after `stop()`;
+- [x] Tests, with a stand-in command: reports down and up; nothing after `stop()`;
       the real script ends once its parent is gone.
-- [ ] `command_key.start(on_change)`, `command_key.stop()`, `command_key.command`.
+- [x] `command_key.start(on_change)`, `command_key.stop()`, `command_key.command`.
 
 ### Task 3: Keys, focus and documentation
 
 Files: `lua/avi/init.lua`, `README.md`, `tests/ui_test.lua`
 
-- [ ] Tests: `<M-2>` in the pane opens the second; a number with no session does
+- [x] Tests: `<M-2>` in the pane opens the second; a number with no session does
       nothing; `<M-1>` in the composer keeps Insert mode and types nothing.
-- [ ] Start and stop the helper on `WinEnter`, focus, suspend and exit.
-- [ ] Help, README (keys and the Ghostty lines), and the user's Ghostty config.
-- [ ] Try it in a real terminal inside tmux.
+- [x] Start and stop the helper on `WinEnter`, focus, suspend and exit.
+- [x] Help, README (keys and the Ghostty lines), and the user's Ghostty config.
+- [x] Try it in a real terminal inside tmux.
