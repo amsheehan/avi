@@ -351,6 +351,11 @@ local function to_avi(ui)
   t.wait(function() return not ui.lua("return require('avi.ui.dither').covered()") end, 3000, "avi stayed covered")
 end
 
+-- The terminal can be a few frames behind the Neovim that draws on it.
+local function clean(ui)
+  t.wait(function() return not ui.screen():find("█", 1, true) end, 3000, "some of the cover is left\n" .. ui.screen())
+end
+
 -- Collect avi's messages, or an IDE's, instead of showing them.
 local function listen(server)
   server.lua("_G.said = {}; vim.notify = function(message) table.insert(_G.said, message) end")
@@ -404,8 +409,8 @@ function T.the_key_switches_to_the_ide_and_back()
   t.wait(function() return ui.on() == "avi" end, 5000, "avi takes it back")
   t.wait(function() return not ui.lua("return require('avi.ui.dither').covered()") end, 3000)
   t.eq(false, ui.lua("return require('avi')._hidden()"))
+  clean(ui)
   t.match("Sessions", ui.screen())
-  t.ok(not ui.screen():find("█", 1, true), "nothing of the cover is left")
   t.ok(server.alive(), "the IDE keeps running while hidden")
 end
 
@@ -494,8 +499,8 @@ function T.a_resize_while_away_leaves_no_cover_behind()
   to_avi(ui)
   t.wait(function() return ui.screen():find("Ctrl-P Commands   Ctrl-] Sidebar", 1, true) end, 3000,
     "avi's statusline is not on screen")
+  clean(ui)
   local rows = vim.split(ui.screen(), "\n")
-  t.ok(not ui.screen():find("█", 1, true), "nothing of the cover is left")
   t.match("Ctrl%-P Commands   Ctrl%-%] Sidebar *$", rows[47], "the statusline is above the command line")
   t.eq({ 160, 48 }, ui.lua("return { vim.o.columns, vim.o.lines }"))
 end
