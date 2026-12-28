@@ -442,6 +442,82 @@ function T.pinned_sessions_are_listed_above_the_projects_and_stay_in_their_works
   t.eq({ other.session }, pinned_rows())
 end
 
+-- The rows marked as open, top to bottom: the text of each, and its coloured name.
+local function open_rows()
+  local namespace = vim.api.nvim_get_namespaces()["avi-sidebar"]
+  local found, names = {}, {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(sidebar.buffer, namespace, 0, -1, { details = true })) do
+    local details = mark[4]
+    t.ok(details.line_hl_group ~= "CursorLine", "only the cursor has the cursor's band")
+    if details.virt_text then
+      t.eq({ { "▌", "AviOpen" } }, details.virt_text)
+      t.eq(0, mark[3], "the bar is at the left edge")
+      found[#found + 1] = vim.api.nvim_buf_get_lines(sidebar.buffer, mark[2], mark[2] + 1, false)[1]
+    elseif details.hl_group == "AviOpen" then
+      names[#names + 1] = vim.api.nvim_buf_get_text(sidebar.buffer, mark[2], mark[3], mark[2], details.end_col, {})[1]
+    end
+  end
+  return found, names
+end
+
+function T.the_open_session_is_marked_on_both_of_its_lines()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  local second = client.call("start", { directory = repo, text = "ECHO two" })
+  settled(second.session)
+  t.eq({}, (open_rows()), "nothing is open yet")
+  for _, opened in ipairs({ first, second }) do
+    avi.open(opened.session)
+    local lines, names = open_rows()
+    t.eq(2, #lines)
+    t.match(vim.pesc(session(opened.session).name), lines[1])
+    t.match("^   " .. vim.pesc(client.state.workspaces[opened.workspace].slug), lines[2])
+    t.eq({ session(opened.session).name }, names)
+  end
+end
+
+function T.an_open_session_is_marked_where_it_is_pinned_and_under_its_workspace()
+  local repo = setup()
+  local first = client.call("start", { directory = repo, text = "ECHO one" })
+  settled(first.session)
+  local tab = client.call("session_create", { workspace = first.workspace, text = "ECHO tab" })
+  settled(tab.session)
+  client.call("session_update", { session = tab.session, fields = { pinned = true } })
+  t.wait(function() return #pinned_rows() == 1 end)
+  avi.open(tab.session)
+  local lines, names = open_rows()
+  t.eq(2, #lines, "not the workspace, which has another session")
+  t.match("^ ✓ ECHO tab", lines[1])
+  t.match("^   └ ✓ ECHO tab", lines[2])
+  t.eq({ "ECHO tab", "ECHO tab" }, names)
+end
+
+function T.an_open_agent_is_marked_instead_of_its_session()
+  setup()
+  avi.new_session()
+  send("TOOLS")
+  local id = active_id()
+  settled(id)
+  t.eq(2, #open_rows(), "the session")
+  keys("]a")
+  local lines, names = open_rows()
+  t.eq(1, #lines)
+  t.match("^   +└ ", lines[1])
+  t.eq(1, #names)
+  t.ok(vim.endswith(lines[1], " " .. names[1]), "the agent's label is coloured, not its icon")
+end
+
+function T.the_open_chats_row_is_marked()
+  setup()
+  sidebar.selected = "dot"
+  sidebar.draw()
+  local lines, names = open_rows()
+  t.eq(1, #lines)
+  t.match("^ ◇ Dot", lines[1])
+  t.eq({ "Dot" }, names)
+end
+
 function T.a_workspace_with_several_sessions_is_not_pinned_itself()
   local repo = setup()
   local first = client.call("start", { directory = repo, text = "ECHO one" })
@@ -1526,8 +1602,8 @@ local function motion_marks(buffer, name)
   local namespace = vim.api.nvim_get_namespaces()[name or "avi-motion"]
   local found = {}
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buffer, namespace, 0, -1, { details = true })) do
-    local icon = mark[4].virt_text and mark[4].virt_text[1][1]
-    found[#found + 1] = { mark[2], mark[3], icon, mark[4].hl_group or mark[4].line_hl_group }
+    local icon = mark[4].virt_text and mark[4].virt_text[1]
+    found[#found + 1] = { mark[2], mark[3], icon and icon[1], mark[4].hl_group or mark[4].line_hl_group or icon[2] }
   end
   return found
 end

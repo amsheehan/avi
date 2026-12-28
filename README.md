@@ -135,6 +135,9 @@ with `P`, and is hidden while its workspace is archived.
 | `✓` `■` `○` | Finished, stopped by you, not started. |
 | `●` after the name | Finished or asked for something while you were elsewhere. |
 
+The session open in the chat pane has a bar down its left edge and its name in
+the same colour (the highlight group `AviOpen`).
+
 The line under each workspace shows its slug, lines added and removed,
 unpushed commits, the dev server (`▶ :5173`) and the pull request with its
 check status.
