@@ -1145,4 +1145,42 @@ function T.a_permission_level_chosen_mid_turn_applies_when_the_turn_ends()
   t.match("%-%-permission%-mode default", args, "the next turn runs with the new level")
 end
 
+function T.a_chat_belongs_to_no_project_and_runs_in_its_own_folder()
+  setup({ setup = "touch ran-setup" })
+  local started = call("start", { chat = true, provider = "claude", text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.eq(true, ws.chat)
+  t.eq(nil, ws.project)
+  t.eq(nil, ws.repository)
+  t.eq(nil, ws.managed)
+  t.eq(vim.env.AVI_STATE_DIR .. "/pinned-chats", ws.cwd)
+  t.eq({}, daemon._state().projects, "no project is made for it")
+  t.eq("Friendly greeting", session(started.session).name)
+  t.eq({}, vim.fn.readdir(ws.cwd), "no setup command runs")
+end
+
+function T.a_saved_chat_is_loaded_without_a_project()
+  setup()
+  local started = call("start", { chat = true, provider = "claude", text = "hello" })
+  idle(started.session)
+  daemon._reset()
+  t.eq(nil, workspace(started.workspace))
+  call("hello")
+  t.eq(true, workspace(started.workspace).chat)
+  t.eq(nil, workspace(started.workspace).project)
+  t.eq({}, daemon._state().projects)
+end
+
+function T.forking_a_chat_makes_another_chat()
+  setup()
+  local started = call("start", { chat = true, provider = "claude", text = "hello" })
+  idle(started.session)
+  local forked = call("fork", { session = started.session })
+  t.wait(function() return workspace(forked.workspace).status == "ready" end)
+  t.eq(true, workspace(forked.workspace).chat)
+  t.eq({}, daemon._state().projects)
+  t.eq("Hello there", last_text(forked.session))
+end
+
 return T

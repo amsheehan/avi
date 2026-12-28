@@ -208,6 +208,25 @@ function M.sessions_of(workspace_id)
   return list
 end
 
+-- The chats with `provider` that belong to no project, latest first.
+function M.chats(provider)
+  local list = {}
+  for _, session in pairs(M.state.sessions) do
+    local workspace = M.state.workspaces[session.workspace]
+    if workspace and workspace.chat and session.kind == "chat" and session.provider == provider then
+      list[#list + 1] = session
+    end
+  end
+  local function latest(session)
+    return math.max(session.created_at or 0, session.last_message_at or 0, session.last_user_message_at or 0)
+  end
+  table.sort(list, function(a, b)
+    if latest(a) ~= latest(b) then return latest(a) > latest(b) end
+    return a.id < b.id
+  end)
+  return list
+end
+
 function M._reset()
   M.stop()
   M.state, M.transcripts = { workspaces = {}, sessions = {}, projects = {} }, {}

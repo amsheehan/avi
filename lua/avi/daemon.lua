@@ -183,7 +183,8 @@ end
 -- A project is a named place to start sessions: one directory (a repository's
 -- main checkout, or a plain directory), an optional base branch, and the
 -- permission level last chosen in it. Several projects may share a
--- directory; every workspace belongs to one project.
+-- directory; every workspace belongs to one project, except the chats: those
+-- belong to no project, and share one folder of their own.
 
 local function get_project(id)
   return state.projects[id] or fail("Unknown project: " .. tostring(id))
@@ -221,6 +222,8 @@ local function resolve_directory(directory)
   if vim.fn.isdirectory(directory) ~= 1 then fail("Directory does not exist: " .. directory) end
   return directory
 end
+
+local function chats_dir() return util.state_dir() .. "/pinned-chats" end
 
 local function public_request(request)
   return {
@@ -715,16 +718,20 @@ end
 -- Create a workspace with its first session, optionally with a first prompt.
 function api.start(params)
   local project = params.project and get_project(params.project)
-  local directory = resolve_directory(params.directory or (project and project.dir) or ".")
-  local toplevel = git.repository(directory)
+  if params.chat then util.mkdir(chats_dir()) end
+  local directory = params.chat and chats_dir()
+    or resolve_directory(params.directory or (project and project.dir) or ".")
+  local toplevel = not params.chat and git.repository(directory) or nil
   local repository = toplevel and git.main_repository(directory) or nil
   if project and project.dir ~= (repository or directory) then
     fail(directory .. " is not in the project " .. project.name .. ".")
   end
-  project = project or project_for(repository or directory) or new_project(repository or directory)
+  if not params.chat then
+    project = project or project_for(repository or directory) or new_project(repository or directory)
+  end
   local loaded_settings = config.load(repository or directory)
   -- A permission level chosen for a new session becomes the project's.
-  if params.permission and not params.forked_from
+  if project and params.permission and not params.forked_from
       and params.permission ~= (project.permission or loaded_settings.permission) then
     project.permission = params.permission
   end
@@ -734,8 +741,8 @@ function api.start(params)
   local slug = repository and worktree.new_slug(repository, used) or names.pick(used)
   local workspace = {
     id = slug, slug = slug, name = params.name or slug, renamed = params.name ~= nil or nil,
-    project = project.id, repository = repository, managed = managed or nil,
-    base = params.base or project.base, base_ref = params.base_ref,
+    project = project and project.id, chat = params.chat and true or nil, repository = repository, managed = managed or nil,
+    base = params.base or (project and project.base), base_ref = params.base_ref,
     forked_from = params.forked_from, status = "preparing", created_at = os.time(), opened_at = os.time(),
   }
   if managed then
@@ -1217,7 +1224,7 @@ function api.fork(params)
   local result = api.start({
     directory = workspace.cwd or workspace.repository, provider = source.provider, model = source.model,
     effort = source.effort, permission = source.permission, worktree = workspace.repository ~= nil,
-    project = workspace.project, name = params.name, forked_from = workspace.id,
+    project = workspace.project, chat = workspace.chat, name = params.name, forked_from = workspace.id,
     base = workspace.base, base_ref = workspace.base_ref,
     ref = workspace.repository and git.head(workspace.dir) or nil,
   })
@@ -1270,7 +1277,7 @@ function M.load()
   state.projects = type(state.projects) == "table" and state.projects or {}
   for _, workspace in pairs(state.workspaces) do
     -- Workspaces from before projects existed join one for their directory.
-    if not state.projects[workspace.project or ""] then
+    if not workspace.chat and not state.projects[workspace.project or ""] then
       local dir = workspace.repository or workspace.dir or "?"
       workspace.project = (project_for(dir) or new_project(dir)).id
     end
