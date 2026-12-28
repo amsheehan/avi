@@ -419,6 +419,17 @@ function T.the_overlay_follows_a_resize()
   end
 end
 
+function T.a_bare_autocmd_does_not_stop_the_overlay_from_following_or_closing()
+  screen()
+  set(vim.o, "columns", vim.o.columns)
+  dither.solid()
+  vim.cmd("autocmd!") -- as a user's configuration may
+  vim.o.columns = 60
+  t.ok(all("█"), "solid after a resize")
+  dither.close()
+  t.eq(false, dither.covered())
+end
+
 function T.the_users_window_border_does_not_frame_the_overlay()
   screen()
   set(vim.o, "winborder", "rounded")

@@ -232,6 +232,8 @@ function draw(progress, time)
     vim.wo[window][0].winblend = 100 -- spaces show the screen beneath
     -- A screen held solid has no timer to redraw it.
     watch = watch or vim.api.nvim_create_autocmd({ "VimResized", "TabEnter", "ColorScheme" }, {
+      -- In a group, or a bare "autocmd!" in a user's configuration would delete it.
+      group = vim.api.nvim_create_augroup("AviDither", {}),
       callback = function()
         if up() then draw(shown[1], shown[2]) end
       end,

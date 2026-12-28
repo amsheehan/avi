@@ -67,17 +67,20 @@ function AviIde.leave()
   end)
 end
 
+-- A bare "autocmd!" in the user's configuration would delete those in no group.
+local group = vim.api.nvim_create_augroup("AviIde", {})
+
 -- Before VimEnter only if that is late: a first run installs plugins on screen.
 local late = vim.defer_fn(uncover, 1500)
 
-vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+vim.api.nvim_create_autocmd("VimEnter", { group = group, callback = function()
   -- Not earlier: the user's configuration has set mapleader only now.
   vim.keymap.set("n", "<Leader>;", AviIde.leave, { desc = "avi: agent view" })
   if not late:is_closing() then late:close() end
   uncover()
 end })
 
-vim.api.nvim_create_autocmd("UIEnter", { callback = function()
+vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
   leaving = false
   uncover()
   vim.cmd("silent! checktime") -- the agent may have changed files meanwhile

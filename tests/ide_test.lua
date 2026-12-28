@@ -876,4 +876,15 @@ function T.a_switch_that_fails_leaves_the_prompts_as_they_were()
   t.eq(before, ui.lua(options))
 end
 
+-- A common line at the top of a configuration, against loading it twice.
+function T.a_bare_autocmd_in_the_configuration_does_not_remove_the_way_back()
+  local ui = helpers.avi({ config = "vim.cmd('autocmd!')\nvim.g.mapleader = ' '" })
+  local server = to_ide(ui)
+  t.eq("avi: agent view", server.lua("return vim.fn.maparg('<Leader>;', 'n', false, true).desc"))
+  to_avi(ui)
+  to_ide(ui)
+  clean(ui)
+  t.ok(not server.lua("return vim.fn.execute('messages')"):find("Error", 1, true))
+end
+
 return T
