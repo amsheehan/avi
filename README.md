@@ -11,6 +11,22 @@ many sessions side by side as you like.
 Requires Neovim 0.10 or newer, Git, and at least one of `claude` or `codex`.
 tmux is needed only for terminals, and `gh` for pull request status.
 
+## Install
+
+On macOS with [Homebrew](https://brew.sh), paste this into a terminal:
+
+```sh
+brew install neovim git tmux gh &&
+{ command -v claude || command -v codex || brew install --cask claude-code; } &&
+{ gh auth status || gh auth login; } &&
+gh repo clone amsheehan/avi ~/.avi &&
+ln -sf ~/.avi/avi "$(brew --prefix)/bin/avi"
+```
+
+It installs everything avi needs, adds Claude Code if you have neither agent,
+and puts `avi` on your `PATH`. The repository is private, so your GitHub
+account needs access to it. Run `claude` (or `codex`) once to sign in, then:
+
 ```sh
 cd your/project
 avi                              # open the UI

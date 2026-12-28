@@ -995,6 +995,13 @@ function T.cli_writes_to_stdout()
   t.eq("\n", listed.stdout:sub(-1))
 end
 
+function T.the_launcher_runs_through_a_symlink()
+  local link = t.tmp() .. "/avi"
+  assert(vim.uv.fs_symlink(vim.env.AVI_ROOT .. "/avi", link))
+  local result = vim.system({ link, "help" }, { text = true }):wait(30000)
+  t.eq(0, result.code, result.stderr)
+end
+
 function T.a_session_joins_the_project_for_its_repository_or_creates_one()
   setup()
   local repo = t.repo()
