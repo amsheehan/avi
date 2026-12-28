@@ -215,7 +215,7 @@ function M:finish(turn)
   else
     self.hooks.done({ status = "done" })
     -- Unless that started a queued message or closed this adapter.
-    if self.client and not self.running then self:suggest(turn.id) end
+    if self.session.suggestions and self.client and not self.running then self:suggest(turn.id) end
   end
 end
 

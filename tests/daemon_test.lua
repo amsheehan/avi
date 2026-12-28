@@ -117,6 +117,15 @@ function T.a_suggested_prompt_follows_the_turn_until_the_next_message()
   t.match("TURN%[1%]", last_text(id), "the conversation is resumed")
 end
 
+function T.suggested_prompts_can_be_turned_off()
+  local fake = setup({ suggestions = false })
+  local id = call("start", { directory = t.repo(), text = "SUGGEST" }).session
+  idle(id)
+  t.ok(not vim.tbl_contains(invocations(fake)[1].args, "--prompt-suggestions"))
+  t.ok(t.read(fake .. "/exited"), "nothing keeps the process after its turn")
+  t.eq(nil, session(id).suggestion)
+end
+
 function T.a_suggestion_for_an_earlier_turn_is_ignored()
   local fake = setup()
   local id = call("start", { directory = t.repo(), text = "SUGGESTLATE" }).session

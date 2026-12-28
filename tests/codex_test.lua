@@ -84,6 +84,15 @@ function T.a_finished_turn_is_followed_by_a_suggested_prompt()
   t.eq(nil, session(id).suggestion, "NONE is not a suggestion")
 end
 
+function T.suggested_prompts_can_be_turned_off()
+  local fake = setup({ suggestions = false })
+  local id = call("start", { directory = t.repo(), text = "ECHO" }).session
+  idle(id)
+  vim.wait(300)
+  t.eq(nil, session(id).suggestion)
+  t.eq({}, vim.tbl_filter(function(entry) return entry["thread/sample"] end, log(fake)))
+end
+
 function T.command_approval_accept_session_and_decline()
   setup()
   local started = call("start", { directory = t.repo(), text = "CMD" })

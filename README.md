@@ -179,9 +179,10 @@ approval with guidance, answers a question, or sends plan feedback.
 **Suggested prompts.** After a turn the agent may guess what you will ask
 next, and the empty composer shows it as dimmed text. Nothing is sent until
 you accept it with `Tab` and press `Enter`. There is not always one: Claude Code
-skips it in plan mode and, usually, after a session's first turn. Each guess is one short request to
-the session's model that reuses the conversation's prompt cache; it counts
-towards your plan or API usage, but not in the cost shown in the header.
+skips it in plan mode and, usually, after a session's first turn. Each guess
+is one short request to the session's model that reuses the conversation's
+prompt cache; it counts towards your plan or API usage, but not in the cost
+shown in the header. Set `suggestions` to `false` to turn them off.
 
 **Permissions.** `ask first` asks before edits and commands, `auto-edit`
 (the default) applies edits and asks before other actions, `full auto` never
@@ -294,6 +295,7 @@ optional.
   "max_dev_servers": 3,
   "copy": [".env", ".env.*"],
   "autosave": "commit",
+  "suggestions": true,
   "auto_archive_merged": true,
   "notify": true
 }

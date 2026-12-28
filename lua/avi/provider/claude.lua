@@ -18,10 +18,10 @@ function M.argv(session)
   local argv = {
     vim.env.AVI_CLAUDE or "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
     "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
-    "--prompt-suggestions", "true",
     "--permission-mode", session.mode == "plan" and "plan" or permission_modes[session.permission] or "acceptEdits",
     "--append-system-prompt", session.instructions or common.title_instruction,
   }
+  if session.suggestions then vim.list_extend(argv, { "--prompt-suggestions", "true" }) end
   if session.autosave == "commit" or session.autosave == "push" then
     -- Saving work must not raise an approval prompt on every turn.
     vim.list_extend(argv, { "--allowed-tools", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)" })
@@ -280,7 +280,7 @@ function M:handle(message)
     else
       self.result = { status = "done" }
     end
-    if self.result.status == "done" and not self.background then return self:linger() end
+    if self.session.suggestions and self.result.status == "done" and not self.background then return self:linger() end
     -- Closing stdin lets the process exit; on_exit reports the turn. With
     -- background tasks that is after they end and the agent has reacted.
     pcall(vim.fn.chanclose, self.job, "stdin")
