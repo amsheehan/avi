@@ -222,6 +222,12 @@ running right now moves; while the agent waits for you, nothing does. The
 header's `ctx` bar shows how full the context is, yellow from 70% and red
 from 90%.
 
+When a turn ends, a green `✦ Answer` divider marks where to start reading, and
+everything above it is faded. Move the cursor above the divider to bring it
+back to full brightness. An answer taller than the window is shown from its
+start, unless you had scrolled elsewhere. The colours are the highlight groups
+`AviAnswer` and `AviFaded`.
+
 ### Delegated work
 
 When Claude or Codex delegates work, the sidebar shows a tree under the

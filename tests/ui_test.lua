@@ -178,6 +178,121 @@ function T.tools_expand_and_collapse_and_prompts_can_be_jumped()
   t.eq("📌 TOOLS", chat._pin())
 end
 
+-- The lines under an "Answer" divider, and the last line that is faded (nil when nothing is).
+local function answers()
+  local view = chat.active()
+  local marked, faded = {}, nil
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(view.transcript, -1, 0, -1, { details = true })) do
+    local above = mark[4].virt_lines
+    if above and above[1][1][1]:find("Answer", 1, true) then
+      t.eq("AviAnswer", above[1][1][2])
+      marked[#marked + 1] = vim.api.nvim_buf_get_lines(view.transcript, mark[2], mark[2] + 1, false)[1]
+    elseif mark[4].hl_group == "AviFaded" then
+      t.eq(0, mark[2], "fading starts at the top")
+      faded = vim.api.nvim_buf_get_lines(view.transcript, mark[4].end_row, mark[4].end_row + 1, false)[1]
+    end
+  end
+  return marked, faded
+end
+
+function T.the_final_answer_has_a_divider_and_what_led_to_it_is_faded()
+  local _, fake = setup()
+  t.defer(function() t.write(fake .. "/release", "1") end)
+  avi.new_session()
+  send("TOOLS")
+  local id = active_id()
+  settled(id)
+  local marked, faded = answers()
+  t.eq({ "All done" }, marked)
+  t.eq("All done", faded, "everything above the answer is faded")
+  t.ok(not transcript():find("━", 1, true), "the divider is not part of the text")
+
+  local window = chat.windows()
+  vim.api.nvim_set_current_win(window)
+  keys("gg")
+  vim.api.nvim_exec_autocmds("CursorMoved", { buffer = chat.active().transcript })
+  t.eq(nil, select(2, answers()), "bright while the cursor is above the answer")
+  vim.fn.search("All done")
+  vim.api.nvim_exec_autocmds("CursorMoved", { buffer = chat.active().transcript })
+  t.eq("All done", select(2, answers()), "faded again on the answer")
+
+  send("HOLD")
+  t.wait(function() return transcript():find("Holding") end)
+  marked, faded = answers()
+  t.eq({ "All done" }, marked, "no divider until the turn ends")
+  t.eq(nil, faded, "nothing is faded while the agent works")
+  t.write(fake .. "/release", "1")
+  settled(id)
+  marked, faded = answers()
+  t.eq({ "All done", "Holding" }, marked, "earlier answers keep their divider")
+  t.eq("Holding", faded)
+end
+
+-- The row of the transcript window that the answer's first line is on.
+local function answer_row()
+  local window = chat.windows()
+  local line
+  for index, text in ipairs(vim.api.nvim_buf_get_lines(chat.active().transcript, 0, -1, false)) do
+    if text == "The long answer" then line = index end
+  end
+  vim.cmd.redraw()
+  local row = vim.fn.screenpos(window, line, 1).row
+  return row > 0 and row - vim.fn.win_screenpos(window)[1] or nil, line
+end
+
+function T.a_long_answer_is_shown_from_its_start()
+  local _, fake = setup()
+  avi.new_session()
+  send("LONG")
+  local id = active_id()
+  settled(id)
+  local window = chat.windows()
+  local row, line = answer_row()
+  t.eq(3, row, "under the header, the pinned prompt and the divider")
+  t.eq(line, vim.api.nvim_win_get_cursor(window)[1])
+  t.eq("The long answer", select(2, answers()))
+  vim.wait(300)
+  t.eq(3, (answer_row()), "and it stays there")
+
+  -- Scrolled elsewhere when the turn ends: nothing moves.
+  send("LONG HELD")
+  t.wait(function() return session(id).agent == "active" end)
+  vim.wait(200)
+  vim.api.nvim_win_set_cursor(window, { 5, 0 })
+  t.write(fake .. "/release", "1")
+  settled(id)
+  t.eq(5, vim.api.nvim_win_get_cursor(window)[1])
+end
+
+function T.an_answer_that_came_while_away_opens_at_its_start()
+  local _, fake = setup()
+  avi.new_session()
+  send("LONG HELD")
+  local id = active_id()
+  t.wait(function() return session(id).agent == "active" end)
+  local other = client.call("session_create", { workspace = session(id).workspace })
+  client.poll()
+  avi.open(other.session)
+  avi.open(id)
+  t.write(fake .. "/release", "1")
+  settled(id)
+  t.eq(3, (answer_row()), "a turn that was under way when it was opened")
+  os.remove(fake .. "/release")
+  send("LONG HELD")
+  t.wait(function() return session(id).agent == "active" end)
+  avi.open(other.session)
+  t.write(fake .. "/release", "1")
+  t.wait(function() return session(id).unread end)
+  avi.open(id)
+  vim.wait(300)
+  t.eq(3, (answer_row()))
+  avi.open(other.session)
+  avi.open(id)
+  vim.wait(300)
+  t.eq(vim.api.nvim_buf_line_count(chat.active().transcript), vim.api.nvim_win_get_cursor((chat.windows()))[1],
+    "once read, it opens at the end as before")
+end
+
 function T.delegated_work_is_live_navigable_and_scoped()
   local _, fake = setup()
   t.defer(function() t.write(fake .. "/release", "1") end)

@@ -13,6 +13,8 @@ local views = {} -- key (session id, or "draft") -> view
 local active     -- the view on screen
 local transcript_window, composer_window
 local namespace = vim.api.nvim_create_namespace("avi-transcript")
+local answer_namespace = vim.api.nvim_create_namespace("avi-answer")
+local fade_namespace = vim.api.nvim_create_namespace("avi-fade")
 local placeholder_namespace = vim.api.nvim_create_namespace("avi-placeholder")
 local actions = {}
 local clock
@@ -25,12 +27,14 @@ local mode_groups = { NORMAL = "AviInfo", INSERT = "AviOk", REPLACE = "AviError"
 local session_mode_groups = { code = "AviBold", plan = "AviPlan", ask = "AviInfo" }
 
 local pin_window, pin_buffer, update_pin
+local fade
 
 function M.setup(options)
   actions = options
   vim.api.nvim_create_autocmd({ "BufWinEnter", "WinResized", "VimResized", "WinClosed" }, {
     callback = function() vim.schedule(function() update_pin() end) end,
   })
+  vim.api.nvim_create_autocmd("WinScrolled", { callback = function() if active then fade(active) end end })
 end
 
 local function session_of(view)
@@ -93,15 +97,78 @@ local function set_marks(view, first, rendered)
   end
 end
 
+local function on_screen(view)
+  return valid(transcript_window) and vim.api.nvim_win_get_buf(transcript_window) == view.transcript
+end
+
+-- Fade what led to the latest answer, unless the cursor is up there to read it.
+fade = function(view)
+  vim.api.nvim_buf_clear_namespace(view.transcript, fade_namespace, 0, -1)
+  if not view.answer or not on_screen(view) or vim.api.nvim_win_get_cursor(transcript_window)[1] <= view.answer then return end
+  -- Over the transcript's own colours (120), under anything that moves (200).
+  vim.api.nvim_buf_set_extmark(view.transcript, fade_namespace, 0, 0, {
+    end_row = view.answer, end_col = 0, hl_group = "AviFaded", priority = 150,
+  })
+end
+
+-- Put a divider above the answer of every finished turn: what the agent wrote
+-- after its last step. view.answer is the line the latest turn's answer starts
+-- on and view.answer_id its item; both are nil while the agent works.
+local function mark_answers(view)
+  vim.api.nvim_buf_clear_namespace(view.transcript, answer_namespace, 0, -1)
+  view.answer, view.answer_id = nil, nil
+  if view.agent then return fade(view) end
+  local answer -- block
+  local function mark()
+    if not answer then return end
+    vim.api.nvim_buf_set_extmark(view.transcript, answer_namespace, answer.start, 0, {
+      -- Longer than any window; Neovim cuts it off at the edge.
+      virt_lines = { { { "━━ ✦ Answer " .. string.rep("━", 500), "AviAnswer" } } }, virt_lines_above = true,
+    })
+  end
+  for _, block in ipairs(view.blocks) do
+    if block.type == "user" then
+      mark()
+      answer = nil
+    elseif block.type == "assistant" then
+      if block.count > 0 then answer = answer or block end
+    elseif block.type ~= "notice" then
+      answer = nil
+    end
+  end
+  if session_of(view).agent ~= "active" then
+    mark()
+    if answer then view.answer, view.answer_id = answer.start, answer.id end
+  end
+  fade(view)
+end
+
 local function at_bottom(view)
-  if not valid(transcript_window) or vim.api.nvim_win_get_buf(transcript_window) ~= view.transcript then return false end
+  if not on_screen(view) then return false end
   return vim.api.nvim_win_get_cursor(transcript_window)[1] >= vim.api.nvim_buf_line_count(view.transcript) - 1
 end
 
 local function scroll_to_bottom(view)
-  if valid(transcript_window) and vim.api.nvim_win_get_buf(transcript_window) == view.transcript then
+  if on_screen(view) then
     vim.api.nvim_win_set_cursor(transcript_window, { vim.api.nvim_buf_line_count(view.transcript), 0 })
+    fade(view)
   end
+end
+
+-- Show an answer that is taller than the window from its start, with the
+-- divider right under the pinned prompt.
+local function show_answer(view)
+  if not view.answer or not on_screen(view) then return end
+  local above = (view.pin_height or 1) + 1 -- the pinned prompt and the divider
+  local room = vim.fn.getwininfo(transcript_window)[1].height - above
+  if vim.api.nvim_win_text_height(transcript_window, { start_row = view.answer, start_vcol = 0 }).all <= room then return end
+  vim.api.nvim_win_set_cursor(transcript_window, { view.answer + 1, 0 })
+  vim.api.nvim_win_call(transcript_window, function()
+    vim.cmd("normal! zt")
+    local missing = above + 1 - vim.fn.winline()
+    if missing > 0 then vim.cmd("normal! " .. missing .. "\25") end
+  end)
+  fade(view)
 end
 
 local function todos_of(view)
@@ -151,6 +218,7 @@ local function render_footer(view)
   set_lines(view, view.footer_start, -1, rendered.lines)
   set_marks(view, view.footer_start, rendered)
   view.sweep = rendered.sweep
+  mark_answers(view)
   animate(view)
 end
 
@@ -1081,6 +1149,7 @@ local function create(key, draft)
     if args.args == "" then attach_file(view) else add_attachment(view, args.args) end
   end, { nargs = "?", complete = "file" })
   vim.api.nvim_buf_create_user_command(view.composer, "AviPaste", function() paste(view) end, {})
+  vim.api.nvim_create_autocmd("CursorMoved", { buffer = view.transcript, callback = function() fade(view) end })
   vim.api.nvim_create_autocmd({ "ModeChanged", "WinEnter", "BufEnter", "BufLeave" }, {
     buffer = view.composer,
     callback = function() vim.schedule(function() if active == view then headers(view) end end) end,
@@ -1128,6 +1197,8 @@ end
 local function show(view, window)
   if active and active ~= view and active.id then client.unwatch(active.id) end
   active, transcript_window = view, window
+  local session = session_of(view)
+  local unread = session and session.unread -- opening it marks it read
   vim.api.nvim_set_current_win(window)
   vim.api.nvim_win_set_buf(window, view.transcript)
   vim.wo[window].wrap, vim.wo[window].linebreak, vim.wo[window].breakindent = true, true, true
@@ -1150,6 +1221,9 @@ local function show(view, window)
   scroll_to_bottom(view)
   headers(view)
   resize_composer(view)
+  update_pin()
+  if unread then show_answer(view) end
+  view.seen_answer = view.answer_id
   if not clock then
     clock = vim.uv.new_timer()
     clock:start(1000, 1000, vim.schedule_wrap(function()
@@ -1215,10 +1289,18 @@ function M.on_state()
     actions.session_gone()
     return M.forget(gone.id)
   end
-  local follow = at_bottom(active)
-  render_footer(active)
-  if follow then scroll_to_bottom(active) end
-  headers(active)
+  local view = active
+  local follow = at_bottom(view)
+  render_footer(view)
+  if follow then scroll_to_bottom(view) end
+  headers(view)
+  -- A turn has ended when there is a new answer. Its text can still be on its
+  -- way in this same poll, so look once that is done.
+  vim.schedule(function()
+    if active ~= view or not view.answer_id or view.answer_id == view.seen_answer then return end
+    view.seen_answer = view.answer_id
+    if follow then show_answer(view) end
+  end)
   -- Drop views of sessions that no longer exist.
   for key, view in pairs(views) do
     if view ~= active and view.id and not client.state.sessions[view.id] then M.forget(key) end
