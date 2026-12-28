@@ -68,6 +68,11 @@ local function tree_rows(files)
   return rows
 end
 
+-- What the header shows of a workspace, to tell when it is stale.
+local function seen(workspace)
+  return { workspace.git or false, workspace.pr or false, workspace.branch or false, workspace.pr_error or false }
+end
+
 -- What stands above the tree: { text, highlight group } per line.
 local function header(workspace, view)
   local lines = {}
@@ -82,6 +87,10 @@ local function header(workspace, view)
   if pr then
     lines[#lines + 1] = { "PR #" .. tostring(pr.number) .. "  " .. pr.state .. (pr.checks and ("  ·  checks " .. pr.checks) or "")
       .. (pr.review and ("  ·  " .. pr.review:gsub("_", " ")) or ""), "AviAccent" }
+  end
+  if workspace.pr_error then
+    lines[#lines + 1] = { workspace.pr_error, "AviWarn" }
+    lines[#lines + 1] = { "run `gh auth login`", "AviWarn" }
   end
   lines[#lines + 1] = { view.scope == "branch" and ("all changes since " .. (workspace.base or "the base branch"))
     or "uncommitted changes", "AviDim" }
@@ -205,7 +214,7 @@ function M.render(view)
   if not workspace or not is_open(view) then return end
   local selected = view.files and view.files[view.index]
   view.base_ref = view.scope == "branch" and workspace.base_ref or nil
-  view.seen = vim.deepcopy({ workspace.git or false, workspace.pr or false, workspace.branch or false })
+  view.seen = vim.deepcopy(seen(workspace))
   view.diffs = {}
   local rows = tree_rows(git.changes(workspace.dir, view.base_ref))
   view.files = {}
@@ -342,7 +351,7 @@ function M.pull_request(workspace_id)
   end
   items[#items + 1] = { "Check for a pull request now", function() client.call("refresh", { workspace = workspace_id }) end }
   picker.open({
-    title = "Pull request", items = items, filter = false, format = function(item) return item[1] end,
+    title = workspace.pr_error and (workspace.pr_error .. ": run `gh auth login`") or "Pull request", items = items, filter = false, format = function(item) return item[1] end,
     on_choice = function(item) item[2]() end,
   })
 end
@@ -490,7 +499,7 @@ function M.on_state()
       pcall(vim.api.nvim_buf_delete, view.diff_buffer, { force = true })
       views[id] = nil
     elseif is_open(view)
-        and not vim.deep_equal(view.seen, { workspace.git or false, workspace.pr or false, workspace.branch or false }) then
+        and not vim.deep_equal(view.seen, seen(workspace)) then
       -- Branch, ahead/behind or pull request changed: the header is stale.
       M.render(view)
     end

@@ -4,6 +4,7 @@ local util = require("avi.util")
 local M = {}
 
 M.state = { workspaces = {}, sessions = {}, projects = {} }
+M.terminals = {} -- project id -> its floating terminals that run something: { number, command }
 M.transcripts = {} -- session id -> { items, index, cursor }
 M.on_state = function() end
 M.on_transcript = function() end -- (session id, changed item ids or nil for a reset)
@@ -166,6 +167,7 @@ function M.poll()
     M.state = result.state
     M.state.workspaces, M.state.sessions = M.state.workspaces or {}, M.state.sessions or {}
     M.state.projects = M.state.projects or {}
+    M.terminals = result.terminals or {}
     M.on_state()
   end
   for id, update in pairs(result.transcripts or {}) do apply_transcript(id, update) end
@@ -232,6 +234,7 @@ end
 function M._reset()
   M.stop()
   M.state, M.transcripts = { workspaces = {}, sessions = {}, projects = {} }, {}
+  M.terminals = {}
   rev, failed, watching = nil, nil, {}
 end
 
