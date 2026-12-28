@@ -7,6 +7,7 @@ local changes = require("avi.ui.changes")
 local chat = require("avi.ui.chat")
 local client = require("avi.client")
 local config = require("avi.config")
+local dither = require("avi.ui.dither")
 local explore = require("avi.ui.explore")
 local git = require("avi.git")
 local models = require("avi.ui.models")
@@ -928,6 +929,7 @@ function M.setup()
   render.setup_highlights()
   sidebyside.setup_highlights()
   motion.setup(config.load().animations ~= false)
+  dither.enabled = motion.enabled
 
   main = vim.api.nvim_get_current_win()
   welcome_entries = {
@@ -974,7 +976,7 @@ function M.setup()
     AviSessions = focus_sidebar, AviNew = function() M.new_session() end, AviAdd = function() M.new_tab() end,
     AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviCommands = palette,
     AviHelp = help, AviFiles = function() M.explore("files") end, AviGrep = function() M.explore("text") end,
-    AviTerminal = function() M.terminal() end,
+    AviTerminal = function() M.terminal() end, AviDither = dither.demo,
     AviStopDev = function()
       local workspace = current_workspace()
       if workspace then call("dev", { workspace = workspace.id, action = "stop" }) end
