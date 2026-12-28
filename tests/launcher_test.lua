@@ -52,7 +52,9 @@ function T.a_missing_neovim_is_reported()
   -- Not /usr/bin:/bin, where a system may have its own Neovim: only the tools the launcher uses.
   local dir = t.tmp()
   for _, tool in ipairs({ "dirname", "readlink", "sed" }) do
-    assert(vim.uv.fs_symlink(vim.fn.exepath(tool), dir .. "/" .. tool))
+    -- From the system directories, whatever the caller's PATH holds.
+    local found = vim.uv.fs_stat("/usr/bin/" .. tool) and "/usr/bin/" or "/bin/"
+    assert(vim.uv.fs_symlink(found .. tool, dir .. "/" .. tool))
   end
   local result = run(dir, { "ls" })
   t.eq(1, result.code)
