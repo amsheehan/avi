@@ -38,13 +38,17 @@ local function quoted(value)
   return "'" .. vim.json.encode(value):gsub("'", "''") .. "'"
 end
 
--- Call a function of the IDE's glue (ide_glue.lua).
-function M.send(address, name, value)
-  local reply = M.call(address, "v:lua.AviIde." .. name .. "(" .. quoted(value) .. ")")
+local function ask(address, expression, timeout)
+  local reply = M.call(address, expression, timeout)
   if not reply then return nil end
   local ok, decoded = pcall(vim.json.decode, reply, { luanil = { object = true, array = true } })
   if ok then return decoded end
   return reply
+end
+
+-- Call a function of the IDE's glue (ide_glue.lua).
+function M.send(address, name, value, timeout)
+  return ask(address, "v:lua.AviIde." .. name .. "(" .. quoted(value) .. ")", timeout)
 end
 
 function M.running(address)
@@ -119,7 +123,8 @@ end
 
 -- The files with unsaved edits, or nil when the IDE does not answer.
 function M.unsaved(address)
-  local files = M.send(address, "unsaved")
+  -- Until a screen has attached the glue is not loaded, and nothing is edited.
+  local files = ask(address, [[luaeval('AviIde and AviIde.unsaved() or "[]"')]])
   return type(files) == "table" and files or nil
 end
 

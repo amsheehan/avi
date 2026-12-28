@@ -233,6 +233,14 @@ function T.an_ide_no_screen_ever_showed_can_be_stopped()
   t.eq(false, ide.running(address))
 end
 
+function T.an_ide_no_screen_ever_showed_has_nothing_unsaved()
+  helpers.isolate()
+  local directory = t.repo()
+  local address = helpers.start(directory)
+  t.eq({}, ide.unsaved(address))
+  t.eq(false, ide.busy(directory))
+end
+
 function T.an_ide_that_does_not_answer_costs_only_the_timeout()
   local address, _, directory = open()
   local pid = helpers.pids(address)[1]
