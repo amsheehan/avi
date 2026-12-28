@@ -276,7 +276,8 @@ local function terminal()
     vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
   ]]):format(vim.env.AVI_ROOT))
   local function tmux(...)
-    local result = vim.system({ "tmux", "-S", dir .. "/tmux", "-f", "/dev/null", ... }, { text = true }):wait()
+    local result = vim.system({ "env", "-u", "VIMRUNTIME", "-u", "NVIM", "-u", "NVIM_LOG_FILE",
+      "tmux", "-S", dir .. "/tmux", "-f", "/dev/null", ... }, { text = true }):wait()
     t.eq(0, result.code, result.stderr)
     return result.stdout
   end
@@ -290,6 +291,7 @@ local function terminal()
   local ui = {
     lua = function(code) return vim.rpcrequest(channel, "nvim_exec_lua", code, {}) end,
     screen = function(...) return (tmux("capture-pane", "-p", ...):gsub("\n$", "")) end,
+    tmux = tmux,
   }
   -- The screen's cells as rows of { character, fg, bg }, colours as "r;g;b".
   function ui.cells()
@@ -331,6 +333,16 @@ end
 local function sgr(name)
   local r, g, b = dither.palette[name]:match("#(%x%x)(%x%x)(%x%x)")
   return ("%d;%d;%d"):format(tonumber(r, 16), tonumber(g, 16), tonumber(b, 16))
+end
+
+function T.the_terminals_tmux_server_inherits_nothing_of_the_callers_neovim()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  local names = { "VIMRUNTIME", "NVIM", "NVIM_LOG_FILE" }
+  for _, name in ipairs(names) do set(vim.env, name, "/nonexistent") end
+  local environment = "\n" .. terminal().tmux("show-environment", "-g")
+  for _, name in ipairs(names) do
+    t.ok(not environment:find("\n" .. name .. "=", 1, true), name .. " reached the server")
+  end
 end
 
 function T.on_a_terminal_the_screen_shows_through_until_the_mosaic_is_solid()
