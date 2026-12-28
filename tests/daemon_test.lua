@@ -104,6 +104,61 @@ function T.subdirectory_is_preserved_inside_a_worktree()
   t.eq(ws.cwd, invocations(fake)[1].cwd)
 end
 
+function T.a_suggested_prompt_follows_the_turn_until_the_next_message()
+  local fake = setup()
+  local id = call("start", { directory = t.repo(), text = "SUGGEST" }).session
+  t.wait(function() return session(id).suggestion end, 5000, "no suggestion arrived")
+  t.eq("write tests for it", session(id).suggestion)
+  t.eq("done", session(id).agent)
+  t.wait(function() return t.read(fake .. "/exited") end, 3000, "the process should exit once it has suggested")
+  call("send", { session = id, text = "ECHO" })
+  t.eq(nil, session(id).suggestion)
+  idle(id)
+  t.match("TURN%[1%]", last_text(id), "the conversation is resumed")
+end
+
+function T.suggested_prompts_can_be_turned_off()
+  local fake = setup({ suggestions = false })
+  local id = call("start", { directory = t.repo(), text = "SUGGEST" }).session
+  idle(id)
+  t.ok(not vim.tbl_contains(invocations(fake)[1].args, "--prompt-suggestions"))
+  t.ok(t.read(fake .. "/exited"), "nothing keeps the process after its turn")
+  t.eq(nil, session(id).suggestion)
+end
+
+function T.a_suggestion_for_an_earlier_turn_is_ignored()
+  local fake = setup()
+  local id = call("start", { directory = t.repo(), text = "SUGGESTLATE" }).session
+  idle(id)
+  t.eq(nil, t.read(fake .. "/exited"), "the turn is done before the process exits")
+  call("send", { session = id, text = "ECHO" })
+  idle(id)
+  t.wait(function() return t.read(fake .. "/exited") end)
+  vim.wait(200)
+  t.eq(nil, session(id).suggestion)
+end
+
+function T.a_process_with_nothing_to_suggest_is_let_go()
+  local fake = setup()
+  local claude = daemon._providers.claude
+  local wait_ms = claude.suggestion_ms
+  claude.suggestion_ms = 200
+  t.defer(function() claude.suggestion_ms = wait_ms end)
+  local id = call("start", { directory = t.repo(), text = "ECHO" }).session
+  idle(id)
+  t.wait(function() return t.read(fake .. "/exited") end, 3000, "the process should be told to exit")
+  vim.wait(100)
+  t.eq("done", session(id).agent)
+  t.eq(nil, session(id).suggestion)
+end
+
+function T.a_turn_lasts_until_its_background_tasks_are_done()
+  setup()
+  local id = call("start", { directory = t.repo(), text = "BACKGROUND" }).session
+  idle(id)
+  t.eq("It finished", last_text(id))
+end
+
 function T.messages_queue_while_active_and_drain_in_order()
   setup()
   local started = call("start", { directory = t.repo(), text = "ECHO one" })

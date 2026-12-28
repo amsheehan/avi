@@ -405,6 +405,11 @@ local function runtime_for(session)
     touch()
   end
   function hooks.done(result) M.turn_done(session, result) end
+  function hooks.suggestion(text)
+    if not alive() or session.agent == "active" then return end
+    session.suggestion = vim.trim((text:gsub("%s+", " ")))
+    touch()
+  end
   runtime = provider.new(session, hooks)
   runtimes[id] = runtime
   return runtime
@@ -463,14 +468,15 @@ local function start_turn(session, message, is_retry)
     end
   end
   session.cwd = workspace.cwd
+  local loaded_settings = settings(workspace)
+  session.suggestions = loaded_settings.suggestions
   if workspace.managed then
-    local loaded_settings = settings(workspace)
     session.autosave = session.mode ~= "ask" and loaded_settings.autosave or nil
     session.git_dir = workspace.git_dir
     session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
   end
   session.agent, session.started_at, session.error = "active", os.time(), nil
-  session.interrupting = nil
+  session.interrupting, session.suggestion = nil, nil
   replays[session.id] = not is_retry and message or nil
   touch()
   -- A turn that cannot start must still end, or the session stays "active".

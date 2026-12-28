@@ -86,6 +86,30 @@ function T.delegated_thread_with_only_lifecycle_events_reads_its_final_turn()
   end
 end
 
+function T.a_finished_turn_is_followed_by_a_suggested_prompt()
+  local fake = setup()
+  local id = call("start", { directory = t.repo(), text = "ECHO" }).session
+  t.wait(function() return session(id).suggestion end, 5000, "no suggestion arrived")
+  t.eq("run the tests", session(id).suggestion)
+  t.eq(1, #items(id, "assistant"), "the suggestion stays out of the transcript")
+  call("send", { session = id, text = "ECHO again" })
+  idle(id)
+  local function samples() return vim.tbl_filter(function(entry) return entry["thread/sample"] end, log(fake)) end
+  t.wait(function() return #samples() == 2 end)
+  t.eq("turn-2", samples()[2]["thread/sample"].expectedTurnId)
+  vim.wait(200)
+  t.eq(nil, session(id).suggestion, "NONE is not a suggestion")
+end
+
+function T.suggested_prompts_can_be_turned_off()
+  local fake = setup({ suggestions = false })
+  local id = call("start", { directory = t.repo(), text = "ECHO" }).session
+  idle(id)
+  vim.wait(300)
+  t.eq(nil, session(id).suggestion)
+  t.eq({}, vim.tbl_filter(function(entry) return entry["thread/sample"] end, log(fake)))
+end
+
 function T.command_approval_accept_session_and_decline()
   setup()
   local started = call("start", { directory = t.repo(), text = "CMD" })

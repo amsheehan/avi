@@ -134,6 +134,10 @@ for line in sys.stdin:
     elif method == "turn/start":
         out({"id": mid, "result": {}})
         start_turn(params)
+    elif method == "thread/sample":
+        log({method: params})
+        text = "NONE" if state["turns"] > 1 else "run the tests"
+        out({"id": mid, "result": {"sourceTurnId": params["expectedTurnId"], "responseId": "r", "text": text}})
     elif method == "turn/interrupt":
         out({"id": mid, "result": {}})
         if state["turn"]:

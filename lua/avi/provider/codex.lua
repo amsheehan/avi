@@ -11,6 +11,14 @@ function M.new(session, hooks)
   }, M)
 end
 
+-- Codex has no ready-made suggestions, so it is asked for one.
+local suggestion_prompt = table.concat({
+  "[SUGGESTION MODE] Predict what the user would naturally type next in this conversation.",
+  "Do not call tools and do not continue the work.",
+  "Reply with only that message, on one line, in 2-12 words, in the user's own style, without quotes.",
+  "If the next step is not obvious from the conversation, reply with exactly NONE.",
+}, " ")
+
 local statuses = { inProgress = "running", completed = "done", failed = "error", declined = "error" }
 
 function M.thread_params(session)
@@ -347,7 +355,21 @@ function M:finish(turn)
     self.hooks.done({ status = "failed", error = err or "The turn failed." })
   else
     self.hooks.done({ status = "done" })
+    -- Unless that started a queued message or closed this adapter.
+    if self.session.suggestions and self.client and not self.running then self:suggest(turn.id) end
   end
+end
+
+-- One request on top of the finished thread, which stays as it is. A Codex
+-- without thread/sample answers with an error, and there is no suggestion.
+function M:suggest(turn)
+  local token = self.token
+  self.client:request("thread/sample", {
+    threadId = self.session.tool_session_id, expectedTurnId = turn, prompt = suggestion_prompt, effort = "low",
+  }, function(result)
+    local text = result and type(result.text) == "string" and vim.trim(result.text) or ""
+    if token == self.token and text ~= "" and text ~= "NONE" then self.hooks.suggestion(text) end
+  end)
 end
 
 -- Start the app-server and open the thread, then call back.
@@ -382,7 +404,10 @@ function M:ensure(callback)
   end)
   if not client then return settle(start_error) end
   self.client = client
-  client:request("initialize", { clientInfo = { name = "avi", version = "0.2.0" } }, function(_, init_error)
+  client:request("initialize", {
+    clientInfo = { name = "avi", version = "0.2.0" },
+    capabilities = { experimentalApi = true }, -- for thread/sample
+  }, function(_, init_error)
     if init_error then return settle(init_error.message) end
     client:send({ method = "initialized" })
     local params = M.thread_params(self.session)
