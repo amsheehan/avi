@@ -1,6 +1,6 @@
 # Code review: review a pull request from avi, then fix what it finds
 
-Status: draft, awaiting approval.
+Status: approved 2026-12-28.
 
 **Why.** ChatGPT has a "Code Review" entry that lists your pull requests and
 reviews the one you pick. The user wants the same in avi, taken further: the
@@ -31,7 +31,8 @@ fix what the review found, tests first.
 ```
 
 The mark before a pull request is its avi workspace's mark (`▫` archived,
-none when avi has no workspace for it). `✓ ✗ ●` are its checks. A pull request
+none when avi has no workspace for it). `✓ ✗ ●` are its checks, shown where
+avi already tracks the pull request in a workspace. A pull request
 that is being reviewed shows a spinner, and `Enter` on it opens the reviewer.
 
 ## Decided by the user
@@ -182,6 +183,10 @@ A new workspace in the pull request's project, named `Review: <title>`:
   each finding as a comment on its line. Never `APPROVE` or
   `REQUEST_CHANGES`. The body's first line says it was written by an AI
   reviewer run from avi.
+- Posting a review, even comment-only, counts as having reviewed: GitHub
+  drops the review request and the pull request leaves "Needs your review".
+  The user accepted this; approving or requesting changes afterwards is
+  still done on GitHub. *(Builder: confirm against GitHub.)*
 - Findings GitHub cannot place (the line is not in the pull request's diff,
   or the code is not pushed yet) go into the body. If GitHub rejects the
   review for a misplaced comment, avi posts it again with everything in the
