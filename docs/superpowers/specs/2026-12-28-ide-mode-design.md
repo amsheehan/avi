@@ -25,8 +25,8 @@ so this editor becomes their everyday Neovim too.
 - Both sides stay alive while hidden. Coming back to the IDE finds the same
   files open, unsaved edits intact and language servers warm. Coming back to
   avi finds the same session, scroll position and unsent draft.
-- The switch plays a falling-snow transition: snow buries the current view,
-  and clears from the other.
+- The switch plays a transition: the aVi logo dithers across the current
+  view until it is covered, and clears from the other.
 - The IDE opens on the workspace the user is pointing at.
 - A file chosen in one of avi's panes opens in the IDE, at the chosen line.
 - While in the IDE, the user can see at a glance how many things need them
@@ -174,16 +174,18 @@ files, the same pane is shown first, with the same three choices. A
 workspace whose IDE has unsaved files is not archived automatically after
 its pull request merges.
 
-**The transition.** Falling snow, at the user's request, modelled on the
-Claude app's snowfall and drawn in pixels much smaller than a character
-cell (braille dots, eight to a cell). Flakes fall over the outgoing view
-while a drift rises from the bottom, its edge dithered, until the screen is
-buried. The screen moves to the other side, which starts buried and lets the
-drift sink away while flakes keep falling. `"animations": false` switches at
-once with no transition. The look (speed, colour, how ragged the drift is,
-how many flakes, how fast they fall) is the user's to judge by eye through a
-demo command; that check does not hold up the rest of the work. Starting
-point: about 400 ms for each half, in a snow white.
+**The transition.** The aVi logo put through a retro-computer dither, at the
+user's request, after dithereffect.com's "Retro Computer" method in its
+Spectrum style: cells two characters wide with one ink colour each, pixels
+an eighth of a character (braille dots), a 4x4 ordered dither. The logo
+appears in the middle of the outgoing view as dither dots, the dots spread
+outward, cells snap into flat blocks of colour, and the screen ends as a
+solid mosaic that hides the move to the other side. The other side starts
+from the same mosaic and plays it back. Three of that site's controls are
+animated: Threshold Bias, Flat Areas, and slightly Columns. The whole switch
+lasts 450 ms, half on each side. `"animations": false` switches at once with
+no transition. The look is the user's to judge by eye through a demo
+command; that check does not hold up the rest of the work.
 
 **The switch key.** A Leader key, at the user's request, mapped in Normal mode
 on both sides. In avi's composer in Insert mode it is also on `Ctrl-G`
