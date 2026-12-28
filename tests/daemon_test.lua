@@ -767,6 +767,35 @@ function T.the_ui_is_told_which_floating_terminals_run_something()
   shows(id, nil)
 end
 
+function T.a_floating_terminal_starts_in_a_folder_with_a_hash_in_its_name()
+  if not floating_setup() then return end
+  local directory = t.tmp() .. "/C#Projects"
+  vim.fn.mkdir(directory, "p")
+  local one = floating(directory, 1)
+  local pane = require("avi.tmux").run({ "display-message", "-p", "-t", "=" .. one.name .. ":", "#{pane_current_path}" })
+  t.match("/C#Projects$", vim.trim(pane.stdout))
+end
+
+function T.commands_are_shortened_without_changing_what_they_say()
+  if not floating_setup() then return end
+  local repo = t.repo()
+  local id = call("project_create", { directory = repo }).project
+  local script = t.tmp() .. "/serve"
+  t.write(script, "read line\n")
+  local one, two, three = floating(repo, 1), floating(repo, 2), floating(repo, 3)
+  one.type("/bin/sh " .. script .. " -v /host/data:/srv/data", "Enter")
+  two.type("sleep 301 " .. ("0"):rep(400), "Enter")
+  three.type("sh -c 'read line' /a/b/", "Enter")
+  local found
+  t.wait(function()
+    found = terminals(id)
+    return found and #found == 3
+  end, 6000)
+  t.eq("sh serve -v /host/data:/srv/data", found[1].command)
+  t.eq(200, #found[2].command, "nobody reads the rest")
+  t.eq("sh -c read line /a/b/", found[3].command)
+end
+
 function T.the_command_in_front_is_shown_before_one_in_the_background()
   if not floating_setup() then return end
   local repo = t.repo()
@@ -797,8 +826,13 @@ function T.archiving_or_deleting_a_workspace_leaves_the_projects_terminals_alone
   for _, method in ipairs({ "archive", "delete" }) do
     local started = call("start", { directory = repo, text = "hello" })
     idle(started.session)
+    -- Before terminals belonged to projects, each workspace had its own.
+    local tmux, old = require("avi.tmux"), "float-" .. started.workspace
+    for _, name in ipairs({ old, old .. "_2", old .. "-2" }) do t.ok(tmux.create(name, repo, { "sleep", "300" })) end
     call(method, { workspace = started.workspace })
     t.ok(one.live(), method)
+    local live = tmux.sessions()
+    t.eq({ nil, nil, true }, { live[old], live[old .. "_2"], live[old .. "-2"] }, "only an older version's terminals end")
   end
 end
 

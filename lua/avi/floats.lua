@@ -42,8 +42,9 @@ function M.running()
     local parent, status, command = line:match("^%s*(%d+)%s+(%S+)%s+(.+)$")
     local session = shells[parent]
     if session and not status:find("Z") and (not commands[session] or status:find("+", 1, true) and not front[session]) then
-      -- Folders only make a command harder to recognise.
-      commands[session] = vim.trim((" " .. command):gsub("(%s)/%S*/(%S)", "%1%2"))
+      -- The folders of a program and its script only make it harder to recognise.
+      command = command:gsub("^/%S*/(%S)", "%1"):gsub("^(%S+ )/%S*/(%S)", "%1%2")
+      commands[session] = vim.fn.strcharpart(command, 0, 200)
       front[session] = status:find("+", 1, true) ~= nil
     end
   end

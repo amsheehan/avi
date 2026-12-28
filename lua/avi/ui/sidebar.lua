@@ -159,20 +159,24 @@ local function detail_segments(workspace)
 end
 
 -- What runs in a project's floating terminals: { text, highlight } for each.
--- Commands are cut to fit `room`, the longest first, and numbers never.
+-- To fit `room`, commands are cut, the longest first, and at last left out.
 local function terminal_segments(running, room)
-  local limit = 0
-  for _, entry in ipairs(running) do limit = math.max(limit, vim.fn.strdisplaywidth(entry.command)) end
-  while true do
-    local segments, total = {}, -2
+  local widest = 0
+  for _, entry in ipairs(running) do widest = math.max(widest, vim.fn.strdisplaywidth(entry.command)) end
+  for limit = math.min(widest, room), 2, -1 do
+    local segments, total = {}, 0
     for index, entry in ipairs(running) do
-      local text = "▶ " .. entry.number .. (limit > 1 and " " .. truncate(entry.command, limit) or "")
+      local text = (index > 1 and "  " or "") .. "▶ " .. entry.number .. " " .. truncate(entry.command, limit)
       segments[index] = { text, floats.highlight(entry.number) }
-      total = total + vim.fn.strdisplaywidth(text) + 2
+      total = total + vim.fn.strdisplaywidth(text)
     end
-    if total <= room or limit <= 1 then return segments end
-    limit = limit - 1
+    if total <= room then return segments end
   end
+  local segments = {}
+  for index, entry in ipairs(running) do
+    segments[index] = { (index > 1 and " " or "▶ ") .. entry.number, floats.highlight(entry.number) }
+  end
+  return segments
 end
 
 function M.setup(buffer, window)
@@ -360,7 +364,6 @@ function M.draw(prefer)
     if running then
       local text, spans = "   ", {}
       for index, segment in ipairs(terminal_segments(running, columns - 4)) do
-        if index > 1 then text = text .. "  " end
         spans[index] = { #text, #text + #segment[1], segment[2] }
         text = text .. segment[1]
       end

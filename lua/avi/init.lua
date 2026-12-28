@@ -155,7 +155,11 @@ local function terminal_project()
   if vim.api.nvim_get_current_win() ~= sidebar_window then
     local view = chat.active()
     if view and view.draft then return client.state.projects[view.draft.project or ""] end
-    if sidebar.selected then return current_project() end
+    if sidebar.selected then
+      local session = client.state.sessions[sidebar.selected] -- none for Dot
+      local workspace = session and client.state.workspaces[session.workspace]
+      return workspace and client.state.projects[workspace.project or ""]
+    end
   end
   local row = sidebar.current()
   return row and client.state.projects[row.project or ""]

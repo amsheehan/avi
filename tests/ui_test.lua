@@ -1229,7 +1229,7 @@ function T.running_terminals_are_listed_under_the_projects_heading_in_their_colo
   local colours = {}
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(sidebar.buffer, -1, { row - 1, 0 }, { row - 1, -1 }, { details = true })) do
     local group = mark[4].hl_group
-    if group then colours[group] = text:sub(mark[3] + 1, mark[4].end_col) end
+    if group then colours[group] = vim.trim(text:sub(mark[3] + 1, mark[4].end_col)) end
   end
   t.eq("▶ 1 npm run dev", colours.AviTerminal1)
   t.eq("▶ 8 sleep 60", colours.AviTerminal2, "after six, the colours start again")
@@ -1247,7 +1247,13 @@ function T.running_terminals_are_listed_under_the_projects_heading_in_their_colo
   for number = 1, 6 do many[number] = { number = number, command = "npm run dev" } end
   text = line(many)
   t.ok(vim.fn.strdisplaywidth(text) < width, text)
-  for number = 1, 6 do t.match("▶ " .. number, text, "every number stays") end
+  for number = 1, 6 do t.match(" " .. number, text, "every number stays") end
+  vim.api.nvim_win_set_width(sidebar.window, 24)
+  for number = 7, 8 do many[number] = { number = number, command = "npm run dev" } end
+  t.eq("   ▶ 1 2 3 4 5 6 7 8", line(many), "also in a narrow sidebar")
+  local before = vim.uv.hrtime()
+  line({ { number = 1, command = ("x"):rep(3000) } })
+  t.ok(vim.uv.hrtime() - before < 100e6, "a very long command does not hold up drawing")
 end
 
 function T.slash_model_and_effort_change_one_setting_each()

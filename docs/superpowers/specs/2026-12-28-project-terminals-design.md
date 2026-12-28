@@ -21,7 +21,8 @@ the user needs: terminals should belong to the project.
 - **What is running.** A line under the project's heading lists each terminal
   that is running something: `▶ 1 npm run dev  ▶ 3 sleep 60`. Terminals at a
   prompt are not listed; with none running there is no line. It is updated about
-  every 5 seconds. When space is short, commands are shortened before numbers.
+  every 5 seconds. When space is short, commands are cut and at last left out,
+  as in `▶ 1 2 3 4`; every number stays.
 - **Colours.** Terminal 1, 2, 3 and so on each have their own colour, the same in
   the sidebar and on the terminal's border and title. Six colours, then again
   from the first. None is the red avi uses for failures.
@@ -54,4 +55,7 @@ sessions too.
 
 - "Color code them" is read as one colour per terminal, since every terminal in
   the line is running and a status colour would be the same for all.
-- Folders are left out of commands: `/opt/homebrew/bin/node` shows as `node`.
+- The folders of a program and its script are left out: `/opt/homebrew/bin/node`
+  shows as `node`.
+- Archiving or deleting a workspace still ends the terminals that an older avi
+  gave it, which nothing can open any more.
