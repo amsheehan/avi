@@ -339,4 +339,28 @@ function T.failed_checks_are_reported_as_failing()
   t.eq("pending", pr({ { status = "IN_PROGRESS", conclusion = "" } }).checks)
 end
 
+function T.a_github_sign_in_problem_is_told_apart_from_having_no_pull_request()
+  local bin = t.tmp()
+  t.write(bin .. "/gh", "#!/bin/sh\ncat \"$FAKE_GH\" >&2\nexit \"$FAKE_GH_CODE\"\n")
+  t.sh(bin, "chmod +x gh")
+  local path = vim.env.PATH
+  vim.env.PATH = bin .. ":" .. path
+  vim.env.FAKE_GH = bin .. "/stderr"
+  t.defer(function() vim.env.PATH, vim.env.FAKE_GH, vim.env.FAKE_GH_CODE = path, nil, nil end)
+  local function problem(code, stderr)
+    t.write(vim.env.FAKE_GH, stderr)
+    vim.env.FAKE_GH_CODE = tostring(code)
+    local pr, err = git.pull_request(bin)
+    t.eq(nil, pr)
+    return err
+  end
+  t.eq("GitHub sign-in needed", problem(4, "To get started with GitHub CLI, please run:  gh auth login\n"))
+  t.eq("GitHub sign-in needed", problem(1, "HTTP 401: Bad credentials (https://api.github.com/graphql)\n"))
+  t.eq("GitHub SSO approval needed", problem(1, "GraphQL: Resource protected by organization SAML enforcement. "
+    .. "You must grant your OAuth token access to this organization. (repository)\n"))
+  t.eq(nil, problem(1, 'no pull requests found for branch "main"\n'))
+  t.eq(nil, problem(1, "none of the git remotes configured for this repository point to a known GitHub host. "
+    .. "To tell gh about a new GitHub host, please use `gh auth login`\n"), "a repository hosted elsewhere")
+end
+
 return T

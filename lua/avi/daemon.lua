@@ -2,6 +2,7 @@
 -- message queues, worktree preparation, dev servers and pull request tracking
 -- all keep going while no UI is attached. UIs talk to it through M.call.
 local agents = require("avi.agents")
+local cloud = require("avi.cloud")
 local common = require("avi.provider.common")
 local config = require("avi.config")
 local devserver = require("avi.devserver")
@@ -254,8 +255,13 @@ local function refresh_git(workspace, with_pr)
         workspace.git = summary
         touch()
       end
-      if with_pr and (summary.pushed or workspace.pr) then
-        local pr = git.pull_request(workspace.dir)
+      if with_pr and (summary.pushed or workspace.pr or workspace.pr_error) then
+        local pr, problem = git.pull_request(workspace.dir)
+        if problem then pr = workspace.pr end -- unknown for now, not gone
+        if problem ~= workspace.pr_error then
+          workspace.pr_error = problem
+          touch()
+        end
         if pr and pr.branch and pr.branch ~= workspace.branch then pr = nil end
         if pr and pr.state == "closed" then pr = nil end
         if not vim.deep_equal(pr, workspace.pr) then
@@ -436,6 +442,7 @@ function M.set_title(session, title)
         workspace.branch = worktree.rename_branch(workspace.dir, "avi/" .. workspace.slug .. "-" .. slug)
           or workspace.branch
         touch()
+        refresh_git(workspace) -- one that is running may have read the old name
       end)
     end
   end
@@ -598,6 +605,9 @@ local function prepare(workspace, options)
       if vim.fn.isdirectory(workspace.cwd) ~= 1 then workspace.cwd = tree.path end
       if not options.ref then workspace.base, workspace.base_ref = tree.base, tree.base_ref end
       workspace.warning = tree.warning
+      for _, session in ipairs(tree.warning and sessions_of(workspace.id) or {}) do
+        if session.kind == "chat" then notice(session.id, tree.warning) end
+      end
     elseif workspace.repository and not workspace.base_ref then
       workspace.branch = git.current_branch(workspace.dir)
       workspace.base_ref, workspace.base = git.resolve_base(workspace.repository, workspace.base or loaded_settings.base)
@@ -1367,6 +1377,7 @@ function M.tick()
     for _, workspace in pairs(state.workspaces) do refresh_git(workspace, true) end
   end
   if ticks % 5 == 0 then spotlight_sync() end
+  if ticks % 10 == 0 and cloud.working(state) then cloud.keep_awake() end
   local any_dev = false
   for key in pairs(devserver.all()) do any_dev = any_dev or devserver.is_live(key) end
   -- Counted in ticks, so time the machine spent asleep is not idle time.

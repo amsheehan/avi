@@ -103,7 +103,7 @@ function M.show(options)
     M.hide()
     options.focus_sidebar()
   end, { buffer = view.buffer })
-  vim.keymap.set("t", "<C-z>", [[<C-\><C-n><Cmd>suspend<CR>]], { buffer = view.buffer })
+  vim.keymap.set("t", "<C-z>", [[<C-\><C-n><Cmd>lua require("avi").suspend()<CR>]], { buffer = view.buffer })
   vim.api.nvim_create_autocmd("WinLeave", {
     group = group, buffer = view.buffer, callback = vim.schedule_wrap(function()
       if open == view and vim.api.nvim_get_current_win() ~= view.window then M.hide() end

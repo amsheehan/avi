@@ -155,6 +155,7 @@ local function detail_segments(workspace)
     local group = pr.checks == "failing" and "AviError" or pr.state == "merged" and "AviOk" or "AviAccent"
     add("#" .. tostring(pr.number) .. checks .. (pr.review == "approved" and " approved" or ""), group)
   end
+  if workspace.pr_error then add("gh sign-in", "AviWarn") end
   return segments
 end
 
