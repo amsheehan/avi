@@ -24,11 +24,21 @@ Usage:
       --base <branch>         Base branch for the worktree
   avi ls                      List sessions
   avi stop                    Stop the background process and its dev servers
+  avi cloud                   Open this project on its own cloud machine (see the README)
+      login [codex|claude|github]
+                              Sign in on the machine
+      ls                      List machines, their limits and spending
+      limit <dollars>         Change this machine's monthly spending limit
+      rm                      Delete this project's machine
 ]]
 
 local command = arg[1]
 if command == "help" or command == "--help" or command == "-h" then
   io.stdout:write(usage)
+  os.exit(0)
+end
+if command == "cloud" then
+  require("avi.cloud_cli").run(vim.list_slice(arg, 2), say, die)
   os.exit(0)
 end
 local ok, err = client.connect()

@@ -8,7 +8,12 @@ local motion = require("avi.ui.motion")
 local M = {}
 
 local namespace = vim.api.nvim_create_namespace("avi-sidebar")
+local number_namespace = vim.api.nvim_create_namespace("avi-sidebar-numbers")
 local rows = {}
+local bars = {} -- row -> true where the open session's bar is
+local usual_cursor -- 'guicursor' while the cursor is hidden
+local edges = {} -- row -> width of the time or project at its right edge
+local numbers_shown = false
 local before = {} -- workspace id -> { status, dev } when last drawn
 M.show_archived = false
 M.selected = nil -- session id shown in the main pane
@@ -180,8 +185,24 @@ local function terminal_segments(running, room)
   return segments
 end
 
+-- The block cursor would cover a piece of the open session's bar. Hide it on
+-- those rows, where the line's background shows the cursor well enough. With
+-- an empty 'guicursor' Neovim would not bring it back, so leave it then.
+local function update_cursor()
+  local hide = vim.api.nvim_get_current_win() == M.window and bars[vim.api.nvim_win_get_cursor(M.window)[1]]
+  if hide and not usual_cursor and vim.o.guicursor ~= "" then
+    usual_cursor = vim.o.guicursor
+    vim.o.guicursor = usual_cursor .. ",n-v:block-AviNoCursor"
+  elseif usual_cursor and not hide then
+    vim.o.guicursor, usual_cursor = usual_cursor, nil
+  end
+end
+
 function M.setup(buffer, window)
   M.buffer, M.window = buffer, window
+  local group = vim.api.nvim_create_augroup("avi-sidebar-cursor", {})
+  vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = buffer, callback = update_cursor })
+  vim.api.nvim_create_autocmd("WinEnter", { group = group, callback = update_cursor })
 end
 
 local function width()
@@ -201,6 +222,46 @@ local function same(a, b)
   return a and b and a.workspace == b.workspace and a.session == b.session and a.project == b.project
     and a.agent == b.agent and a.directory == b.directory and a.pinned == b.pinned
     and a.chats == b.chats
+end
+
+-- The rows of the first nine sessions and agents on screen: the one at index 3
+-- is number 3. A session listed twice, or on two lines, counts once.
+function M.numbered()
+  local found, seen = {}, {}
+  for row = vim.fn.line("w0", M.window), vim.fn.line("w$", M.window) do
+    local entry = rows[row]
+    if entry and entry.session and not entry.directory then
+      local key = entry.session .. "/" .. (entry.agent or "")
+      if not seen[key] then found[#found + 1] = row end
+      seen[key] = true
+      if #found == 9 then break end
+    end
+  end
+  return found
+end
+
+local function draw_numbers()
+  if not vim.api.nvim_buf_is_valid(M.buffer) then return end
+  vim.api.nvim_buf_clear_namespace(M.buffer, number_namespace, 0, -1)
+  if not numbers_shown or not vim.api.nvim_win_is_valid(M.window) then return end
+  for number, row in ipairs(M.numbered()) do
+    -- Cover what is at the right edge, and the space before it.
+    local text = string.rep(" ", math.max(1, edges[row] or 0)) .. number
+    vim.api.nvim_buf_set_extmark(M.buffer, number_namespace, row - 1, 0, {
+      virt_text = { { text, "AviAccent" } }, virt_text_win_col = width() - 1 - #text, hl_mode = "combine",
+    })
+  end
+end
+
+-- Show or hide the numbers that jump to sessions.
+function M.show_numbers(on)
+  numbers_shown = on
+  draw_numbers()
+end
+
+-- The list scrolled, so other sessions are on screen.
+function M.on_scroll()
+  if numbers_shown then draw_numbers() end
 end
 
 function M.select_agent(id)
@@ -253,9 +314,10 @@ function M.draw(prefer)
     return a.id < b.id
   end)
   local lines, marks = {}, {}
-  rows = {}
+  rows, edges = {}, {}
   local cursor_row, selected_row, selected_pin
   local glowing = {} -- row -> highlight
+  local names = {} -- row -> where the name on it starts and ends
   local columns = width()
   local function mark(line, col_start, col_end, group)
     marks[#marks + 1] = { line, col_start, col_end, group }
@@ -283,6 +345,7 @@ function M.draw(prefer)
       rows[#lines] = vim.tbl_extend("force", owner, { agent = agent.id })
       mark(#lines, 0, #prefix, "AviDim")
       mark(#lines, #prefix, #prefix + #icon, group)
+      names[#lines] = { #prefix + #icon + 1, #lines[#lines] }
       if session.id == M.selected and agent.id == selected_agent then
         selected_row = #lines
         if prefer == session.id then cursor_row = #lines end
@@ -300,11 +363,13 @@ function M.draw(prefer)
     lines[#lines + 1] = text .. string.rep(" ", padding) .. time
     local row = #lines
     mark(row, 1, 1 + #icon, group)
+    names[row] = { 2 + #icon, 2 + #icon + #name }
     if unread then
       mark(row, 2 + #icon, 2 + #icon + #name, "AviBold")
       mark(row, 2 + #icon + #name, 2 + #icon + #name + #dot, "AviUnread")
     end
     mark(row, #text, -1, "AviDim")
+    edges[row] = vim.fn.strdisplaywidth(time)
     return row
   end
   local open_session = state.sessions[M.selected or ""]
@@ -346,11 +411,13 @@ function M.draw(prefer)
       workspace = workspace.id, session = session.id, repository = project.dir, project = project.id, pinned = true,
     }
     mark(#lines, 1, 1 + #icon, group)
+    names[#lines] = { 2 + #icon, #text - #dot }
     if session.unread then
       mark(#lines, 2 + #icon, #text - #dot, "AviBold")
       mark(#lines, #text - #dot, #text, "AviUnread")
     end
     mark(#lines, #text, -1, "AviDim")
+    edges[#lines] = vim.fn.strdisplaywidth(place)
     if session.id == M.selected then selected_pin = #lines end
   end
   for _, project in ipairs(order) do
@@ -423,6 +490,7 @@ function M.draw(prefer)
           rows[#lines] = { workspace = workspace.id, session = session.id, repository = key, project = project.id }
           local offset = #"   └ "
           mark(#lines, offset, offset + #session_icon, session_group)
+          names[#lines] = { offset + #session_icon + 1, #label - #session_dot }
           if session.unread then mark(#lines, #label - #session_dot, #label, "AviUnread") end
           if session.id == M.selected then selected_row = #lines end
           if prefer == session.id then cursor_row = #lines end
@@ -439,6 +507,15 @@ function M.draw(prefer)
       mark(#lines, 0, -1, "AviDim")
     end
   end
+  -- What is open has a bar down its left edge and its name in the same colour.
+  bars = {}
+  for _, row in pairs({ selected_row or false, selected_pin or false }) do
+    if row then
+      mark(row, names[row][1], names[row][2], "AviOpen")
+      bars[row] = true
+      if rows[row + 1] == rows[row] then bars[row + 1] = true end -- the details under it
+    end
+  end
   vim.bo[M.buffer].modifiable = true
   vim.api.nvim_buf_set_lines(M.buffer, 0, -1, false, lines)
   vim.bo[M.buffer].modifiable = false
@@ -449,8 +526,10 @@ function M.draw(prefer)
       end_col = entry[3] >= 0 and math.min(entry[3], #text) or #text, hl_group = entry[4],
     })
   end
-  for _, row in pairs({ selected_row or false, selected_pin or false }) do
-    if row then pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, row - 1, 0, { line_hl_group = "CursorLine" }) end
+  for row in pairs(bars) do
+    pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, row - 1, 0, {
+      virt_text = { { "▌", "AviOpen" } }, virt_text_pos = "overlay", hl_mode = "combine",
+    })
   end
   for row, group in pairs(glowing) do
     pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, row - 1, 0, { line_hl_group = group, priority = 5000 })
@@ -475,6 +554,8 @@ function M.draw(prefer)
     end
   end
   if target then vim.api.nvim_win_set_cursor(M.window, { math.min(target, #lines), 0 }) end
+  update_cursor()
+  draw_numbers()
 end
 
 -- Move the cursor to the next or previous project heading, workspace or session.

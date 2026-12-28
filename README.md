@@ -33,6 +33,7 @@ avi                              # open the UI
 avi new "fix the login redirect" # start a session without opening the UI
 avi ls                           # list sessions, branches and preview URLs
 avi stop                         # stop the background process and dev servers
+avi cloud                        # open this project on a cloud machine (optional)
 ```
 
 From a source checkout run `./avi`. `./avi test` runs the test suite.
@@ -113,7 +114,8 @@ chatgpt.com or claude.ai.
 **Dot** opens the conversation with your ChatGPT Dot. It is Codex's own
 screen, so its keys are Codex's, except that `Ctrl-C` and `Ctrl-]` return to
 the sidebar. It needs tmux and a Codex with the Dot screen (0.180.0 has it),
-signed in with ChatGPT; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
+signed in with ChatGPT. avi starts it in the background when avi itself starts,
+so that it is ready when you open it; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
 
 ## The sidebar
 
@@ -135,6 +137,9 @@ with `P`, and is hidden while its workspace is archived.
 | `✓` `■` `○` | Finished, stopped by you, not started. |
 | `●` after the name | Finished or asked for something while you were elsewhere. |
 
+The session open in the chat pane has a bar down its left edge and its name in
+the same colour (the highlight group `AviOpen`).
+
 The line under each workspace shows its slug, lines added and removed,
 unpushed commits, the dev server (`▶ :5173`) and the pull request with its
 check status.
@@ -146,10 +151,12 @@ once the server accepts connections.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `Enter` | Move, open. |
+| Hold `Cmd` | Number the sessions and agents on screen; `Cmd` and a number opens that one. See below. |
 | `Enter` on an agent count | Fold or unfold the session's delegated work. |
 | `gA` | Pick an agent in the session under the cursor. |
 | `n` | New session in the project under the cursor, or a new chat on ChatGPT or Claude. |
 | `N` / `b` | New project / the project's base branch. |
+| `C` | Open the project on its [cloud machine](#cloud-sessions-optional). |
 | `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code or Codex terminal, or a custom command. |
 | `d` | Changes: diff, commit, push. |
 | `p` | Pull request: create, open, merge. |
@@ -168,6 +175,28 @@ any mode); it also lists every session. `Ctrl-F` opens the pane for looking
 around the code, from the same places. `Ctrl-\` shows and hides a floating
 terminal, from anywhere. `Ctrl-]` returns to the sidebar.
 `Ctrl-Z` suspends avi.
+
+**Jumping by number.** While you hold `Cmd` in the sidebar, the first nine
+sessions and agents on screen show a number, whichever project they are in.
+This needs avi to run on your Mac, not over SSH. Terminals also keep `Cmd-1`
+to `Cmd-9` for their own tabs, so yours has to send `Alt` and the number
+instead. In Ghostty, add this to the configuration file and reload it with
+`Cmd-Shift-,`; those keys then no longer switch Ghostty's tabs:
+
+```
+keybind = super+digit_1=esc:1
+keybind = super+digit_2=esc:2
+keybind = super+digit_3=esc:3
+keybind = super+digit_4=esc:4
+keybind = super+digit_5=esc:5
+keybind = super+digit_6=esc:6
+keybind = super+digit_7=esc:7
+keybind = super+digit_8=esc:8
+keybind = super+digit_9=esc:9
+```
+
+`Alt` and a number does the same without any setup, if your terminal sends
+`Alt`.
 
 Archiving refuses to discard uncommitted work unless you confirm. A branch
 is deleted with its worktree only when avi created it and it has no commits
@@ -384,6 +413,71 @@ stay in the stash instead. Following a new commit never touches your edits:
 the sidebar shows `◉ paused`, and `S` offers the same choices. Press `S` again to return
 the checkout to its original branch. Spotlighting another workspace switches
 over directly, and archiving the workspace restores the checkout.
+
+## Cloud sessions (optional)
+
+Sessions normally run on your computer and stop when it sleeps. `avi cloud`,
+or `C` in the sidebar, opens the project on a Linux machine of its own instead,
+where agents keep working after you close your laptop. avi works without any
+of this.
+
+**You bring the machine and pay for it.** There is no shared account and no
+default: until you add your own, avi creates nothing. Put one of these in
+`~/.config/avi/config.json` (a repository's `.avi.json` cannot set it):
+
+```json
+{ "cloud": { "fly_org": "your-fly-organization", "monthly_cap": 50, "machine_cap": 10 } }
+{ "cloud": { "ssh": "you@your-server" } }
+```
+
+- **[Fly.io Sprites](https://docs.fly.io/sprites)**: install `flyctl`, run
+  `fly auth login`, and name an organization that you own. Joining someone
+  else's organization would put your machines on their bill.
+- **Your own server**: any Linux machine you can reach with `ssh` that has
+  Neovim 0.10, Git, tmux, `gh`, and `codex` or `claude`. avi sets no spending
+  limit there. Avoid Neovim 0.11.6, which crashes.
+
+Then run `avi cloud` in a project with a GitHub `origin`. The first time, it
+asks before creating the machine, has you sign in, and clones the project from
+GitHub, so push what you want to see there. Git-ignored files such as `.env`
+are not copied. To the agents it is an ordinary computer: all sessions of the
+project share it, with its sign-ins.
+
+**Signing in.** Agents use your ChatGPT or Claude subscription, not an API key.
+You sign in to the unmodified `codex`, `claude` and `gh` on each machine once;
+avi never sees, stores or copies a login. ChatGPT first needs device code
+login turned on in its security settings. avi removes API keys from the
+environment there, and does not open a machine whose agent is signed in with
+one. `gh` gives the machine access to your GitHub; at its prompt you can paste
+a token limited to one repository instead.
+
+**What it costs.** A Sprite costs about $0.17 an hour when fully busy, and about
+$0.20 a month asleep. It sleeps 30 seconds after you disconnect, or within
+about three minutes of an agent finishing. An open screen keeps it awake, so
+avi closes one after 30 minutes without a key press, unless an agent is
+working. A dev server or a command in a terminal does not keep it awake.
+
+**The cap.** Fly has no spending limit for an organization, only for each
+Sprite, so avi divides `monthly_cap` among them: every machine gets a limit of
+up to `machine_cap` dollars before it first runs, and avi creates no machine
+that could take the total over the cap. At its limit a machine stops, even in
+the middle of a turn, and keeps its disk; Fly checks about every five minutes.
+The cap covers Sprites that avi knows about. Anything else in the organization,
+a limit you change outside avi, and machines deleted from another computer are
+not counted, so set a spend alert in Fly's billing page too.
+
+| Command | |
+| --- | --- |
+| `avi cloud` | Open the project's machine, creating it the first time. |
+| `avi cloud login [codex\|claude\|github]` | Sign in, or sign in again. |
+| `avi cloud ls` | Machines, their limits and what they spent this month. |
+| `avi cloud limit 20` | Change this machine's monthly limit, within the cap. |
+| `avi cloud rm` | Delete the machine, after listing work that is not on GitHub. |
+
+On the machine the keys are the same, except that `Ctrl-Z` disconnects, as `q`
+does. Its sessions are listed there, not in the sidebar on your computer, and
+it sends no notifications. To see a dev server, forward its port:
+`fly sprites proxy -o <organization> -s <machine> 5173`, or `ssh -L`.
 
 ## Configuration
 

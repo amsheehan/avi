@@ -5,13 +5,14 @@ local T = {}
 
 local function start()
   local repo = t.repo()
+  vim.env.AVI_SOCKET = "avi-slash-test-" .. vim.fn.getpid()
+  t.defer(function() require("avi.tmux").run({ "kill-server" }) end)
   t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false }))
   local job = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-u", "NONE" }, {
     rpc = true,
     env = {
       AVI_INPROCESS = "1", AVI_WORKSPACE = repo, FAKE_CLAUDE_DIR = t.tmp(),
       AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude", AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex",
-      AVI_SOCKET = "avi-slash-test-" .. vim.fn.getpid(),
     },
   })
   t.defer(function() vim.fn.jobstop(job) end)

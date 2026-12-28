@@ -1354,4 +1354,19 @@ function T.implementing_a_chats_plan_in_a_new_session_makes_a_chat_of_its_own()
   idle(new.session)
 end
 
+function T.a_working_agent_renews_the_cloud_machines_lease()
+  setup()
+  local dir = t.tmp()
+  t.write(dir .. "/sprite-env", "#!/bin/sh\necho \"$*\" >> " .. dir .. "/log\n")
+  t.sh(dir, "chmod +x sprite-env")
+  vim.env.AVI_SPRITE_ENV = dir .. "/sprite-env"
+  t.defer(function() vim.env.AVI_SPRITE_ENV = nil end)
+  for _ = 1, 10 do daemon.tick() end
+  vim.wait(200)
+  t.eq(nil, t.read(dir .. "/log"), "nothing to keep it awake for")
+  daemon._state().sessions.busy = { id = "busy", kind = "chat", agent = "active", requests = {}, queue = {}, created_at = 0 }
+  for _ = 1, 10 do daemon.tick() end
+  t.eq("keep-awake --for 2m\n", t.wait(function() return t.read(dir .. "/log") end))
+end
+
 return T
