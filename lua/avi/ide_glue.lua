@@ -24,18 +24,22 @@ local function uncover()
   if dither.covered() then dither.uncover() end
 end
 
--- avi is about to show this IDE again.
+-- avi is about to show this IDE again. Returns "ok", or "shown" when it is on
+-- another avi's screen: it has one way back, which the new one would take over.
 function AviIde.arrive(json)
+  if #vim.api.nvim_list_uis() > 0 then return "shown" end
   AviIde.state = decode(json)
   dither.enabled = AviIde.state.animations
   if AviIde.state.file then
-    -- Not :edit, which refuses a file that is already open with unsaved edits.
+    -- Not :edit, which refuses a file that is already open with unsaved edits;
+    -- and :hide, as the file being left may have some too.
     local buffer = vim.fn.bufadd(AviIde.state.file)
     vim.bo[buffer].buflisted = true
-    vim.api.nvim_win_set_buf(0, buffer)
+    vim.cmd("hide buffer " .. buffer)
     vim.api.nvim_win_set_cursor(0, { math.min(AviIde.state.line or 1, vim.api.nvim_buf_line_count(0)), 0 })
   end
-  dither.solid()
+  -- Without animations nothing would remove the cover it was left with.
+  if dither.enabled then dither.solid() else dither.close() end
   return "ok"
 end
 

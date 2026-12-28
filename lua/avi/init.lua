@@ -191,15 +191,15 @@ local function ide_directory()
   return git.repository(directory) and git.main_repository(directory) or directory
 end
 
--- The address an IDE returns to. Neovim has none when it could not use its own
--- directory for sockets.
+-- The socket an IDE returns to. Neovim has none of its own when its directory for
+-- sockets cannot be used, or when it was told to listen on a port.
+local own_socket
 local function own_address()
-  if vim.v.servername == "" then
-    local sockets, err = util.socket_dir()
-    if not sockets then return nil, err end
-    vim.fn.serverstart(sockets .. "/ui-" .. vim.fn.getpid() .. ".sock")
-  end
-  return vim.v.servername
+  if vim.uv.fs_stat(vim.v.servername) then return vim.v.servername end
+  local sockets, err = util.socket_dir()
+  if not sockets then return nil, err end
+  own_socket = own_socket or vim.fn.serverstart(sockets .. "/ui-" .. vim.fn.getpid() .. ".sock")
+  return own_socket
 end
 
 -- Start the directory's IDE, or tell the one it has what it needs to know to be
@@ -213,10 +213,11 @@ local function prepare_ide(directory, arrival)
   if started_up == "0" then ide.stop(address) end
   address, err = ide.start(directory, arrival)
   if not address then return nil, err end
-  if started_up == "1" and ide.send(address, "arrive", arrival) ~= "ok" then
-    return nil, "The IDE for " .. vim.fs.basename(directory) .. " is not answering."
-  end
-  return address
+  if started_up ~= "1" then return address end
+  local answer = ide.send(address, "arrive", arrival)
+  if answer == "ok" then return address end
+  return nil, "The IDE for " .. vim.fs.basename(directory)
+    .. (answer == "shown" and " is on another screen." or " is not answering.")
 end
 
 -- Switch the screen to the user's own Neovim in the directory they are pointing

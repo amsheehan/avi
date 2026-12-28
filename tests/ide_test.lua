@@ -564,6 +564,32 @@ function T.with_animations_off_nothing_is_drawn()
   t.eq(false, ui.lua("return _G.drawn"))
 end
 
+-- The IDE keeps the cover it was left with, but avi can come back without one.
+function T.turning_animations_off_also_removes_the_last_cover()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  to_avi(ui)
+  t.eq(true, server.lua("return AviIde.dither.covered()"))
+  ui.close()
+  to_ide(helpers.avi({ repo = ui.repo, settings = { animations = false } }))
+  t.eq(false, server.lua("return AviIde.dither.covered()"))
+end
+
+-- It has one way back, so a second screen would take the first one's.
+function T.an_ide_on_one_screen_is_refused_to_another()
+  local first = helpers.avi()
+  local server = to_ide(first)
+  local second = helpers.avi({ repo = first.repo })
+  local said = listen(second)
+  second.keys("Space", ";")
+  t.wait(function() return said() ~= "" end, 5000, "nothing was said")
+  t.eq("The IDE for " .. vim.fs.basename(first.repo) .. " is on another screen.", said())
+  t.eq(false, second.lua("return require('avi')._hidden()"))
+  t.eq(1, server.lua("return #vim.api.nvim_list_uis()"))
+  to_avi(first)
+  to_ide(second, first.repo)
+end
+
 function T.files_changed_on_disk_are_reloaded_on_arrival()
   local ui = helpers.avi()
   local server = to_ide(ui)
@@ -645,7 +671,14 @@ function T.an_arrival_opens_its_file_at_its_line()
   ui.ide(ui.repo).lua("vim.api.nvim_buf_set_lines(0, 0, 1, false, { 'mine' })")
   to_avi(ui)
   t.eq({ file, 2 }, go(2), "also with unsaved edits in it")
-  t.eq("mine", ui.ide(ui.repo).lua("return vim.fn.getline(1)"))
+  local server = ui.ide(ui.repo)
+  t.eq("mine", server.lua("return vim.fn.getline(1)"))
+  to_avi(ui)
+  server.lua("vim.o.hidden = false; vim.cmd('hide edit README.md')")
+  server.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'also mine' })")
+  t.eq({ file, 2 }, go(2), "also from another file with unsaved edits")
+  t.eq({ "also mine" }, server.lua("return vim.api.nvim_buf_get_lines(vim.fn.bufnr('README.md'), 0, -1, false)"))
+  t.eq(false, server.lua("return vim.o.hidden"))
 end
 
 function T.the_ide_says_when_avi_is_gone()
@@ -692,21 +725,28 @@ function T.the_cover_does_not_come_back_after_a_quick_start()
   t.ok(not vim.wait(1700, function() return server.lua("return AviIde.dither.covered()") end))
 end
 
--- Neovim has no address when its own directory for sockets cannot be used.
-function T.avi_without_an_address_gets_one()
-  local ui = helpers.avi()
-  ui.lua("vim.fn.serverstop(vim.v.servername)")
-  t.eq("", ui.lua("return vim.v.servername"))
-  -- It outlives the SIGKILL that ends this avi.
-  local own = "/ui-" .. ui.lua("return vim.fn.getpid()") .. ".sock"
-  t.defer(function() os.remove(vim.fs.dirname(ide.address(ui.repo)) .. own) end)
-  ui.keys("Space", ";")
-  t.wait(function() return ui.lua("return #vim.api.nvim_list_uis()") == 0 end, 5000, "avi stays on screen")
-  local server = ui.ide(ui.repo)
-  t.eq(vim.fs.dirname(ide.address(ui.repo)) .. own, server.lua("return AviIde.state.ui"))
-  t.wait(function() return not server.lua("return AviIde.dither.covered()") end, 3000)
-  ui.keys("Space", ";")
-  t.wait(function() return ui.lua("return #vim.api.nvim_list_uis()") == 1 end, 5000, "avi never came back")
+-- What avi listens on is not always a socket file that the IDE can find: Neovim
+-- has no address when its own directory for sockets cannot be used, and it can
+-- be told to listen on a port.
+function T.the_ide_can_return_to_any_avi()
+  for _, listening in ipairs({ "", "vim.fn.serverstart('127.0.0.1:0')" }) do
+    local ui = helpers.avi()
+    ui.lua("vim.fn.serverstop(vim.v.servername) " .. listening)
+    t.eq(nil, ui.lua("return vim.v.servername"):match("^/"))
+    -- It outlives the SIGKILL that ends this avi.
+    local own = vim.fs.dirname(ide.address(ui.repo)) .. "/ui-" .. ui.lua("return vim.fn.getpid()") .. ".sock"
+    t.defer(function() os.remove(own) end)
+    for _ = 1, 2 do
+      ui.keys("Space", ";")
+      t.wait(function() return ui.lua("return #vim.api.nvim_list_uis()") == 0 end, 5000, "avi stays on screen")
+      local server = ui.ide(ui.repo)
+      t.eq(own, server.lua("return AviIde.state.ui"))
+      t.wait(function() return not server.lua("return AviIde.dither.covered()") end, 3000)
+      ui.keys("Space", ";")
+      t.wait(function() return ui.lua("return #vim.api.nvim_list_uis()") == 1 end, 5000, "avi never came back")
+      t.wait(function() return not ui.lua("return require('avi.ui.dither').covered()") end, 3000)
+    end
+  end
 end
 
 return T
