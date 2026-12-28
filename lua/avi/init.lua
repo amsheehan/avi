@@ -8,6 +8,7 @@ local chat = require("avi.ui.chat")
 local chats = require("avi.ui.chats")
 local client = require("avi.client")
 local config = require("avi.config")
+local dot = require("avi.ui.dot")
 local explore = require("avi.ui.explore")
 local git = require("avi.git")
 local models = require("avi.ui.models")
@@ -601,7 +602,9 @@ local function archive(delete)
   local function finished(result)
     if result == nil then return end
     local viewing = sidebar.selected and client.state.sessions[sidebar.selected]
-    if (viewing and viewing.workspace == workspace.id) or (sidebar.selected and not viewing) then show_home() end
+    if (viewing and viewing.workspace == workspace.id) or (sidebar.selected and sidebar.selected ~= dot.id and not viewing) then
+      show_home()
+    end
     client.poll()
     focus_sidebar()
   end
@@ -700,7 +703,21 @@ local function show_chats(provider)
   })
 end
 
-open_pinned = show_chats
+function M.open_dot()
+  local started, why = dot.start()
+  if not started then return report(why) end
+  sidebar.selected = dot.id
+  attach({ id = dot.id, name = "Dot" })
+  if terminals[dot.id] then
+    -- Codex would close Dot and leave its coding prompt here.
+    vim.keymap.set("t", "<C-c>", focus_sidebar, { buffer = terminals[dot.id] })
+  end
+  sidebar.draw()
+end
+
+open_pinned = function(name)
+  if name == dot.id then M.open_dot() else show_chats(name) end
+end
 
 -- Help and the command palette --------------------------------------------------
 
@@ -709,9 +726,10 @@ local help_lines = {
   "Sidebar",
   "  j  k        move",
   "  Enter       open; on a project heading, start a session in it",
+  "  Enter       on ChatGPT or Claude, list its chats; on Dot, open it",
   "  Enter       on an agent count, fold or unfold delegated work",
   "  gA          jump to a delegated agent",
-  "  n           new session",
+  "  n           new session; on ChatGPT or Claude, a new chat",
   "  a           add a chat or terminal to the workspace",
   "  N           new project",
   "  b           the project's base branch",
@@ -836,6 +854,9 @@ local function palette()
       end)
     end },
     { "Add a chat or terminal to this workspace", function() M.new_tab() end },
+    { "Dot", M.open_dot },
+    { "ChatGPT chats", function() show_chats("codex") end },
+    { "Claude chats", function() show_chats("claude") end },
     { "Delegated work: jump to agent", pick_agent },
     { "New project…", new_project },
     { "Rename project", function() rename_project() end },
@@ -948,7 +969,9 @@ local function on_state()
   for id in pairs(previous) do
     if not client.state.sessions[id] then previous[id] = nil end
   end
-  if sidebar.selected and not client.state.sessions[sidebar.selected] then sidebar.selected = nil end
+  if sidebar.selected and sidebar.selected ~= dot.id and not client.state.sessions[sidebar.selected] then
+    sidebar.selected = nil
+  end
   for id, buffer in pairs(dev_logs) do
     local workspace = client.state.workspaces[id]
     if not workspace or workspace.archived_at then

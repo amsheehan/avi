@@ -9,7 +9,7 @@ steer, review the diff and ship from one keyboard-driven screen, and run as
 many sessions side by side as you like.
 
 Requires Neovim 0.10 or newer, Git, and at least one of `claude` or `codex`.
-tmux is needed only for terminals, and `gh` for pull request status.
+tmux is needed only for terminals and Dot, and `gh` for pull request status.
 
 ```sh
 cd your/project
@@ -81,6 +81,23 @@ start from; it takes precedence over `base` in the configuration, and
 new session in an unlisted directory join the oldest project for that
 directory.
 
+## Chats outside projects
+
+Three rows at the top of the sidebar are for questions that belong to no
+project.
+
+**ChatGPT** and **Claude** each keep a list of chats. `Enter` opens the list:
+`Enter` opens a chat, `n` starts one, `R` renames and `D` deletes. `n` on the
+row itself starts a chat right away, and `/clear` in a chat starts another
+with the same agent. They run through Codex and Claude Code in one shared
+folder, with no worktree, so they are not the conversations you have on
+chatgpt.com or claude.ai.
+
+**Dot** opens the conversation with your ChatGPT Dot. It is Codex's own
+screen, so its keys are Codex's, except that `Ctrl-C` and `Ctrl-]` return to
+the sidebar. It needs tmux and a Codex with the Dot screen (0.180.0 has it),
+signed in with ChatGPT. OpenAI still marks that screen as under development.
+
 ## The sidebar
 
 Workspaces are grouped by project, with projects in alphabetical order, and
@@ -109,7 +126,7 @@ once the server accepts connections.
 | `j` / `k`, `Enter` | Move, open. |
 | `Enter` on an agent count | Fold or unfold the session's delegated work. |
 | `gA` | Pick an agent in the session under the cursor. |
-| `n` | New session in the project under the cursor. |
+| `n` | New session in the project under the cursor, or a new chat on ChatGPT or Claude. |
 | `N` / `b` | New project / the project's base branch. |
 | `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code or Codex terminal, or a custom command. |
 | `d` | Changes: diff, commit, push. |

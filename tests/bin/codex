@@ -2,6 +2,38 @@
 """A scripted stand-in for `codex app-server` (JSON-RPC over stdio)."""
 import json, os, sys, uuid
 
+def screen():
+    """Codex's own screen, as far as avi's Dot row needs it. FAKE_CODEX_SCREEN picks a variant:
+    "question" asks something first, "nodot" has no /dot command, "exit" does not start."""
+    import termios, tty
+    variant = os.environ.get("FAKE_CODEX_SCREEN", "")
+    record = open(os.path.join(os.environ.get("FAKE_CLAUDE_DIR", "/tmp"), "screen.log"), "a", buffering=1)
+    record.write("start %s\n" % " ".join(sys.argv[1:]))
+    if variant == "exit":
+        sys.exit("error: Unknown feature flag: tui_dots")
+    tty.setraw(0)
+    def show(*lines):
+        sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(lines))
+        sys.stdout.flush()
+    if variant == "question":
+        show("Do you trust this directory?", "\u203a 1. Yes", "  2. No")
+    else:
+        show("OpenAI Codex", "", "\u203a Ask Codex to do anything", "footer")
+    typed = ""
+    while True:
+        key = os.read(0, 1).decode("latin-1")
+        record.write("key %r\n" % key)
+        if key == "\r":
+            show("DOT ROOM" if typed == "/dot" and not variant else "SENT TO THE MODEL: " + typed)
+            typed = ""
+        else:
+            typed += key
+            menu = "\u203a /dot  open your Dot conversation" if typed == "/dot" and variant != "nodot" else ""
+            show("OpenAI Codex", menu, "\u203a " + typed, "footer")
+
+if "app-server" not in sys.argv:
+    screen()
+
 store = os.environ.get("FAKE_CLAUDE_DIR", "/tmp")
 os.makedirs(store, exist_ok=True)
 state = {"thread": None, "turn": None, "pending": None, "request": 0, "turns": 0}

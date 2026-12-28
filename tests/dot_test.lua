@@ -1,0 +1,129 @@
+-- The Dot row, driven by real keystrokes in a second Neovim, with a stand-in
+-- for Codex's own screen in a real tmux server.
+local t = require("helpers")
+local tmux = require("avi.tmux")
+local T = {}
+if not tmux.available() then return T end
+
+local function start(options)
+  options = options or {}
+  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false }))
+  vim.env.AVI_SOCKET = "avi-dot-test-" .. vim.fn.getpid()
+  t.defer(function() tmux.run({ "kill-server" }) end)
+  local fake = t.tmp()
+  local job = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-u", "NONE" }, {
+    rpc = true,
+    env = {
+      AVI_INPROCESS = "1", AVI_WORKSPACE = t.repo(), FAKE_CLAUDE_DIR = fake, FAKE_CODEX_SCREEN = options.screen or "",
+      AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude",
+      AVI_CODEX = options.codex or (vim.env.AVI_ROOT .. "/tests/bin/codex"), HOME = t.tmp(),
+    },
+  })
+  t.defer(function() vim.fn.jobstop(job) end)
+  local child = {}
+  function child.lua(code, ...) return vim.rpcrequest(job, "nvim_exec_lua", code, { ... }) end
+  function child.type(keys)
+    vim.rpcrequest(job, "nvim_input", keys)
+    vim.wait(100)
+  end
+  function child.log() return t.read(fake .. "/screen.log") or "" end
+  function child.messages() return child.lua([[return table.concat(messages, "\n")]]) end
+  -- The text in the main pane, or nil when it shows no terminal.
+  function child.main()
+    return child.lua([[
+      for _, window in ipairs(vim.api.nvim_list_wins()) do
+        local buffer = vim.api.nvim_win_get_buf(window)
+        if vim.bo[buffer].buftype == "terminal" then
+          return table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n")
+        end
+      end
+    ]])
+  end
+  function child.shows(text)
+    t.wait(function()
+      local shown = child.main()
+      return type(shown) == "string" and shown:find(text, 1, true)
+    end, 8000, "never showed " .. text .. "\n" .. vim.inspect(child.main()) .. "\n" .. child.log())
+  end
+  function child.says(text)
+    t.wait(function() return child.messages():find(text, 1, true) end, 12000, "never said " .. text .. "\n" .. child.messages())
+  end
+  function child.open()
+    child.type("<C-]>")
+    child.type("gg")
+    child.type("<CR>")
+  end
+  function child.in_sidebar()
+    return child.lua([[return vim.api.nvim_get_current_win() == require("avi.ui.sidebar").window]])
+  end
+  child.lua([[
+    vim.o.columns, vim.o.lines = 120, 40
+    vim.opt.runtimepath:prepend(vim.env.AVI_ROOT)
+    messages = {}
+    vim.notify = function(text) messages[#messages + 1] = text end
+    require("avi").setup()
+  ]])
+  vim.wait(100)
+  return child
+end
+
+local function starts(child) return select(2, child.log():gsub("start ", "")) end
+
+function T.enter_on_dot_opens_the_conversation_and_keeps_it_running()
+  local child = start()
+  child.open()
+  child.shows("DOT ROOM")
+  t.match("start %-%-no%-daemon %-%-enable tui_dots\n", child.log(), "Codex's shared server is left alone")
+  t.eq("dot", child.lua([[return require("avi.ui.sidebar").selected]]))
+  child.type("<C-]>")
+  t.ok(child.in_sidebar())
+  child.lua([[require("avi").new_session()]])
+  vim.wait(100)
+  local before = child.log()
+  child.open()
+  child.shows("DOT ROOM")
+  vim.wait(500)
+  t.eq(1, starts(child), "the same Codex is shown again")
+  t.eq(before, child.log(), "and nothing more is typed into it")
+end
+
+function T.ctrl_c_goes_to_the_sidebar_and_leaves_dot_open()
+  local child = start()
+  child.open()
+  child.shows("DOT ROOM")
+  local before = child.log()
+  child.type("<C-c>")
+  t.wait(child.in_sidebar)
+  t.eq(before, child.log(), "Codex never sees it")
+end
+
+function T.a_codex_without_dot_is_never_sent_the_command()
+  local child = start({ screen = "nodot" })
+  child.open()
+  child.says("no Dot screen")
+  t.ok(not child.log():find("\\r", 1, true), "Enter is not pressed")
+end
+
+function T.a_question_from_codex_is_left_to_the_user()
+  local child = start({ screen = "question" })
+  child.lua([[require("avi.ui.dot").ready_ms = 1000]])
+  child.open()
+  child.shows("Do you trust")
+  child.says("type /dot")
+  t.ok(not child.log():find("key", 1, true), "nothing is typed into a question")
+end
+
+function T.a_codex_that_does_not_start_is_reported()
+  local child = start({ screen = "exit" })
+  child.open()
+  child.says("Codex closed before Dot opened")
+end
+
+function T.missing_codex_is_reported()
+  local child = start({ codex = "/nonexistent/codex" })
+  child.open()
+  child.says("Dot needs Codex")
+  t.eq(vim.NIL, child.main() or vim.NIL)
+end
+
+return T
