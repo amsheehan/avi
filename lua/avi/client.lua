@@ -208,6 +208,11 @@ function M.sessions_of(workspace_id)
   return list
 end
 
+-- When a session was last written in, by either side.
+function M.latest(session)
+  return math.max(session.created_at or 0, session.last_message_at or 0, session.last_user_message_at or 0)
+end
+
 -- The chats with `provider` that belong to no project, latest first.
 function M.chats(provider)
   local list = {}
@@ -217,11 +222,8 @@ function M.chats(provider)
       list[#list + 1] = session
     end
   end
-  local function latest(session)
-    return math.max(session.created_at or 0, session.last_message_at or 0, session.last_user_message_at or 0)
-  end
   table.sort(list, function(a, b)
-    if latest(a) ~= latest(b) then return latest(a) > latest(b) end
+    if M.latest(a) ~= M.latest(b) then return M.latest(a) > M.latest(b) end
     return a.id < b.id
   end)
   return list

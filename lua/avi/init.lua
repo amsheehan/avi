@@ -5,6 +5,7 @@ local M = {}
 local agents = require("avi.agents")
 local changes = require("avi.ui.changes")
 local chat = require("avi.ui.chat")
+local chats = require("avi.ui.chats")
 local client = require("avi.client")
 local config = require("avi.config")
 local explore = require("avi.ui.explore")
@@ -18,6 +19,7 @@ local sidebyside = require("avi.ui.sidebyside")
 local terminal = require("avi.ui.terminal")
 local tmux = require("avi.tmux")
 local welcome = require("avi.ui.welcome")
+local util = require("avi.util")
 
 local function launch_directory()
   return vim.env.AVI_WORKSPACE or vim.fn.getcwd()
@@ -200,9 +202,12 @@ local function open_workspace(workspace_id)
   M.open(best.id)
 end
 
+local open_pinned
+
 local function open_row()
   local row = sidebar.current()
   if not row then return end
+  if row.pinned then return open_pinned(row.pinned) end
   if row.directory then return sidebar.toggle_agents(row) end
   if row.session then return M.open(row.session, row.agent) end
   if row.workspace then return open_workspace(row.workspace) end
@@ -257,11 +262,26 @@ function M.new_session(directory, project)
   }, main)
 end
 
+-- Open a draft for a chat that belongs to no project.
+function M.new_chat(provider)
+  local settings = config.load()
+  local configured = settings.provider == provider -- the model is that agent's, and means nothing to another
+  sidebar.selected = nil
+  sidebar.draw()
+  chat.open_draft({
+    chat = provider, directory = util.mkdir(util.state_dir() .. "/pinned-chats"), provider = provider,
+    model = configured and settings.model or "", effort = configured and settings.effort or "",
+    permission = settings.permission, mode = "code", worktree = false,
+    name = "New " .. sidebar.agent_names[provider] .. " chat",
+  }, main)
+end
+
 local function start_draft(draft, message)
   local result, err = client.call("start", {
     directory = draft.directory, text = message.text, parts = message.parts, labels = message.labels,
     provider = draft.provider, model = draft.model, effort = draft.effort, mode = draft.mode,
     permission = draft.permission, worktree = draft.worktree, base = draft.base, project = draft.project,
+    chat = draft.chat and true or nil,
   })
   if not result then return nil, err end
   client.poll()
@@ -275,6 +295,7 @@ function M.new_tab(workspace_id)
   if workspace.archived_at then return report("This workspace is archived.") end
   local current = sidebar.selected and client.state.sessions[sidebar.selected]
   if current and current.workspace ~= workspace.id then current = nil end
+  if workspace.chat then return M.new_chat((current or client.sessions_of(workspace.id)[1]).provider) end
   local function create(params)
     params.workspace = workspace.id
     local result = call("session_create", params)
@@ -571,7 +592,8 @@ end
 local function archive(delete)
   local workspace = current_workspace()
   if not workspace then return end
-  local method = (delete or workspace.archived_at) and "delete" or "archive"
+  -- A chat is only ever deleted: archived, it would be in no list.
+  local method = (delete or workspace.archived_at or workspace.chat) and "delete" or "archive"
   local verb = method == "delete" and "Delete" or "Archive"
   local name = workspace.name or workspace.id
   local explain = method == "delete" and " and its conversation?" or (workspace.managed and " and remove its worktree?" or "?")
@@ -646,6 +668,39 @@ local function close_session()
     focus_sidebar()
   end)
 end
+
+-- Pinned chats ------------------------------------------------------------------
+
+local function show_chats(provider)
+  local function again()
+    if vim.api.nvim_win_get_config(0).relative == "" then show_chats(provider) end
+  end
+  chats.open(provider, {
+    open = function(session) M.open(session.id) end,
+    new = M.new_chat,
+    rename = function(session)
+      picker.input({ prompt = "Name: ", default = session.name }, function(name)
+        if vim.trim(name) ~= "" then
+          call("session_update", { session = session.id, fields = { name = name } })
+          call("workspace_update", { workspace = session.workspace, fields = { name = name } })
+        end
+        again()
+      end)
+    end,
+    delete = function(session)
+      picker.confirm("Delete " .. (session.name or session.id) .. " and its conversation?", function()
+        if #client.sessions_of(session.workspace) > 1 then
+          call("session_delete", { session = session.id })
+        else
+          call("delete", { workspace = session.workspace })
+        end
+        again()
+      end)
+    end,
+  })
+end
+
+open_pinned = show_chats
 
 -- Help and the command palette --------------------------------------------------
 
@@ -994,11 +1049,17 @@ function M.setup()
       if row and (row.agent or row.directory) and key:match("^[ADRxu]$") then
         return vim.notify("Select the parent session to change it.")
       end
+      if row and row.pinned and key:match("^[ar]$") then return vim.notify("Chats have no workspace.") end
       action()
     end, { buffer = dashboard, nowait = true })
   end
-  map("n", function() M.new_session() end)
-  map("gn", function() M.new_session() end)
+  -- On an agent's pinned row, new means a new chat with it.
+  local function new()
+    local row = sidebar.current()
+    if row and sidebar.agent_names[row.pinned] then M.new_chat(row.pinned) else M.new_session() end
+  end
+  map("n", new)
+  map("gn", new)
   map("a", function() M.new_tab() end)
   map("j", function() sidebar.move(1, vim.v.count1) end)
   map("k", function() sidebar.move(-1, vim.v.count1) end)
@@ -1088,5 +1149,6 @@ end
 M._on_state = on_state
 M._show_home = show_home
 M._palette = palette
+M._archive = archive
 
 return M

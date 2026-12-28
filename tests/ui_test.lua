@@ -49,6 +49,16 @@ local function buffer_text(buffer)
 end
 local function transcript() return buffer_text(chat.active().transcript) end
 local function sidebar_text() return buffer_text(sidebar.buffer) end
+-- Put the sidebar cursor on the first row that `test` accepts.
+local function to_row(test)
+  for row = 1, vim.api.nvim_buf_line_count(sidebar.buffer) do
+    if sidebar.rows()[row] and test(sidebar.rows()[row]) then
+      return vim.api.nvim_win_set_cursor(sidebar.window, { row, 0 })
+    end
+  end
+  error("no such row in the sidebar:\n" .. sidebar_text(), 2)
+end
+local function to_heading() to_row(function(row) return row.project end) end
 local function session(id) return client.state.sessions[id] end
 local function type_prompt(text)
   local view = chat.active()
@@ -332,7 +342,7 @@ function T.sidebar_groups_sorts_and_navigates()
   t.match("✓ Friendly greeting ●", text, "done and unread")
   t.match("%? ASK", text)
   vim.api.nvim_set_current_win(sidebar.window)
-  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  to_heading()
   keys("j")
   local row = sidebar.current()
   t.ok(row.workspace)
@@ -879,7 +889,7 @@ function T.actions_on_a_repository_heading_do_not_hit_the_open_session()
   local id = active_id()
   settled(id)
   vim.api.nvim_set_current_win(sidebar.window)
-  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  to_heading()
   t.eq(nil, sidebar.current().workspace)
   keys("A")
   vim.wait(100)
@@ -966,7 +976,7 @@ function T.projects_are_created_listed_when_empty_renamed_and_deleted()
   t.eq("release", workspace.base)
   -- R and D on the heading act on the project.
   vim.api.nvim_set_current_win(sidebar.window)
-  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  to_heading()
   keys("j")
   t.eq(workspace.id, sidebar.current().workspace)
   keys("k")
@@ -982,7 +992,7 @@ function T.projects_are_created_listed_when_empty_renamed_and_deleted()
   client.call("delete", { workspace = workspace.id, force = true })
   client.poll()
   vim.api.nvim_set_current_win(sidebar.window)
-  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  to_heading()
   keys("D")
   keys("y")
   t.wait(function() return client.state.projects[id] == nil end, 3000, "the empty project is deleted")
@@ -1053,7 +1063,7 @@ function T.deleting_a_project_offers_to_delete_its_hidden_archived_workspaces()
   client.call("archive", { workspace = started_session.workspace })
   client.poll()
   vim.api.nvim_set_current_win(sidebar.window)
-  vim.api.nvim_win_set_cursor(sidebar.window, { 1, 0 })
+  to_heading()
   keys("D")
   t.match("1 archived workspace", vim.inspect(vim.api.nvim_win_get_config(0).title), "the question says what goes with it")
   keys("n")
@@ -1424,6 +1434,138 @@ function T.the_logo_lights_up_and_leaves_nothing_behind()
   welcome.light_up(buffer)
   vim.wait(150)
   t.eq({}, motion_marks(buffer), "nothing to light when the logo does not fit")
+end
+
+local function to_pinned(name)
+  vim.api.nvim_set_current_win(sidebar.window)
+  to_row(function(row) return row.pinned == name end)
+end
+local function start_chat(provider, text)
+  local id = client.call("start", { chat = true, provider = provider, text = text }).session
+  client.poll()
+  settled(id)
+  return id
+end
+local function float_text() return buffer_text(vim.api.nvim_get_current_buf()) end
+local function in_float() return vim.api.nvim_win_get_config(0).relative ~= "" end
+
+function T.pinned_chats_come_before_the_projects()
+  local repo = setup()
+  local lines = vim.split(sidebar_text(), "\n")
+  t.match("Dot", lines[1])
+  t.match("ChatGPT", lines[2])
+  t.match("Claude", lines[3])
+  t.match("No sessions yet", sidebar_text(), "the hint for a first session stays")
+  client.call("start", { directory = repo, text = "ECHO task" })
+  client.poll()
+  t.wait(function() return sidebar_text():find("ECHO task", 1, true) end)
+  local found = sidebar_text()
+  t.ok(found:find("Claude", 1, true) < found:find("ECHO task", 1, true))
+  t.ok(not found:find("No sessions yet", 1, true))
+end
+
+function T.a_pinned_row_lists_only_its_own_agents_chats_and_opens_one()
+  setup()
+  local claude = start_chat("claude", "ECHO from claude")
+  local codex = start_chat("codex", "ECHO from codex")
+  t.match("ChatGPT ●", sidebar_text(), "an unread chat marks its row")
+  to_pinned("claude")
+  keys("<CR>")
+  t.ok(in_float(), "the list floats")
+  t.match("Claude chats", vim.inspect(vim.api.nvim_win_get_config(0).title))
+  t.match("New chat.*ECHO from claude", float_text())
+  t.ok(not float_text():find("from codex", 1, true))
+  keys("j<CR>")
+  t.wait(function() return chat.active() and chat.active().id == claude end)
+  to_pinned("codex")
+  keys("<CR>j<CR>")
+  t.wait(function() return chat.active() and chat.active().id == codex end)
+  t.wait(function() return not sidebar_text():find("ChatGPT ●", 1, true) end, 3000, "reading it clears the mark")
+  t.eq({}, client.state.projects)
+end
+
+function T.a_new_chat_starts_from_the_list_and_slash_clear_starts_another()
+  setup({ provider = "claude", model = "opus" })
+  to_pinned("codex")
+  keys("<CR><CR>")
+  t.wait(function() return chat.active() and chat.active().draft end)
+  local draft = chat.active().draft
+  t.eq("codex", draft.provider)
+  t.eq("", draft.model, "a model configured for the other agent is not used")
+  t.ok(not vim.wo[vim.fn.bufwinid(chat.active().transcript)].winbar:find("checkout", 1, true))
+  send("hello")
+  local id = active_id()
+  settled(id)
+  t.eq("codex", session(id).provider)
+  t.eq(true, client.state.workspaces[session(id).workspace].chat)
+  type_prompt("/clear")
+  chat._send(chat.active())
+  t.wait(function() return chat.active().draft end)
+  t.eq("codex", chat.active().draft.provider)
+  t.ok(chat.active().draft.chat)
+  to_pinned("claude")
+  keys("n")
+  t.eq("claude", chat.active().draft.provider)
+  t.eq("opus", chat.active().draft.model, "the configured agent keeps its model")
+end
+
+function T.an_unsent_chat_draft_is_kept_for_its_own_agent()
+  setup()
+  avi.new_chat("claude")
+  type_prompt("half a thought")
+  avi.new_chat("codex")
+  t.eq("codex", chat.active().draft.provider)
+  t.eq("", buffer_text(chat.active().composer))
+end
+
+function T.a_chat_is_renamed_and_deleted_from_the_list()
+  setup()
+  local id = start_chat("claude", "ECHO one")
+  local workspace = session(id).workspace
+  avi.open(id)
+  to_pinned("claude")
+  answer_input("Trip plans")
+  keys("<CR>jR")
+  t.wait(function() return session(id).name == "Trip plans" end)
+  t.wait(function() return in_float() and float_text():find("Trip plans", 1, true) end, 3000, "the list comes back")
+  keys("jD")
+  t.wait(function() return in_float() and vim.inspect(vim.api.nvim_win_get_config(0).title):find("Delete Trip plans", 1, true) end)
+  keys("n")
+  vim.wait(100)
+  t.ok(session(id), "declining keeps the chat")
+  to_pinned("claude")
+  keys("<CR>jD")
+  t.wait(function() return in_float() and vim.inspect(vim.api.nvim_win_get_config(0).title):find("Delete", 1, true) end)
+  keys("y")
+  t.wait(function() return not session(id) and not client.state.workspaces[workspace] end)
+  t.wait(function() return not chat.active() end, 3000, "the open chat closes with it")
+end
+
+function T.archiving_a_chat_deletes_it_after_asking()
+  setup()
+  local id = start_chat("claude", "ECHO one")
+  avi.open(id)
+  chat.focus_composer()
+  vim.cmd.stopinsert()
+  avi._archive()
+  t.match("Delete", vim.inspect(vim.api.nvim_win_get_config(0).title))
+  keys("y")
+  t.wait(function() return not session(id) end)
+end
+
+function T.workspace_keys_do_nothing_on_a_pinned_row()
+  setup()
+  local id = start_chat("claude", "ECHO one")
+  for _, name in ipairs({ "dot", "codex", "claude" }) do
+    for _, key in ipairs({ "a", "d", "s", "p", "A", "D", "R", "u", "x", "r", "b" }) do
+      to_pinned(name)
+      keys(key)
+      vim.wait(20)
+      t.ok(not in_float(), key .. " opened something on " .. name)
+      t.ok(not chat.active(), key .. " opened a chat on " .. name)
+    end
+  end
+  t.ok(session(id))
 end
 
 return T

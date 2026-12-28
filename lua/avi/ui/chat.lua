@@ -310,7 +310,7 @@ local function transcript_header(view, session, workspace, child)
     local git = workspace.git or {}
     local stats = (git.files or 0) > 0 and ("  +" .. git.added .. " −" .. git.deleted) or ""
     parts[#parts + 1] = clip(workspace.branch, 28) .. stats
-  elseif view.draft then
+  elseif view.draft and not view.draft.chat then
     parts[#parts + 1] = view.draft.worktree and ("new worktree from " .. (view.draft.base or "the default branch"))
       or "this checkout"
   end
@@ -1174,7 +1174,7 @@ function M.open_draft(draft, window)
   local old = views.draft
   -- Coming back to an unsent draft for the same place keeps what was typed.
   if old and not old.sent and old.draft.directory == draft.directory and old.draft.project == draft.project
-      and vim.api.nvim_buf_is_valid(old.composer) then
+      and old.draft.chat == draft.chat and vim.api.nvim_buf_is_valid(old.composer) then
     show(old, window)
     return M.focus_composer(true)
   end

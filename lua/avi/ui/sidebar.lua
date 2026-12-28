@@ -1,5 +1,6 @@
--- The session list: projects, their workspaces, and each workspace's
--- sessions, with live status, git, dev server and pull request details.
+-- The session list: the pinned chats, then projects, their workspaces, and
+-- each workspace's sessions, with live status, git, dev server and pull request
+-- details.
 local agents = require("avi.agents")
 local client = require("avi.client")
 local motion = require("avi.ui.motion")
@@ -19,6 +20,14 @@ local looks = {
   preparing = { nil, "AviInfo" }, review = { "◆", "AviAccent" }, merged = { "◆", "AviOk" },
   done = { "✓", "AviOk" }, stopped = { "■", "AviDim" }, idle = { "○", "AviDim" }, archived = { "▫", "AviDim" },
 }
+
+M.agent_names = { codex = "ChatGPT", claude = "Claude" }
+
+-- A status's mark and its colour.
+function M.icon(status)
+  local look = looks[status] or looks.idle
+  return look[1] or (motion.enabled and motion.frame(motion.spinner, 120) or "◌"), look[2]
+end
 
 -- Where work can end up; the workspace's row glows in this colour when it does.
 local outcomes = { needs_input = "AviWarn", failed = "AviError", done = "AviOk", review = "AviOk" }
@@ -73,6 +82,8 @@ local function ago(time)
   return math.floor(seconds / 86400) .. "d"
 end
 
+M.ago = ago
+
 local function recency(workspace, sessions)
   local latest = workspace.created_at or 0
   for _, session in ipairs(sessions) do
@@ -84,6 +95,22 @@ end
 local function truncate(text, width)
   if vim.fn.strdisplaywidth(text) <= width then return text end
   return vim.fn.strcharpart(text, 0, math.max(1, width - 1)) .. "…"
+end
+
+M.truncate = truncate
+
+-- What needs you most among an agent's chats. Old failures that were already
+-- seen do not count, or one would mark the row for good.
+local function chats_status(sessions)
+  local status = "idle"
+  for _, session in ipairs(sessions) do
+    local own = session_status(session)
+    if (own == "needs_input" or own == "active" or own == "failed" and session.unread)
+        and ranks[own] < ranks[status] then
+      status = own
+    end
+  end
+  return status
 end
 
 local function detail_segments(workspace)
@@ -149,7 +176,7 @@ end
 
 local function same(a, b)
   return a and b and a.workspace == b.workspace and a.session == b.session and a.project == b.project
-    and a.agent == b.agent and a.directory == b.directory
+    and a.agent == b.agent and a.directory == b.directory and a.pinned == b.pinned
 end
 
 function M.select_agent(id)
@@ -193,10 +220,7 @@ function M.draw(prefer)
   local function mark(line, col_start, col_end, group)
     marks[#marks + 1] = { line, col_start, col_end, group }
   end
-  local function icon_for(status)
-    local look = looks[status] or looks.idle
-    return look[1] or (motion.enabled and motion.frame(motion.spinner, 120) or "◌"), look[2]
-  end
+  local icon_for = M.icon
   local function agent_rows(session, indent)
     local list = session.delegates
     if not list or #list == 0 then return end
@@ -225,6 +249,43 @@ function M.draw(prefer)
       end
     end
   end
+  -- One line: a mark, the name, whether something is unread, and the time at
+  -- the right edge. Returns its row.
+  local function titled_row(icon, group, name, unread, time)
+    local dot = unread and " ●" or ""
+    local name_width = columns - 4 - vim.fn.strdisplaywidth(time) - vim.fn.strdisplaywidth(dot) - 2
+    name = truncate(name, math.max(6, name_width))
+    local text = " " .. icon .. " " .. name .. dot
+    local padding = math.max(1, columns - 1 - vim.fn.strdisplaywidth(text) - vim.fn.strdisplaywidth(time))
+    lines[#lines + 1] = text .. string.rep(" ", padding) .. time
+    local row = #lines
+    mark(row, 1, 1 + #icon, group)
+    if unread then
+      mark(row, 2 + #icon, 2 + #icon + #name, "AviBold")
+      mark(row, 2 + #icon + #name, 2 + #icon + #name + #dot, "AviUnread")
+    end
+    mark(row, #text, -1, "AviDim")
+    return row
+  end
+  local open_session = state.sessions[M.selected or ""]
+  local open_chat = open_session and (state.workspaces[open_session.workspace] or {}).chat and open_session.provider
+  for _, name in ipairs({ "dot", "codex", "claude" }) do
+    local row
+    if name == "dot" then
+      row = titled_row("◇", "AviAccent", "Dot", false, "")
+    else
+      local sessions = client.chats(name)
+      local unread = false
+      for _, session in ipairs(sessions) do unread = unread or session.unread == true end
+      local icon, group = icon_for(chats_status(sessions))
+      row = titled_row(icon, group, M.agent_names[name], unread, sessions[1] and ago(client.latest(sessions[1])) or "")
+    end
+    rows[row] = { pinned = name }
+    if name == M.selected or name == open_chat then
+      selected_row = row
+      if prefer and prefer == M.selected then cursor_row = row end
+    end
+  end
   for _, project in ipairs(order) do
     local key = project.dir
     if #lines > 0 then lines[#lines + 1] = "" end
@@ -245,25 +306,13 @@ function M.draw(prefer)
       for _, session in ipairs(sessions) do unread = unread or session.unread == true end
       local icon, group = icon_for(entry.status)
       local time = ago(entry.recency)
-      local dot = unread and " ●" or ""
-      local name_width = columns - 4 - vim.fn.strdisplaywidth(time) - vim.fn.strdisplaywidth(dot) - 2
-      local name = truncate(workspace.name or workspace.id, math.max(6, name_width))
-      local text = " " .. icon .. " " .. name .. dot
-      local padding = math.max(1, columns - 1 - vim.fn.strdisplaywidth(text) - vim.fn.strdisplaywidth(time))
-      lines[#lines + 1] = text .. string.rep(" ", padding) .. time
-      local row = #lines
+      local row = titled_row(icon, group, workspace.name or workspace.id, unread, time)
       local first = sessions[1]
       rows[row] = {
         workspace = workspace.id, session = #sessions == 1 and first.id or nil, repository = key, project = project.id,
       }
-      mark(row, 1, 1 + #icon, group)
       local glow = motion.glow(workspace.id)
       glowing[row] = glow
-      if unread then
-        mark(row, 2 + #icon, 2 + #icon + #name, "AviBold")
-        mark(row, 2 + #icon + #name, 2 + #icon + #name + #dot, "AviUnread")
-      end
-      mark(row, #text, -1, "AviDim")
       local is_selected = false
       for _, session in ipairs(sessions) do is_selected = is_selected or session.id == M.selected end
       if is_selected and #sessions == 1 then selected_row = row end
@@ -306,9 +355,11 @@ function M.draw(prefer)
       end
     end
   end
-  if #lines == 0 then
-    lines = { "", "  No sessions yet", "", "  n   New session", "  N   New project", "  ?   Help" }
-    marks = { { 2, 0, -1, "AviDim" }, { 4, 0, -1, "AviDim" }, { 5, 0, -1, "AviDim" }, { 6, 0, -1, "AviDim" } }
+  if #order == 0 then
+    for _, line in ipairs({ "", "  No sessions yet", "", "  n   New session", "  N   New project", "  ?   Help" }) do
+      lines[#lines + 1] = line
+      mark(#lines, 0, -1, "AviDim")
+    end
   end
   vim.bo[M.buffer].modifiable = true
   vim.api.nvim_buf_set_lines(M.buffer, 0, -1, false, lines)
