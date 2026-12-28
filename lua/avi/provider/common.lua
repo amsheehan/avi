@@ -9,6 +9,7 @@
 --   resolved(id)                a request was withdrawn by the agent
 --   session(patch)              session fields changed (tool_session_id, title, usage…)
 --   done(result)                the turn ended: { status = done|failed|interrupted, error }
+--   suggestion(text)            after done: a guess at the user's next prompt
 local M = {}
 
 M.title_instruction = table.concat({

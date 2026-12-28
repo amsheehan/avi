@@ -76,7 +76,14 @@ def finish(text="", error=False):
          "result": text, "session_id": session, "total_cost_usd": 0.01,
          "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 1},
          "modelUsage": {"fake": {"contextWindow": 200000}}})
+    suggest = arg("--prompt-suggestions") == "true" and "SUGGEST" in prompt
+    if suggest and "SUGGESTLATE" not in prompt:
+        time.sleep(0.1)
+        out({"type": "prompt_suggestion", "suggestion": "write tests for it", "session_id": session})
     sys.stdin.readline()  # exits when stdin closes
+    if "SUGGESTLATE" in prompt:
+        out({"type": "prompt_suggestion", "suggestion": "too late", "session_id": session})
+    open(os.path.join(store, "exited"), "a").write("1")
     sys.exit(0)
 
 if "HOLD" in prompt:
@@ -107,6 +114,16 @@ elif "TODONL" in prompt:
             sys.exit(0)
 elif "TITLEDOC" in prompt:
     say("The `<avi-title>` tag names a session. Put it first in a reply.")
+    finish()
+elif "BACKGROUND" in prompt:
+    # A background task outlives the result, and its end starts another turn.
+    out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "b1"}]})
+    say("Started it")
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": session})
+    sys.stdin.readline()
+    time.sleep(0.3)
+    out({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+    say("It finished")
     finish()
 elif "TRAILING" in prompt:
     say("Use the comparison a <")

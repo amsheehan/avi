@@ -5,6 +5,8 @@ local common = require("avi.provider.common")
 local M = {}
 M.__index = M
 
+M.suggestion_ms = 15000 -- how long to wait for a suggested prompt after a turn
+
 local permission_modes = { ask = "default", edits = "acceptEdits", auto = "bypassPermissions" }
 local image_types = { png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp" }
 
@@ -19,6 +21,7 @@ function M.argv(session)
     "--permission-mode", session.mode == "plan" and "plan" or permission_modes[session.permission] or "acceptEdits",
     "--append-system-prompt", session.instructions or common.title_instruction,
   }
+  if session.suggestions then vim.list_extend(argv, { "--prompt-suggestions", "true" }) end
   if session.autosave == "commit" or session.autosave == "push" then
     -- Saving work must not raise an approval prompt on every turn.
     vim.list_extend(argv, { "--allowed-tools", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)" })
@@ -231,6 +234,8 @@ function M:handle(message)
   if kind == "system" then
     if message.subtype == "init" and message.session_id then
       self.hooks.session({ tool_session_id = message.session_id })
+    elseif message.subtype == "background_tasks_changed" then
+      self.background = #(message.tasks or {}) > 0
     end
   elseif kind == "stream_event" then
     local parent = message.parent_tool_use_id
@@ -275,9 +280,42 @@ function M:handle(message)
     else
       self.result = { status = "done" }
     end
-    -- Closing stdin lets the process exit; on_exit reports the turn.
+    if self.session.suggestions and self.result.status == "done" and not self.background then return self:linger() end
+    -- Closing stdin lets the process exit; on_exit reports the turn. With
+    -- background tasks that is after they end and the agent has reacted.
     pcall(vim.fn.chanclose, self.job, "stdin")
   end
+end
+
+-- The turn is over, but a suggested prompt comes only after its result and
+-- only while stdin is open; when there is none, nothing says so. The process
+-- is kept for it a little longer, no longer counting as the running turn.
+function M:linger()
+  local job = self.job
+  self.lingering = job
+  vim.defer_fn(function() self:release(job) end, M.suggestion_ms)
+  self:finish(self.result)
+end
+
+-- Let a lingering process exit.
+function M:release(job)
+  if not job or self.lingering ~= job then return end
+  self.lingering = nil
+  pcall(vim.fn.chanclose, job, "stdin")
+end
+
+function M:finish(result)
+  self.job = nil
+  for id in pairs(self.requests) do self.hooks.resolved(id) end
+  self.requests = {}
+  for _, item in pairs(self.tools) do
+    if item.status == "running" then
+      item.status = "error"
+      self.hooks.item(item)
+    end
+  end
+  self.tools = {}
+  self.hooks.done(result)
 end
 
 function M:send(input)
@@ -285,16 +323,27 @@ function M:send(input)
   local session = self.session
   local argv = M.argv(session)
   if vim.fn.executable(argv[1]) ~= 1 then return false, "Claude Code is not installed (`claude` not found)." end
+  self:release(self.lingering)
   self.result, self.interrupted, self.counts, self.filters, self.streams = nil, false, {}, {}, nil
+  self.background = false
   local stderr = {}
   if vim.fn.isdirectory(session.cwd or "") ~= 1 then
     return false, "The session's directory no longer exists: " .. tostring(session.cwd)
   end
-  local spawned, job = pcall(vim.fn.jobstart, argv, {
+  local spawned, job
+  spawned, job = pcall(vim.fn.jobstart, argv, {
     cwd = session.cwd,
     on_stdout = common.line_reader(function(line)
       local ok, message = pcall(vim.json.decode, line)
       if ok and type(message) == "table" then
+        if job ~= self.job then
+          -- This process's turn is over: all it has left to say is a suggestion.
+          if job == self.lingering and message.type == "prompt_suggestion" then
+            self:release(job)
+            self.hooks.suggestion(message.suggestion)
+          end
+          return
+        end
         local handled, err = xpcall(function() self:handle(message) end, debug.traceback)
         if not handled then self.hooks.item({ type = "notice", level = "error", text = "avi: " .. err }) end
       end
@@ -308,16 +357,7 @@ function M:send(input)
       end
     end,
     on_exit = function(_, code)
-      self.job = nil
-      for id in pairs(self.requests) do self.hooks.resolved(id) end
-      self.requests = {}
-      for _, item in pairs(self.tools) do
-        if item.status == "running" then
-          item.status = "error"
-          self.hooks.item(item)
-        end
-      end
-      self.tools = {}
+      if job ~= self.job then return end
       local result = self.result
       if not result then
         local text = table.concat(stderr, "\n")
@@ -331,7 +371,7 @@ function M:send(input)
           end
         end
       end
-      self.hooks.done(result)
+      self:finish(result)
     end,
   })
   if not spawned or job <= 0 then return false, "Could not start Claude Code." end
@@ -362,6 +402,10 @@ function M:busy()
 end
 
 function M:close()
+  if self.lingering then
+    vim.fn.jobstop(self.lingering)
+    self.lingering = nil
+  end
   if self.job then
     self.interrupted = true
     vim.fn.jobstop(self.job)

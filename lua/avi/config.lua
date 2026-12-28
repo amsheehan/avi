@@ -16,6 +16,7 @@ M.defaults = {
   max_dev_servers = 3,      -- the least recently used server stops beyond this
   copy = { ".env", ".env.*" }, -- git-ignored files copied into new worktrees
   autosave = "commit",      -- worktree sessions save their work: commit | push | off
+  suggestions = true,       -- suggest the next prompt after a turn
   auto_archive_merged = true,
   notify = true,
   animations = true,        -- read from the user's own file only: the UI is shared by every repository
