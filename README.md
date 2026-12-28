@@ -518,5 +518,7 @@ optional.
 unset; set them to `false` to turn them off. `sound` is off when unset; it
 names a macOS sound from `/System/Library/Sounds`, played when a session you
 are not looking at needs an approval, an answer or a plan review. `"animations": false` keeps
-everything still; it is read from your own file only, when avi starts. Sessions, transcripts, logs and
+everything still; it is read from your own file only, when avi starts. On macOS,
+notifications come from a small aVi app that avi makes the first time; allow it
+when macOS asks. Clicking one brings your terminal to the front. Sessions, transcripts, logs and
 worktrees live under `~/.local/state/nvim/avi` (`AVI_STATE_DIR` overrides it).
