@@ -174,6 +174,12 @@ is deleted with its worktree only when avi created it and it has no commits
 of its own. Commits left on a detached HEAD are kept on a branch named
 `avi/<slug>-rescued-<commit>`.
 
+"Worktrees" in the command palette lists every worktree avi made, with the
+workspace it belongs to. Leftovers, marked `!`, have no active workspace, for
+example because cleaning up after an archive failed; they come first, with
+their size, and `D` deletes one after asking. Branches are kept or deleted as
+above. Worktrees made by other tools are not listed.
+
 ## The conversation
 
 The prompt that started the session is pinned to the top of the
@@ -213,6 +219,7 @@ still belong to the main session.
 | `gA`, `]a` / `[a`, `q` | Pick an agent, next / previous agent, return to the parent. |
 | `]]` / `[[` | Next / previous prompt. |
 | `gq` (Visual) | Quote the selection into the composer. |
+| `y` (Visual) | Copy the selection to the clipboard. This works in every pane; deleting text leaves the clipboard alone. |
 | `gy` | Copy the message. |
 | `gF` | Fork: a new workspace branched from this workspace's current commit, with the conversation up to this message. |
 | `ga` / `gI` | Answer the pending request / interrupt. |

@@ -20,6 +20,7 @@ local sidebyside = require("avi.ui.sidebyside")
 local terminal = require("avi.ui.terminal")
 local tmux = require("avi.tmux")
 local welcome = require("avi.ui.welcome")
+local worktrees = require("avi.ui.worktrees")
 local util = require("avi.util")
 
 local function launch_directory()
@@ -874,6 +875,8 @@ local function choose_session()
   })
 end
 
+M.worktrees = worktrees.open
+
 local function palette()
   local items = {
     { "New session", function() M.new_session() end },
@@ -914,6 +917,7 @@ local function palette()
       sidebar.show_archived = not sidebar.show_archived
       sidebar.draw()
     end },
+    { "Worktrees: list all, delete leftovers", M.worktrees },
     { "Focus sidebar", focus_sidebar },
     { "Help", help },
     { "Quit avi (work keeps running)", quit },
@@ -1164,6 +1168,13 @@ function M.setup()
     on_state()
   end })
   vim.api.nvim_create_autocmd("FocusLost", { callback = function() focused = false end })
+  -- Unlike 'clipboard', this leaves the clipboard alone when text is deleted.
+  vim.api.nvim_create_autocmd("TextYankPost", { callback = function()
+    local event = vim.v.event
+    if event.operator == "y" and event.regname == "" then
+      pcall(vim.fn.setreg, "+", event.regcontents, event.regtype)
+    end
+  end })
   vim.api.nvim_create_autocmd("VimResized", { callback = function()
     sidebar.draw()
     draw_home()
