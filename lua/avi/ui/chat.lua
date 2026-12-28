@@ -321,9 +321,9 @@ local function headers(view)
       status = paint("AviWarn", (request.kind == "approval" and "Approval needed" or request.kind == "plan" and "Plan review"
         or "Question") .. " (<Leader>a)")
     elseif session.agent == "active" then
-      status = paint("AviInfo", "Working") .. paint("AviDim", " · Enter queues · <Leader>Enter steers")
+      status = paint("AviInfo", "Working")
     elseif workspace and workspace.status == "preparing" then
-      status = paint("AviInfo", "Preparing") .. paint("AviDim", " · Enter queues")
+      status = paint("AviInfo", "Preparing")
     else
       status = paint("AviDim", "Enter sends")
     end
@@ -345,8 +345,7 @@ local function headers(view)
       local width = vim.api.nvim_win_get_width(composer_window)
       local label = "Reply to main"
       if width >= 58 then label = label .. " · " .. vim.fn.strcharpart(session.name, 0, math.floor(width / 3)) end
-      local action = request and status or paint("AviDim", session.agent == "active" and "Enter queues" or "Enter sends")
-      parts = { paint("AviWarn", label) .. "%<", action }
+      parts = { paint("AviWarn", label) .. "%<", status }
     end
     if #view.attachments > 0 then parts[#parts + 1] = paint("AviAccent", #view.attachments .. " attached") end
     if session.queue and #session.queue > 0 then parts[#parts + 1] = paint("AviAccent", #session.queue .. " queued") end

@@ -30,6 +30,7 @@ local function setup(settings)
   local repo = t.repo({ ["src/app.lua"] = "local a = 1\nreturn a\n" })
   vim.env.AVI_WORKSPACE = repo
   if started then
+    vim.cmd("silent! fclose!") -- :only fails from inside a float
     vim.cmd("silent! only!")
     for _, buffer in ipairs(vim.api.nvim_list_bufs()) do pcall(vim.api.nvim_buf_delete, buffer, { force = true }) end
     for name in pairs(package.loaded) do
@@ -157,7 +158,7 @@ function T.delegated_work_is_live_navigable_and_scoped()
   t.match("Reviewing now", transcript())
   t.ok(not transcript():find("Testing now"))
   t.eq(nil, chat._pin())
-  t.match("Reply to main", vim.wo[composer].winbar)
+  t.match("Reply to main.*Working", vim.wo[composer].winbar)
   t.eq(chat.active().agent, sidebar.current().agent)
   vim.api.nvim_win_set_cursor(window, { 1, 0 })
   vim.fn.search("Check types")
@@ -349,6 +350,22 @@ function T.sidebar_groups_sorts_and_navigates()
   t.match("└ ✓ ECHO tab", sidebar_text())
 end
 
+-- Open the changes float and put the cursor of its diff on a line of `path`.
+local function diff_cursor(view, path, text)
+  for index, file in ipairs(view.files) do
+    if file.path == path then vim.api.nvim_win_set_cursor(view.tree_window, { view.file_rows[index], 0 }) end
+  end
+  vim.api.nvim_exec_autocmds("CursorMoved", { buffer = view.tree_buffer })
+  vim.api.nvim_set_current_win(view.diff_window)
+  for index, line in ipairs(vim.api.nvim_buf_get_lines(view.diff_buffer, 0, -1, false)) do
+    if line == text then
+      vim.api.nvim_win_set_cursor(view.diff_window, { index, 0 })
+      return index
+    end
+  end
+  error("no line " .. text .. " in the diff of " .. path)
+end
+
 function T.changes_view_lists_files_and_drives_git()
   setup()
   avi.new_session()
@@ -358,31 +375,109 @@ function T.changes_view_lists_files_and_drives_git()
   local workspace = client.state.workspaces[session(id).workspace]
   t.write(workspace.dir .. "/src/app.lua", "local a = 2\nreturn a\n")
   t.write(workspace.dir .. "/notes.txt", "note\n")
+  local origin = vim.api.nvim_get_current_win()
   avi.changes()
   local view = changes._views[workspace.id]
-  local text = buffer_text(view.buffer)
+  local text = buffer_text(view.tree_buffer)
   t.match("avi/" .. workspace.slug, text)
   t.match("→  main", text)
   t.match("3 files  %+3 −1", text)
-  t.match("A  feature.txt", text)
-  t.match("M  src/app.lua", text)
-  t.match("A  notes.txt", text)
-  t.match("%+local a = 2", text)
-  -- Enter on a diff line opens the file at that line.
-  local window = vim.fn.bufwinid(view.buffer)
-  for index, line in ipairs(vim.api.nvim_buf_get_lines(view.buffer, 0, -1, false)) do
-    if line == "+local a = 2" then vim.api.nvim_win_set_cursor(window, { index, 0 }) end
-  end
-  local path, line = changes.locate(view, vim.api.nvim_win_get_cursor(window)[1])
-  t.eq("src/app.lua", path)
-  t.eq(1, line)
+  t.match("\n src/\n   M app.lua +%+1 −1\n A feature.txt +%+1 −0\n A notes.txt", text)
+  t.eq("local a = 1\nlocal a = 2\nreturn a", buffer_text(view.diff_buffer), "the first file's code, without diff markers")
+  keys("j")
+  t.eq("feature", buffer_text(view.diff_buffer), "moving in the tree changes the diff")
+  keys("]f")
+  t.eq("note", buffer_text(view.diff_buffer))
+  local row = diff_cursor(view, "src/app.lua", "local a = 2")
+  t.eq({ "src/app.lua", 1 }, { changes.locate(view, row) })
   keys("b")
-  text = buffer_text(view.buffer)
+  text = buffer_text(view.tree_buffer)
   t.match("2 files", text)
   t.match("uncommitted changes", text)
   t.ok(not text:find("feature.txt", 1, true))
   keys("q")
-  t.eq(chat.active().transcript, vim.api.nvim_win_get_buf(window), "q returns to the conversation")
+  t.eq(origin, vim.api.nvim_get_current_win(), "q returns to where you were")
+  t.eq(nil, view.tree_window)
+  -- Enter on a diff line opens the file at that line.
+  avi.changes()
+  diff_cursor(view, "src/app.lua", "return a")
+  keys("<CR>")
+  t.match("src/app.lua$", vim.api.nvim_buf_get_name(0))
+  t.eq(2, vim.api.nvim_win_get_cursor(0)[1])
+  t.eq(nil, view.tree_window, "opening a file closes the float")
+end
+
+function T.changes_float_closes_when_focus_leaves_but_not_for_a_picker()
+  setup()
+  avi.new_session()
+  send("COMMIT")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  avi.changes()
+  local view = changes._views[workspace.id]
+  keys("p")
+  vim.wait(50)
+  t.match("Ask the agent", buffer_text(vim.api.nvim_get_current_buf()))
+  keys("q")
+  vim.wait(50)
+  t.eq(view.tree_window, vim.api.nvim_get_current_win(), "a picker gives focus back to the float")
+  vim.api.nvim_set_current_win(sidebar.window)
+  t.wait(function() return view.tree_window == nil end, 1000, "the float stayed open")
+  t.eq(sidebar.window, vim.api.nvim_get_current_win())
+  avi.changes()
+  vim.api.nvim_win_close(view.diff_window, true)
+  t.wait(function() return view.tree_window == nil end, 1000, "one pane was left behind")
+end
+
+function T.changes_view_shows_renames_binaries_and_an_empty_result()
+  setup()
+  avi.new_session()
+  send("COMMIT")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  local long = string.rep("line\n", 20)
+  t.write(workspace.dir .. "/a [1].txt", long)
+  t.sh(workspace.dir, "git add -A && git commit -q -m y")
+  t.sh(workspace.dir, "git mv 'a [1].txt' b.txt")
+  t.write(workspace.dir .. "/b.txt", long .. "more\n")
+  t.write(workspace.dir .. "/c.bin", "a\0b")
+  avi.changes()
+  local view = changes._views[workspace.id]
+  keys("b")
+  t.eq("b.txt", view.files[1].path)
+  t.eq("a [1].txt", view.files[1].from)
+  t.eq("line\nline\nline\nmore", buffer_text(view.diff_buffer):gsub("^\n", ""), "only what changed since the rename")
+  keys("j")
+  t.eq("Binary file, not shown", view.rows[1].label)
+  keys("t")
+  t.eq("Binary file, not shown", view.rows[1].label, "side by side there is nothing to lay out either")
+  keys("t")
+  t.sh(workspace.dir, "git add -A && git commit -q -m z && git mv b.txt d.txt")
+  keys("r")
+  t.eq("Renamed from b.txt, content unchanged", view.rows[1].label)
+  t.sh(workspace.dir, "git commit -q -m r")
+  keys("r")
+  t.match("No changes", buffer_text(view.tree_buffer))
+  t.eq("No changes.", view.rows[1].label)
+  keys("jk]fex") -- nothing is selected, so nothing happens
+  t.ok(view.tree_window)
+end
+
+function T.unified_diff_groups_removed_before_added_lines_and_numbers_them()
+  local unified, sidebyside = require("avi.ui.unified"), require("avi.ui.sidebyside")
+  local lines, rows = unified.lines(sidebyside.parse({
+    "diff --git a/a.txt b/a.txt", "--- a/a.txt", "+++ b/a.txt",
+    "@@ -3,4 +3,5 @@ function x()", " keep", "-old one", "-old two", "+new one", "+new two", "+new three", " tail",
+    "@@ -20,2 +21,1 @@", " a", "-gone",
+  }), { path = "a.txt" })
+  t.eq({ "", "keep", "old one", "old two", "new one", "new two", "new three", "tail", "", "a", "gone" }, lines)
+  t.eq("⋯ function x()", rows[1].label)
+  local numbers = {}
+  for index, row in ipairs(rows) do numbers[index] = { row.old or 0, row.new or 0, row.target } end
+  t.eq({ { 0, 0, 3 }, { 3, 3, 3 }, { 4, 0, 4 }, { 5, 0, 4 }, { 0, 4, 4 }, { 0, 5, 5 }, { 0, 6, 6 }, { 6, 7, 7 },
+    { 0, 0, 21 }, { 20, 21, 21 }, { 21, 0, 22 } }, numbers)
 end
 
 function T.quoting_a_diff_puts_it_in_the_composer()
@@ -392,15 +487,22 @@ function T.quoting_a_diff_puts_it_in_the_composer()
   local id = active_id()
   settled(id)
   local workspace = client.state.workspaces[session(id).workspace]
+  t.write(workspace.dir .. "/src/app.lua", "local a = 2\nreturn a\n")
   avi.changes()
   local view = changes._views[workspace.id]
-  local window = vim.fn.bufwinid(view.buffer)
-  for index, line in ipairs(vim.api.nvim_buf_get_lines(view.buffer, 0, -1, false)) do
-    if line == "+feature" then vim.api.nvim_win_set_cursor(window, { index, 0 }) end
-  end
-  keys("Vgq")
+  diff_cursor(view, "src/app.lua", "local a = 1")
+  keys("Vjgq")
   local composer = buffer_text(chat.active().composer)
-  t.match("feature.txt:1\n> %+feature", composer)
+  t.match("src/app.lua:1\n> %-local a = 1\n> %+local a = 2\n", composer)
+  vim.wait(50)
+  t.eq(chat.active().composer, vim.api.nvim_get_current_buf(), "the composer keeps the focus")
+  -- Side by side both versions share a row.
+  vim.api.nvim_buf_set_lines(chat.active().composer, 0, -1, false, {})
+  vim.cmd.stopinsert()
+  avi.changes()
+  keys("t<Tab>G")
+  keys("kVgq")
+  t.match("src/app.lua:1\n> %-local a = 1\n> %+local a = 2\n", buffer_text(chat.active().composer))
 end
 
 function T.reopening_shows_the_saved_conversation()
@@ -554,7 +656,7 @@ function T.queue_picker_does_not_resurrect_a_message_that_was_already_sent()
   t.eq({}, session(id).queue, "nothing may come back")
 end
 
-function T.diff_rows_locate_non_ascii_files_and_hunk_headers()
+function T.diff_rows_locate_non_ascii_files()
   setup()
   avi.new_session()
   send("COMMIT")
@@ -565,14 +667,7 @@ function T.diff_rows_locate_non_ascii_files_and_hunk_headers()
   t.sh(workspace.dir, "git add -A && git commit -q -m y")
   avi.changes()
   local view = changes._views[workspace.id]
-  local found, hunk
-  for index, line in ipairs(vim.api.nvim_buf_get_lines(view.buffer, 0, -1, false)) do
-    if line == "+one" then found, hunk = index, index - 1 end
-  end
-  t.eq("zoë.txt", (changes.locate(view, found)))
-  local path, line = changes.locate(view, hunk)
-  t.eq("zoë.txt", path)
-  t.eq(1, line)
+  t.eq({ "zoë.txt", 1 }, { changes.locate(view, diff_cursor(view, "zoë.txt", "one")) })
 end
 
 function T.changes_header_is_fresh_after_refresh()
@@ -585,11 +680,11 @@ function T.changes_header_is_fresh_after_refresh()
   t.wait(function() return (client.state.workspaces[workspace.id].git or {}).ahead == 1 end)
   avi.changes()
   local view = changes._views[workspace.id]
-  t.match("↑1 ↓0", buffer_text(view.buffer))
+  t.match("↑1 ↓0", buffer_text(view.tree_buffer))
   t.write(workspace.dir .. "/more.txt", "more\n")
   t.sh(workspace.dir, "git add -A && git commit -q -m more")
   keys("r")
-  t.wait(function() return buffer_text(view.buffer):find("↑2 ↓0", 1, true) end, 3000, "the header never caught up")
+  t.wait(function() return buffer_text(view.tree_buffer):find("↑2 ↓0", 1, true) end, 3000, "the header never caught up")
 end
 
 function T.transcript_shows_the_whole_request_when_it_arrives()
@@ -1090,7 +1185,7 @@ function T.the_first_prompt_is_pinned_to_the_top_of_the_transcript()
   local window = chat.windows()
   t.eq(vim.fn.screenpos(window, vim.fn.line("w0", window), 1).row, vim.fn.win_screenpos(chat._pin_window())[1],
     "the pin sits on the first line under the header")
-  avi.changes()
+  avi.edit(vim.env.AVI_WORKSPACE .. "/src/app.lua")
   t.wait(function() return chat._pin() == nil end, 3000, "it is hidden while another view covers the transcript")
   chat.restore()
   t.wait(function() return chat._pin() end, 3000, "and comes back with the conversation")

@@ -6,10 +6,18 @@ function M.setup_highlights()
   local light = vim.o.background == "light"
   vim.api.nvim_set_hl(0, "AviDiffAdd", { bg = light and "#dafbe1" or "#12261e", default = true })
   vim.api.nvim_set_hl(0, "AviDiffDel", { bg = light and "#ffebe9" or "#2d1619", default = true })
+  -- The gutter of a changed line in the unified layout.
+  for name, sign in pairs({ AviDiffAdd = "AviAdd", AviDiffDel = "AviDel" }) do
+    vim.api.nvim_set_hl(0, name .. "Gutter", {
+      fg = vim.api.nvim_get_hl(0, { name = sign, link = false }).fg,
+      bg = vim.api.nvim_get_hl(0, { name = name, link = false }).bg, default = true,
+    })
+  end
   vim.api.nvim_set_hl(0, "AviDiffFile", { bold = true, bg = light and "#f6f8fa" or "#1c2128", default = true })
 end
 
--- Files of a unified diff: { path, added, deleted, note, hunks = { { header, rows } } }.
+-- Files of a unified diff: { path, added, deleted, note, hunks = { { header, start, rows } } }.
+-- `start` is the hunk's first line in the new file.
 -- A row is { old number, old text, new number, new text, changed = true or nil };
 -- a missing side is nil.
 function M.parse(diff)
@@ -25,7 +33,7 @@ function M.parse(diff)
     elseif vim.startswith(line, "@@") then
       local old_start, new_start, rest = line:match("^@@ %-(%d+)[,%d]* %+(%d+)[,%d]* @@ ?(.*)$")
       old, new = tonumber(old_start) or 0, tonumber(new_start) or 0
-      hunk = { header = rest or "", rows = {} }
+      hunk = { header = rest or "", start = new, rows = {} }
       file.hunks[#file.hunks + 1], removed = hunk, {}
     elseif not hunk then
       if vim.startswith(line, "Binary files") then file.note = "Binary file, not shown" end
@@ -65,10 +73,12 @@ local function fit(text, width)
   return text .. string.rep(" ", width - vim.fn.strdisplaywidth(text))
 end
 
--- Lines and highlights for a window `width` cells wide.
--- Returns lines, marks = { { line, col_start, col_end, group } } (0-based, end -1 for the whole line).
-function M.render(diff, width)
-  local lines, marks = {}, {}
+-- Lines and highlights for a window `width` cells wide. `untitled` leaves out
+-- the line that names each file.
+-- Returns lines, marks = { { line, col_start, col_end, group } } (0-based, end -1 for the whole line)
+-- and rows: line number -> { target = line in the new file, quote = diff lines shown there }.
+function M.render(diff, width, untitled)
+  local lines, marks, rows = {}, {}, {}
   local function add(text, group)
     lines[#lines + 1] = text
     if group then marks[#marks + 1] = { #lines - 1, 0, -1, group } end
@@ -89,18 +99,29 @@ function M.render(diff, width)
   end
   for index, file in ipairs(files) do
     if index > 1 then add("") end
-    add(" " .. file.path .. "   +" .. file.added .. " −" .. file.deleted, "AviDiffFile")
-    local stats = #" " + #file.path + 3
-    marks[#marks + 1] = { #lines - 1, stats, stats + #("+" .. file.added), "AviAdd" }
-    marks[#marks + 1] = { #lines - 1, stats + #("+" .. file.added) + 1, -1, "AviDel" }
+    if not untitled then
+      add(" " .. file.path .. "   +" .. file.added .. " −" .. file.deleted, "AviDiffFile")
+      local stats = #" " + #file.path + 3
+      marks[#marks + 1] = { #lines - 1, stats, stats + #("+" .. file.added), "AviAdd" }
+      marks[#marks + 1] = { #lines - 1, stats + #("+" .. file.added) + 1, -1, "AviDel" }
+    end
     if file.note then add(" " .. file.note, "AviDim") end
     for _, hunk in ipairs(file.hunks) do
       add(string.rep(" ", digits + 1) .. "⋯ " .. hunk.header, "AviDim")
+      local target = hunk.start
+      rows[#lines] = { target = target, quote = {} }
       for _, row in ipairs(hunk.rows) do
         local changed = row.changed
         local left = side(row[1], row[2], changed and "-" or " ")
         local right = side(row[3], row[4], changed and "+" or " ")
         lines[#lines + 1] = left .. "│" .. right
+        target = row[3] or target
+        local quote = {}
+        if changed and row[2] then quote[1] = "-" .. row[2] end
+        if changed and row[4] then quote[#quote + 1] = "+" .. row[4] end
+        if not changed then quote[1] = " " .. row[2] end
+        rows[#lines] = { target = target, changed = changed, quote = quote }
+        if row[3] then target = target + 1 end
         local line, start = #lines - 1, #left + #"│"
         marks[#marks + 1] = { line, 0, digits, "AviDim" }
         marks[#marks + 1] = { line, #left, start, "AviDim" }
@@ -116,7 +137,7 @@ function M.render(diff, width)
       end
     end
   end
-  return lines, marks
+  return lines, marks, rows
 end
 
 return M
