@@ -109,9 +109,22 @@ local function nearness(left, top, width, height)
   return d
 end
 
+-- Add bytes first to last of a row to the runs, joining them to the run they
+-- follow if that has the same ink.
+local function extend(runs, row, first, last, ink)
+  local run = runs[#runs]
+  if run and run[1] == row and run[3] == first and run[4] == ink then
+    run[3] = last
+  else
+    runs[#runs + 1] = { row, first, last, ink }
+  end
+end
+
 -- `lines` strings of `columns` characters showing the dither at `progress` (0 is
 -- nothing, 1 is the solid mosaic) with the zoom where it is at `time`, and the
--- ink of each run as { row, start_byte, end_byte, group }.
+-- ink of each run as { row, start_byte, end_byte, group }. Last come the runs
+-- of flat cells alone, which the characters do not tell apart where a block is
+-- two cells wide.
 function M.frame(columns, lines, progress, time)
   time = time or progress
   local bias = -1 + 2 * progress * progress * (3 - 2 * progress) -- Threshold Bias
@@ -130,9 +143,9 @@ function M.frame(columns, lines, progress, time)
   for py = 0, 4 * lines - 1 do ys[py] = math.floor(((py + 0.5) / 4 - oy) / s) end
 
   local full = block()
-  local text, marks = {}, {}
+  local text, marks, flats = {}, {}, {}
   for line = 0, lines - 1 do
-    local row, byte, run = {}, 0, nil
+    local row, byte = {}, 0
     for cell = 0, columns - 1, 2 do
       local last = math.min(cell + 1, columns - 1)
       local masks, under, met, on = {}, { 0, 0, 0 }, {}, 0
@@ -172,20 +185,14 @@ function M.frame(columns, lines, progress, time)
       for _, mask in ipairs(masks) do
         local character = solid and full or braille[mask] or " "
         row[#row + 1] = character
-        if character == " " then
-          run = nil
-        elseif run and run[4] == ink then
-          run[3] = byte + #character
-        else
-          run = { line, byte, byte + #character, ink }
-          marks[#marks + 1] = run
-        end
+        if character ~= " " then extend(marks, line, byte, byte + #character, ink) end
+        if solid then extend(flats, line, byte, byte + #character, ink) end
         byte = byte + #character
       end
     end
     text[line + 1] = table.concat(row)
   end
-  return text, marks
+  return text, marks, flats
 end
 
 local namespace = vim.api.nvim_create_namespace("avi_dither")
@@ -230,27 +237,17 @@ function draw(progress, time)
       end,
     })
   end
-  local text, marks = M.frame(vim.o.columns, vim.o.lines, progress, time)
+  local text, marks, flats = M.frame(vim.o.columns, vim.o.lines, progress, time)
   vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, text)
-  local full = block()
-  local function ink(row, first, last, name, priority)
-    vim.api.nvim_buf_set_extmark(buffer, namespace, row, first,
-      { end_col = last, hl_group = name, priority = priority })
-  end
-  for _, mark in ipairs(marks) do
-    local row, first, last, name = unpack(mark)
-    ink(row, first, last, name, 100)
-    -- The flat cells within the run, on top.
-    local run, from = text[row + 1]:sub(first + 1, last), 1
-    while true do
-      local start = run:find(full, from, true)
-      if not start then break end
-      from = start + #full
-      while run:sub(from, from + #full - 1) == full do from = from + #full end
-      ink(row, first + start - 1, first + from - 1, name .. "Solid", 101)
+  local function ink(runs, suffix, priority)
+    for _, run in ipairs(runs) do
+      vim.api.nvim_buf_set_extmark(buffer, namespace, run[1], run[2],
+        { end_col = run[3], hl_group = run[4] .. suffix, priority = priority })
     end
   end
+  ink(marks, "", 100)
+  ink(flats, "Solid", 101) -- on top
 end
 
 local function stop()

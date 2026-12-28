@@ -428,6 +428,27 @@ function T.the_screen_is_solid_where_a_block_is_two_cells_wide()
   t.eq(81 * vim.o.lines * #"⣿", covered, "and no gaps between the dots")
 end
 
+function T.where_a_block_is_two_cells_wide_all_dots_alone_do_not_make_a_cell_flat()
+  screen()
+  set(vim.o, "columns", 120)
+  set(vim.o, "lines", 36)
+  set(vim.o, "ambiwidth", "double")
+  -- At progress 0.47 no cell is flat yet, but some characters have every dot
+  -- on, which is the same glyph as a flat one.
+  dither.cover(function() end)
+  clock = 1000 + 0.47 * dither.duration / 2
+  local function drawn_now()
+    local buffer = vim.api.nvim_win_get_buf(vim.tbl_filter(function(window)
+      return vim.api.nvim_win_get_config(window).relative ~= ""
+    end, vim.api.nvim_list_wins())[1])
+    return table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false))
+  end
+  t.wait(function() return drawn_now():find("⣿", 1, true) end, 1000, "some characters are full of dots")
+  for _, mark in ipairs(extmarks()) do
+    t.ok(not mark[4].hl_group:find("Solid$"), "row " .. mark[2] .. " has a solid run")
+  end
+end
+
 function T.the_overlay_stays_on_the_tab_being_looked_at()
   screen()
   t.defer(function() vim.cmd("silent! tabonly!") end)
