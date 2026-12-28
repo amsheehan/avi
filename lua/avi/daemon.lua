@@ -1140,6 +1140,7 @@ local function teardown(workspace, force)
     local restored, why = spotlight_stop(workspace.repository)
     if not restored then fail("Spotlight could not restore your main checkout: " .. why) end
   end
+  tmux.kill("float-" .. workspace.id) -- its floating terminal
   for _, session in ipairs(sessions_of(workspace.id)) do
     -- A terminal has nothing to keep once its process is gone.
     if session.kind == "terminal" then forget_session(session) else stop_session(session) end

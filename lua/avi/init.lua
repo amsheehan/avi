@@ -15,6 +15,7 @@ local picker = require("avi.ui.picker")
 local render = require("avi.ui.render")
 local sidebar = require("avi.ui.sidebar")
 local sidebyside = require("avi.ui.sidebyside")
+local terminal = require("avi.ui.terminal")
 local tmux = require("avi.tmux")
 local welcome = require("avi.ui.welcome")
 
@@ -142,6 +143,29 @@ local function attach(session)
   end
   vim.wo[main].winbar = "  " .. (session.name or session.id):gsub("%%", "%%%%") .. "  ·  terminal  ·  Ctrl-] sidebar"
   vim.cmd.startinsert()
+end
+
+-- Show or hide the floating shell of the workspace the user is pointing at or,
+-- with none, of the main checkout.
+function M.terminal()
+  if terminal.is_open() then return terminal.hide() end
+  if vim.api.nvim_win_get_config(0).relative ~= "" then return end -- another popup
+  if not tmux.available() then return report("The terminal needs tmux, which is not installed.") end
+  local workspace = current_workspace()
+  if workspace then
+    if workspace.archived_at then return report("This workspace is archived; its worktree is gone.") end
+    if workspace.status ~= "ready" then return report("The workspace's worktree is not ready yet.") end
+    return terminal.show({
+      name = "float-" .. workspace.id, directory = workspace.cwd, title = workspace.name or workspace.id,
+      focus_sidebar = focus_sidebar,
+    })
+  end
+  local directory = current_repository()
+  directory = git.repository(directory) and git.main_repository(directory) or directory
+  terminal.show({
+    name = "float-" .. vim.fn.sha256(directory):sub(1, 12), directory = directory,
+    title = vim.fn.fnamemodify(directory, ":t"), focus_sidebar = focus_sidebar,
+  })
 end
 
 -- Sessions ------------------------------------------------------------------------
@@ -698,6 +722,7 @@ local help_lines = {
   "Everywhere",
   "  Ctrl-P      commands and sessions",
   "  Ctrl-F      look around: find a file; Tab switches to text search",
+  "  Ctrl-\\      show or hide a terminal in the workspace; it keeps running",
   "  Ctrl-]      sidebar",
   "  Ctrl-Z      suspend",
 }
@@ -774,6 +799,7 @@ local function palette()
     { "Spotlight: show this workspace in the main checkout (toggle)", function() spotlight() end },
     { "Find a file in this workspace", function() M.explore("files") end },
     { "Find text in this workspace", function() M.explore("text") end },
+    { "Terminal: show or hide", M.terminal },
     { "Rename session", rename },
     { "Archive workspace", function() archive() end },
     { "Delete workspace", function() archive(true) end },
@@ -939,6 +965,7 @@ function M.setup()
     AviSessions = focus_sidebar, AviNew = function() M.new_session() end, AviAdd = function() M.new_tab() end,
     AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviCommands = palette,
     AviHelp = help, AviFiles = function() M.explore("files") end, AviGrep = function() M.explore("text") end,
+    AviTerminal = M.terminal,
     AviStopDev = function()
       local workspace = current_workspace()
       if workspace then call("dev", { workspace = workspace.id, action = "stop" }) end
@@ -948,6 +975,7 @@ function M.setup()
   vim.keymap.set("n", "<C-p>", palette)
   vim.keymap.set("n", "<C-f>", function() M.explore("files") end)
   vim.keymap.set("n", "<C-]>", focus_sidebar)
+  vim.keymap.set({ "n", "i", "t" }, "<C-\\>", M.terminal)
   vim.keymap.set({ "n", "i" }, "<C-z>", "<Cmd>suspend<CR>")
 
   local function map(key, action)

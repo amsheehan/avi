@@ -9,7 +9,7 @@ steer, review the diff and ship from one keyboard-driven screen, and run as
 many sessions side by side as you like.
 
 Requires Neovim 0.10 or newer, Git, and at least one of `claude` or `codex`.
-tmux is needed only for terminal sessions, and `gh` for pull request status.
+tmux is needed only for terminals, and `gh` for pull request status.
 
 ```sh
 cd your/project
@@ -125,7 +125,8 @@ once the server accepts connections.
 
 `Ctrl-P` opens the command palette (in Normal mode, and from the composer in
 any mode); it also lists every session. `Ctrl-F` opens the pane for looking
-around the code, from the same places. `Ctrl-]` returns to the sidebar.
+around the code, from the same places. `Ctrl-\` shows and hides a floating
+terminal, from anywhere. `Ctrl-]` returns to the sidebar.
 `Ctrl-Z` suspends avi.
 
 Archiving refuses to discard uncommitted work unless you confirm. A branch
@@ -282,6 +283,21 @@ you type a capital letter. Files ignored by Git are left out of both.
 
 With no workspace selected the pane looks at the repository itself. Files
 open as normal Neovim buffers, so you can edit alongside the agent.
+
+## The floating terminal
+
+`Ctrl-\` opens a shell in a floating window, from any mode, and hides it
+again. Each workspace has its own, in its worktree. On a project's heading, or
+with no workspace, it is the main checkout's. What runs in it keeps running
+while it is hidden and after you quit avi, so it is a good place for a server;
+nothing in the sidebar shows that one is running. It needs tmux.
+
+`exit` ends the shell. Archiving or deleting the workspace ends it too; the
+main checkout's shell ends only with `exit`. The mouse wheel scrolls back, and
+dragging copies to the macOS clipboard. `Ctrl-]` goes to the sidebar and
+`Ctrl-Z` suspends avi; every other key goes to the shell. In avi's other
+terminals, too, `Ctrl-\` is taken, so `Ctrl-\ Ctrl-N` does not leave Terminal
+mode.
 
 ## Dev servers
 

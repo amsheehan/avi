@@ -712,6 +712,24 @@ function T.terminal_sessions_run_in_tmux()
   t.ok(session(started.session), "the conversation is kept")
 end
 
+function T.archiving_or_deleting_a_workspace_ends_its_floating_terminal()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local tmux = require("avi.tmux")
+  t.defer(function() tmux.run({ "kill-server" }) end)
+  local repo = t.repo()
+  t.ok(tmux.create("float-main", repo, { "sleep", "300" }))
+  for _, method in ipairs({ "archive", "delete" }) do
+    local started = call("start", { directory = repo, text = "hello" })
+    idle(started.session)
+    local name = "float-" .. started.workspace
+    t.ok(tmux.create(name, repo, { "sleep", "300" }))
+    call(method, { workspace = started.workspace })
+    t.eq(nil, tmux.sessions()[name], method)
+  end
+  t.ok(tmux.sessions()["float-main"], "the main checkout's shell is left alone")
+end
+
 -- Regression tests from review ---------------------------------------------------
 
 function T.text_mentioning_the_title_tag_is_not_lost()
