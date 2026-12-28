@@ -127,7 +127,8 @@ function T.two_avis_starting_at_the_same_time_launch_one_ide()
   ]])
   local avis = {}
   for index = 1, 4 do
-    avis[index] = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script, directory }, { text = true })
+    avis[index] = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script, directory },
+      { env = ide.env(), clear_env = true, text = true })
   end
   local launched = 0
   for _, avi in ipairs(avis) do
