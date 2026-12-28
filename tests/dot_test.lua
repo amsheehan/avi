@@ -11,14 +11,13 @@ local function start(options)
   vim.env.AVI_SOCKET = "avi-dot-test-" .. vim.fn.getpid()
   t.defer(function() tmux.run({ "kill-server" }) end)
   local fake = t.tmp()
-  local job = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-u", "NONE" }, {
-    rpc = true,
-    env = {
-      AVI_INPROCESS = "1", AVI_WORKSPACE = t.repo(), FAKE_CLAUDE_DIR = fake, FAKE_CODEX_SCREEN = options.screen or "",
-      AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude",
-      AVI_CODEX = options.codex or (vim.env.AVI_ROOT .. "/tests/bin/codex"), HOME = t.tmp(),
-    },
-  })
+  local env = {
+    AVI_INPROCESS = "1", AVI_WORKSPACE = t.repo(), FAKE_CLAUDE_DIR = fake, FAKE_CODEX_SCREEN = options.screen or "",
+    AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude",
+    AVI_CODEX = options.codex or (vim.env.AVI_ROOT .. "/tests/bin/codex"), HOME = t.tmp(),
+  }
+  if options.before then options.before(env) end
+  local job = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-u", "NONE" }, { rpc = true, env = env })
   t.defer(function() vim.fn.jobstop(job) end)
   local child = {}
   function child.lua(code, ...) return vim.rpcrequest(job, "nvim_exec_lua", code, { ... }) end
@@ -61,8 +60,9 @@ local function start(options)
     vim.opt.runtimepath:prepend(vim.env.AVI_ROOT)
     messages = {}
     vim.notify = function(text) messages[#messages + 1] = text end
+    require("avi.ui.dot").ready_ms = ...
     require("avi").setup()
-  ]])
+  ]], options.ready_ms or 20000)
   vim.wait(100)
   return child
 end
@@ -85,6 +85,54 @@ function T.enter_on_dot_opens_the_conversation_and_keeps_it_running()
   vim.wait(500)
   t.eq(1, starts(child), "the same Codex is shown again")
   t.eq(before, child.log(), "and nothing more is typed into it")
+end
+
+function T.dot_is_ready_before_it_is_opened()
+  local child = start()
+  t.wait(function() return child.log():find("\\r", 1, true) end, 8000, "Dot never started on its own")
+  vim.wait(1000)
+  t.eq(vim.NIL, child.main() or vim.NIL, "it is not shown until asked for")
+  local before = child.log()
+  child.open()
+  child.shows("DOT ROOM")
+  t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 1000, "it can be typed into at once")
+  t.eq(before, child.log(), "nothing more is started or typed")
+end
+
+function T.dot_is_asked_for_again_while_codex_refuses_it()
+  local child = start({ screen = "early" })
+  child.open()
+  child.shows("DOT ROOM")
+  t.eq(1, starts(child))
+  t.eq("", child.messages())
+end
+
+function T.a_dot_that_cannot_be_reached_is_tried_again_on_enter()
+  local child = start({ screen = "offline" })
+  child.open()
+  child.says("could not reach Dot")
+  child.open()
+  child.shows("DOT ROOM")
+  t.eq(1, starts(child))
+end
+
+function T.a_codex_left_at_its_coding_prompt_by_an_older_avi_is_taken_to_dot()
+  local child = start({ before = function(env)
+    tmux.run({ "new-session", "-d", "-s", "dot", "-e", "FAKE_CLAUDE_DIR=" .. env.FAKE_CLAUDE_DIR, env.AVI_CODEX })
+    tmux.run({ "set-option", "-t", "=dot:", "@avi_dot", "open" })
+  end })
+  child.open()
+  child.shows("DOT ROOM")
+  t.eq(1, starts(child))
+end
+
+function T.problems_starting_dot_are_not_reported_until_it_is_opened()
+  local child = start({ codex = "/nonexistent/codex" })
+  vim.wait(300)
+  t.eq("", child.messages())
+  child = start({ screen = "exit" })
+  vim.wait(1500)
+  t.eq("", child.messages())
 end
 
 function T.ctrl_c_goes_to_the_sidebar_and_leaves_dot_open()
@@ -131,8 +179,7 @@ function T.dot_from_the_palette_moves_the_sidebar_cursor_to_its_row()
 end
 
 function T.a_question_from_codex_is_left_to_the_user()
-  local child = start({ screen = "question" })
-  child.lua([[require("avi.ui.dot").ready_ms = 1000]])
+  local child = start({ screen = "question", ready_ms = 1000 })
   child.open()
   child.shows("Do you trust")
   child.says("Answer it, then press Enter on Dot again")

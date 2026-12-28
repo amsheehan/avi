@@ -1271,6 +1271,7 @@ function M.setup()
   client.start_polling()
   if vim.env.AVI_CLOUD then M.quit_when_idle() end
   sidebar.draw()
+  dot.start() -- so that it is there when it is opened
   if client.stale then
     vim.notify("avi was updated. The background process keeps the old version until its current work finishes; restart avi then.")
   end
