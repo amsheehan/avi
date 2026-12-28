@@ -28,11 +28,12 @@ so this editor becomes their everyday Neovim too.
 - The switch plays a dithering transition: the current view dissolves out,
   the other dissolves in.
 - The IDE opens on the workspace the user is pointing at.
+- A file chosen in one of avi's panes opens in the IDE, at the chosen line.
+- While in the IDE, the user can see at a glance how many things need them
+  in avi, by project.
 
 ## Non-goals
 
-- Opening files from avi's own panes (`Ctrl-F`, the Changes pane) in the IDE.
-  They keep opening in avi's main window as today. A natural follow-up.
 - Showing in the sidebar that a workspace has an IDE running.
 - avi shipping or maintaining its own editor configuration or plugin list.
 - A setting for the switch key.
@@ -41,7 +42,8 @@ so this editor becomes their everyday Neovim too.
 ## Anti-goals
 
 - LazyVim's keys, statusline, theme or autocommands appearing in the agent
-  view, or avi's in the IDE.
+  view, or avi's in the IDE. The one exception is the attention badge below,
+  which the user asked for.
 - avi writing into `~/.config/nvim` after the one-time setup the user agrees
   to.
 - Losing unsaved edits because of a switch, a quit, or a closed terminal.
@@ -98,6 +100,13 @@ a scratch directory. None of its code or files is kept.
   character and shows the screen beneath through the cells that hold a
   space. So a transition can cover and uncover single cells over a live
   view. Building and drawing a frame at 220x60 took 0.4 ms on the Lua side.
+- An `--embed --listen` server started with `/dev/null` as its input stays
+  alive before any screen attaches and after its terminal is killed, and
+  `UILeave` fires in it when that happens.
+- avi's own server is a child of the terminal's client, so it can tell that
+  the terminal has gone by watching its parent process. After a round trip,
+  killing the terminal leaves avi's server running with no screen; nothing
+  in Neovim stops it.
 - A Neovim that inherits `VIMRUNTIME` from another Neovim of a different
   version cannot load its own Lua modules. avi's Neovim passes `VIMRUNTIME`,
   `NVIM` and `NVIM_LOG_FILE` to everything it starts.
@@ -128,14 +137,31 @@ Neovim's usual warning instead.
 **An agent needs the user while the IDE is on screen.** avi treats this as
 the user not looking at avi: the macOS notification and the sound fire for
 every session, including the one that was open when they switched, and that
-session keeps its unread mark. Nothing of avi's is drawn in the IDE.
+session keeps its unread mark.
+
+**The attention badge.** While anything needs the user, the IDE shows one
+short line at the right end of its top row, for example
+`avi  cograph 2 · tabby 1`: each project with the number of its workspaces
+that need them. A workspace needs them when its sidebar row would show `?`
+(an approval, a question or a plan review), `✗` (a failed turn or setup) or
+`●` (finished or asked while they were elsewhere). The badge updates as
+that changes and disappears when nothing is waiting. It takes no keys and
+never takes focus; the switch key is how to act on it.
+
+**Opening a file from avi.** `Enter` in the `Ctrl-F` pane, `Enter` and `e` in
+the Changes pane, and `c` on the welcome screen open the file in the IDE at
+that line, with the same transition as the switch key. The IDE is the one
+for the directory the pane was looking at. avi's main window no longer
+shows files itself.
 
 **Quitting the IDE.** `:qa`, or LazyVim's own quit key, ends that IDE and
 returns the screen to avi. Neovim's usual prompt about unsaved files applies.
 
 **Quitting avi.** IDEs with nothing unsaved are stopped. If any has unsaved
-files, avi lists them and asks: save all and quit, quit without saving, or
-cancel.
+files, avi shows them in a pane like the Changes pane: the unsaved files on
+the left, grouped by IDE, and on the right the selected file's unsaved edits
+as a diff against the file on disk. From there: save all and quit, quit
+without saving, or cancel.
 
 **The terminal closes while the IDE is on screen.** An IDE with unsaved files
 keeps running, and the next switch to its directory returns to it. IDEs with
@@ -143,8 +169,10 @@ nothing unsaved stop. avi's own hidden UI stops, as it does today when its
 terminal closes. Agents and dev servers carry on in the background process
 as always.
 
-**Archiving or deleting a workspace.** Its IDE is stopped. Unsaved files in it
-count as uncommitted work, so the existing confirmation covers them.
+**Archiving or deleting a workspace.** Its IDE is stopped. If it has unsaved
+files, the same pane is shown first, with the same three choices. A
+workspace whose IDE has unsaved files is not archived automatically after
+its pull request merges.
 
 **The transition.** The outgoing view is covered cell by cell in an ordered
 dither pattern until the screen is one solid colour. The screen moves to the
@@ -158,13 +186,9 @@ before the rest depends on it. Starting point: a 4x4 ordered dither, about
 **The switch key.** A Leader key, at the user's request, mapped in Normal mode
 on both sides. In avi's composer in Insert mode it is also on `Ctrl-G`
 followed by the same key, as avi's other Leader keys are. In the IDE in
-Insert mode, and in any terminal on either side, leave that mode first. Which
-key is **still open**: `<Leader>q` and `<Leader>S`, the user's suggestions,
-are taken on both sides (avi: queued messages and Spotlight; LazyVim: its
-quit and session group and its scratch buffers). Free on both sides, checked
-against avi's mappings and LazyVim's published keymaps including its extras:
-`<Leader>;`, `<Leader>v`, `<Leader>z`, `<Leader>j`, `<Leader>y`. Proposed:
-`<Leader>;`.
+Insert mode, and in any terminal on either side, leave that mode first. The
+key is `<Leader>;`, chosen by the user. It is free on both sides, checked
+against avi's mappings and LazyVim's published keymaps including its extras.
 
 **No Neovim configuration yet.** If `~/.config/nvim` does not exist, the first
 switch asks whether to set up LazyVim. On yes, avi installs LazyVim's official
@@ -229,7 +253,12 @@ LazyVim has `Ctrl-/`) and the dashboard art.
 - avi refuses to start on a Neovim older than 0.13, where a softer choice
   would keep the rest working and only disable the IDE.
 - While the IDE is on screen, notifications and sounds behave as when avi
-  is out of sight, and nothing is shown inside the IDE.
+  is out of sight.
+- Where the attention badge lives, what it counts, and that it only shows
+  while something is waiting.
+- Archiving and deleting show the same unsaved-files pane as quitting, and
+  the automatic archive after a merge holds back for unsaved files.
+- `c` on the welcome screen opens the configuration file in the IDE too.
 - Quitting avi stops IDEs, asking first when files are unsaved.
 - An IDE with unsaved files survives a closed terminal; others stop.
 - Quitting the IDE returns to avi and does not leave the user in the shell.
@@ -256,7 +285,8 @@ address and the transition's colour, and test structure. Tests should cover:
 the directory an IDE starts in, one IDE per directory, a second switch
 returning to the same IDE with an unsaved buffer intact, switching back,
 quitting the IDE returning to avi, archive and delete stopping the IDE, the
-quit question when files are unsaved, the cleaned environment, a missing
-configuration, a failed connect leaving avi on screen, and `animations` off.
+unsaved-files pane and its three choices, the attention badge, opening a
+file at a line, the cleaned environment, a missing configuration, a failed
+connect leaving avi on screen, and `animations` off.
 The spike drove a real terminal client through tmux; the tests can do the
 same. Update the in-app help and the README.
