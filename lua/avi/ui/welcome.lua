@@ -1,7 +1,9 @@
 -- The welcome screen: the logo and the keys to get going.
+local motion = require("avi.ui.motion")
 local M = {}
 
 local namespace = vim.api.nvim_create_namespace("avi-welcome")
+local shown -- { buffer, pad }: where the logo was last drawn, if it fitted
 local art = {
   [[                          .::.]],
   [[                        .::::::.]],
@@ -51,8 +53,10 @@ function M.draw(buffer, width, height, entries)
   local spaced = height >= #art + 2 * #entries + 4
   local with_art = width >= art_width + 2 and height >= #art + #entries + 4
   add("")
+  shown = nil
   if with_art then
     local pad = string.rep(" ", math.floor((width - art_width) / 2))
+    shown = { buffer = buffer, pad = #pad }
     for _, line in ipairs(art) do
       add(pad .. line)
       for from, run in lines[#lines]:gmatch("()(%S+)") do
@@ -79,6 +83,43 @@ function M.draw(buffer, width, height, entries)
   for _, mark in ipairs(marks) do
     vim.api.nvim_buf_set_extmark(buffer, namespace, mark[1], mark[2], { end_col = mark[4] or #lines[mark[1] + 1], hl_group = mark[3] })
   end
+end
+
+-- Light up the logo in `buffer`, once: a bright edge crosses it from the top
+-- left, and what it has not reached yet is dim. The keys work meanwhile.
+function M.light_up(buffer)
+  if not motion.enabled then return end
+  local duration, edge, slant = 1100, 14, 1.6
+  local reach = 0
+  for row, line in ipairs(art) do reach = math.max(reach, #line + row * slant) end
+  local started = motion.now()
+  local timer = vim.uv.new_timer()
+  local function paint()
+    if timer:is_closing() then return end
+    local valid = vim.api.nvim_buf_is_valid(buffer)
+    if valid then vim.api.nvim_buf_clear_namespace(buffer, motion.namespace, 0, -1) end
+    local progress = (motion.now() - started) / duration
+    if not valid or progress >= 1 or not shown or shown.buffer ~= buffer then return timer:close() end
+    local head = progress * (reach + 2 * edge) - edge
+    for row, line in ipairs(art) do
+      for from, run in line:gmatch("()(%S+)") do
+        local group = art_group(run)
+        for column = from, from + #run - 1 do
+          local ahead = (column + row * slant - head) / edge
+          local tint = ahead > 0 and motion.tint(group, "dim", 0.8 * math.min(1, ahead))
+            or motion.tint(group, "bright", 0.8 * math.max(0, 1 + ahead))
+          if tint ~= group then
+            -- Row 1 of the art is on the second line of the buffer.
+            pcall(vim.api.nvim_buf_set_extmark, buffer, motion.namespace, row, shown.pad + column - 1, {
+              end_col = shown.pad + column, hl_group = tint, priority = 5000,
+            })
+          end
+        end
+      end
+    end
+  end
+  paint()
+  if not timer:is_closing() then timer:start(40, 40, vim.schedule_wrap(paint)) end
 end
 
 return M

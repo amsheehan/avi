@@ -3,6 +3,7 @@ local agents = require("avi.agents")
 local attachments = require("avi.attachments")
 local client = require("avi.client")
 local models = require("avi.ui.models")
+local motion = require("avi.ui.motion")
 local picker = require("avi.ui.picker")
 local render = require("avi.ui.render")
 local slash = require("avi.ui.slash")
@@ -110,6 +111,31 @@ local function todos_of(view)
   return item and item.todos
 end
 
+-- Animate what is under way: running tool calls and the working indicator.
+-- While the agent waits for you nothing is under way, so nothing moves.
+local function animate(view)
+  if view.moving then vim.api.nvim_buf_clear_namespace(view.transcript, motion.namespace, 0, -1) end
+  view.moving = false
+  local session = session_of(view)
+  if not motion.enabled or not session or (session.requests and #session.requests > 0) then return end
+  if session.agent == "active" then
+    for _, block in ipairs(view.blocks) do
+      for _, icon in ipairs(block.running or {}) do
+        motion.icon(view.transcript, block.start + icon.line, icon.column, "AviInfo", motion.spinner, 90)
+        view.moving = true
+      end
+    end
+  end
+  if view.sweep then
+    motion.sweep(view.transcript, view.footer_start + view.sweep.line, view.sweep)
+    view.moving = true
+  end
+end
+
+function M.tick()
+  if active and vim.api.nvim_buf_is_valid(active.transcript) then animate(active) end
+end
+
 local function render_footer(view)
   local session = session_of(view)
   if not session then return end
@@ -124,6 +150,8 @@ local function render_footer(view)
   vim.api.nvim_buf_clear_namespace(view.transcript, namespace, view.footer_start, -1)
   set_lines(view, view.footer_start, -1, rendered.lines)
   set_marks(view, view.footer_start, rendered)
+  view.sweep = rendered.sweep
+  animate(view)
 end
 
 local function root_of(data, item, agent)
@@ -158,7 +186,7 @@ local function render_all(view)
   for _, item in ipairs(data.items) do
     if (item.parent == view.agent or item.id == view.agent) and item.type ~= "todos" then
       local rendered = render.item(item, ctx)
-      view.blocks[#view.blocks + 1] = { id = item.id, start = #lines, count = #rendered.lines, type = item.type }
+      view.blocks[#view.blocks + 1] = { id = item.id, start = #lines, count = #rendered.lines, type = item.type, running = rendered.running }
       view.position[item.id] = #view.blocks
       pending_marks[#pending_marks + 1] = { #lines, rendered }
       vim.list_extend(lines, rendered.lines)
@@ -185,7 +213,7 @@ local function render_block(view, item)
   set_lines(view, block.start, block.start + block.count, rendered.lines)
   set_marks(view, block.start, rendered)
   local shift = #rendered.lines - block.count
-  block.count = #rendered.lines
+  block.count, block.running = #rendered.lines, rendered.running
   if shift ~= 0 then
     for later = index + 1, #view.blocks do view.blocks[later].start = view.blocks[later].start + shift end
     view.footer_start = view.footer_start + shift
@@ -258,6 +286,8 @@ update_pin = function()
   end
 end
 
+local function paint(group, text) return "%#" .. group .. "#" .. escape(text) .. "%*" end
+
 local function transcript_header(view, session, workspace, child)
   local width = vim.api.nvim_win_get_width(transcript_window)
   local function clip(text, limit)
@@ -285,12 +315,19 @@ local function transcript_header(view, session, workspace, child)
       or "this checkout"
   end
   local used = percent(session)
-  if used then parts[#parts + 1] = "ctx " .. used .. "%" end
+  local meter
+  if used then
+    local filled, empty = render.meter(used / 100, 5)
+    parts[#parts + 1] = "ctx " .. filled .. empty .. " " .. used .. "%"
+    meter = { index = #parts, text = "ctx " .. paint(used >= 90 and "AviError" or used >= 70 and "AviWarn" or "AviOk", filled)
+      .. paint("AviDim", empty) .. escape(" " .. used .. "%") }
+  end
   if session.cost and session.cost > 0 then parts[#parts + 1] = string.format("$%.2f", session.cost) end
   if session.delegates and #session.delegates > 0 then
     local list = session.delegates
     local summary = width < 54 and (#list .. (#list == 1 and " agent" or " agents")) or agents.summary(list)
     table.insert(parts, 2, summary .. " (gA)")
+    if meter then meter.index = meter.index + 1 end
     -- Keep the jump hint visible even when the branch and model are long.
     while #parts > 2 and vim.fn.strdisplaywidth(table.concat(parts, "  ·  ")) + 16 > width do
       table.remove(parts)
@@ -298,7 +335,8 @@ local function transcript_header(view, session, workspace, child)
   end
   local room = width - vim.fn.strdisplaywidth(table.concat(parts, "  ·  ")) - 4
   parts[1] = view.draft and view.draft.name or clip(session.name or "", math.max(12, room))
-  return "  " .. escape(table.concat(parts, "  ·  "))
+  for index, part in ipairs(parts) do parts[index] = meter and meter.index == index and meter.text or escape(part) end
+  return "  " .. table.concat(parts, "  ·  ")
 end
 
 -- The agent's guess at the next prompt, while nothing is typed.
@@ -333,7 +371,6 @@ local function headers(view)
     local inserting = mode == "i" or mode == "R" or mode == "Rv"
     -- Each part in a colour that says something: the editing mode, how much
     -- the agent may do unasked (green to red), and whether it needs you.
-    local function paint(group, text) return "%#" .. group .. "#" .. escape(text) .. "%*" end
     local status
     local request = session.requests and session.requests[1]
     if request then

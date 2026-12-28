@@ -113,6 +113,16 @@ local function push_mark(out, col_start, col_end, group)
   out.marks[#out.marks + 1] = { line = #out.lines - 1, col_start = col_start, col_end = col_end, group = group }
 end
 
+-- A bar of `cells`, as its filled and empty parts. Anything above nothing
+-- shows, and only the whole fills it.
+function M.meter(fraction, cells)
+  local filled = math.floor(fraction * cells + 0.5)
+  if fraction > 0 then filled = math.max(1, filled) end
+  if fraction < 1 then filled = math.min(cells - 1, filled) end
+  filled = math.min(cells, filled)
+  return string.rep("▰", filled), string.rep("▱", cells - filled)
+end
+
 local status_icons = { running = "◌", done = "●", error = "✗", stopped = "■" }
 local status_groups = { running = "AviInfo", done = "AviDim", error = "AviError", stopped = "AviDim" }
 
@@ -182,6 +192,10 @@ local function tool_line(out, item, context, indent)
   local line = prefix .. truncate(detail, math.max(agents.is_agent(item) and 25 or 20, width)) .. count
   push(out, line .. hint)
   push_mark(out, #pad, #pad + #icon, status_groups[item.status] or "AviDim")
+  if item.status == "running" then
+    out.running = out.running or {}
+    table.insert(out.running, { line = #out.lines - 1, column = #pad })
+  end
   push_mark(out, #pad + #icon + 1, #pad + #icon + 1 + #verb, item.status == "error" and "AviError" or "AviTool")
   push_mark(out, #prefix, #line, "AviDim")
   if hint ~= "" then push_mark(out, #line, -1, "AviAccent") end
@@ -213,7 +227,8 @@ end
 -- Render one item. context: { cwd, width, expanded = { [id] = true },
 -- children = { [parent id] = { items } }, pinned = id of the first prompt,
 -- pin_height = lines to leave free for it }.
--- Returns { lines = {...}, marks = { { line, col_start, col_end, group, line_group } } }.
+-- Returns { lines = {...}, marks = { { line, col_start, col_end, group, line_group } },
+-- running = { { line, column } } or nil: the icons of tool calls in progress }.
 function M.item(item, context)
   local out = { lines = {}, marks = {} }
   if item.id and item.id == context.agent then
@@ -280,9 +295,14 @@ end
 local todo_icons = { completed = "✓", in_progress = "▸", pending = "○" }
 
 -- The live tail of a transcript: unfinished todos, a pending request and a
--- working indicator. context adds: session, workspace, todos, now.
+-- working indicator. context adds: session, workspace, todos, now. The result's
+-- `sweep` says where the working indicator is, for motion.sweep.
 function M.footer(context)
   local out = { lines = {}, marks = {} }
+  local function working(icon, text, rest)
+    push(out, "  " .. icon .. " " .. text .. rest, "AviInfo")
+    out.sweep = { line = #out.lines - 1, icon = 2, from = #icon + 3, text = text, group = "AviInfo" }
+  end
   local session = context.session
   local active = session.agent == "active"
   local agent = context.delegate
@@ -302,10 +322,15 @@ function M.footer(context)
   end
   local todos = context.todos
   if todos and active then
-    local unfinished = false
-    for _, todo in ipairs(todos) do unfinished = unfinished or todo.status ~= "completed" end
-    if unfinished then
-      push(out, "  Tasks", "AviTitle")
+    local completed = 0
+    for _, todo in ipairs(todos) do completed = completed + (todo.status == "completed" and 1 or 0) end
+    if completed < #todos then
+      local filled, empty = M.meter(completed / #todos, 8)
+      local title = "  Tasks  "
+      push(out, title .. filled .. empty .. " " .. completed .. "/" .. #todos)
+      push_mark(out, 0, #title, "AviTitle")
+      push_mark(out, #title, #title + #filled, "AviOk")
+      push_mark(out, #title + #filled, -1, "AviDim")
       for _, todo in ipairs(todos) do
         push(out, "    " .. (todo_icons[todo.status] or "○") .. " " .. tostring(todo.text),
           todo.status == "completed" and "AviDim" or todo.status == "in_progress" and "AviInfo" or nil)
@@ -346,11 +371,11 @@ function M.footer(context)
   elseif active then
     local elapsed = math.max(0, (context.now or os.time()) - (session.started_at or os.time()))
     local clock = elapsed >= 60 and (math.floor(elapsed / 60) .. "m " .. (elapsed % 60) .. "s") or (elapsed .. "s")
-    push(out, "  ◐ " .. (session.provider == "codex" and "Codex" or "Claude") .. " is working  · " .. clock, "AviInfo")
+    working("◐", (session.provider == "codex" and "Codex" or "Claude") .. " is working", "  · " .. clock)
   elseif context.workspace and context.workspace.status == "preparing" then
     local setup = context.workspace.setup
-    push(out, "  ◌ " .. (setup and setup.status == "running" and ("Running setup: " .. setup.command)
-      or "Preparing the worktree…"), "AviInfo")
+    working("◌", setup and setup.status == "running" and ("Running setup: " .. first_line(setup.command))
+      or "Preparing the worktree…", "")
   end
   local queue = not agent and session.queue or {}
   if #queue > 0 then

@@ -2,12 +2,12 @@
 -- sessions, with live status, git, dev server and pull request details.
 local agents = require("avi.agents")
 local client = require("avi.client")
+local motion = require("avi.ui.motion")
 local M = {}
 
 local namespace = vim.api.nvim_create_namespace("avi-sidebar")
 local rows = {}
-local spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
-local frame = 1
+local before = {} -- workspace id -> { status, dev } when last drawn
 M.show_archived = false
 M.selected = nil -- session id shown in the main pane
 local selected_agent
@@ -19,6 +19,22 @@ local looks = {
   preparing = { nil, "AviInfo" }, review = { "◆", "AviAccent" }, merged = { "◆", "AviOk" },
   done = { "✓", "AviOk" }, stopped = { "■", "AviDim" }, idle = { "○", "AviDim" }, archived = { "▫", "AviDim" },
 }
+
+-- Where work can end up; the workspace's row glows in this colour when it does.
+local outcomes = { needs_input = "AviWarn", failed = "AviError", done = "AviOk", review = "AviOk" }
+
+-- Work ends, and dev servers come up, while you look elsewhere, and the row may
+-- move when it does: make it glow for a moment.
+local function notice(workspace, status)
+  local last = before[workspace.id]
+  local dev = workspace.dev and workspace.dev.status
+  before[workspace.id] = { status = status, dev = dev }
+  if not last then return end
+  if (last.status == "active" or last.status == "preparing") and outcomes[status] then
+    motion.flash(workspace.id, outcomes[status])
+  end
+  if last.dev == "starting" and dev == "running" then motion.flash("dev:" .. workspace.id, "AviOk") end
+end
 
 local function session_status(session)
   if session.kind == "terminal" then return "idle" end
@@ -94,6 +110,7 @@ local function detail_segments(workspace)
   if dev then
     if dev.status == "running" then
       add(dev.port and dev.url and ("▶ :" .. dev.port) or "▶ dev", "AviOk")
+      segments[#segments][3] = motion.glow("dev:" .. workspace.id)
     elseif dev.status == "starting" then
       add("◌ dev", "AviInfo")
     elseif dev.status == "failed" then
@@ -161,6 +178,7 @@ function M.draw(prefer)
         workspace = workspace, sessions = sessions, status = M.workspace_status(workspace, sessions),
         recency = recency(workspace, sessions),
       })
+      notice(workspace, groups[workspace.project][#groups[workspace.project]].status)
     end
   end
   table.sort(order, function(a, b)
@@ -170,13 +188,14 @@ function M.draw(prefer)
   local lines, marks = {}, {}
   rows = {}
   local cursor_row, selected_row
+  local glowing = {} -- row -> highlight
   local columns = width()
   local function mark(line, col_start, col_end, group)
     marks[#marks + 1] = { line, col_start, col_end, group }
   end
   local function icon_for(status)
     local look = looks[status] or looks.idle
-    return look[1] or spinner[frame], look[2]
+    return look[1] or (motion.enabled and motion.frame(motion.spinner, 120) or "◌"), look[2]
   end
   local function agent_rows(session, indent)
     local list = session.delegates
@@ -238,6 +257,8 @@ function M.draw(prefer)
         workspace = workspace.id, session = #sessions == 1 and first.id or nil, repository = key, project = project.id,
       }
       mark(row, 1, 1 + #icon, group)
+      local glow = motion.glow(workspace.id)
+      glowing[row] = glow
       if unread then
         mark(row, 2 + #icon, 2 + #icon + #name, "AviBold")
         mark(row, 2 + #icon + #name, 2 + #icon + #name + #dot, "AviUnread")
@@ -256,10 +277,12 @@ function M.draw(prefer)
           if index == 1 then piece = truncate(piece, math.max(8, columns - 18)) end
           if vim.fn.strdisplaywidth(detail .. piece) > columns - 1 then break end
           spans[#spans + 1] = { #detail, #detail + #piece, segment[2] }
+          if segment[3] then spans[#spans + 1] = { #detail, #detail + #piece, segment[3] } end
           detail = detail .. piece .. " "
         end
         lines[#lines + 1] = detail
         rows[#lines] = rows[row]
+        glowing[#lines] = glow
         for _, span in ipairs(spans) do mark(#lines, span[1], span[2], span[3]) end
       end
       if #sessions > 1 then
@@ -299,6 +322,9 @@ function M.draw(prefer)
   end
   if selected_row then
     pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, selected_row - 1, 0, { line_hl_group = "CursorLine" })
+  end
+  for row, group in pairs(glowing) do
+    pcall(vim.api.nvim_buf_set_extmark, M.buffer, namespace, row - 1, 0, { line_hl_group = group, priority = 5000 })
   end
   if not vim.api.nvim_win_is_valid(M.window) then return end
   local target = cursor_row
@@ -351,8 +377,7 @@ function M.any_active()
 end
 
 function M.tick()
-  frame = frame % #spinner + 1
-  if M.any_active() then M.draw() end
+  if motion.enabled and (motion.glowing() or M.any_active()) then M.draw() end
 end
 
 return M

@@ -1240,4 +1240,141 @@ function T.welcome_logo_is_colored_by_part_and_left_out_when_it_does_not_fit()
   t.match("avi", narrow)
 end
 
+-- The animation painted over the open transcript, as { row, column, icon, group }.
+local function motion_marks(buffer, name)
+  local namespace = vim.api.nvim_get_namespaces()[name or "avi-motion"]
+  local found = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buffer, namespace, 0, -1, { details = true })) do
+    local icon = mark[4].virt_text and mark[4].virt_text[1][1]
+    found[#found + 1] = { mark[2], mark[3], icon, mark[4].hl_group or mark[4].line_hl_group }
+  end
+  return found
+end
+
+local function line_of(buffer, text)
+  for index, line in ipairs(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)) do
+    if line:find(text, 1, true) then return index - 1 end
+  end
+end
+
+function T.running_work_moves_in_the_transcript_until_the_turn_ends()
+  local _, fake = setup()
+  avi.new_session()
+  send("BUSYTOOL")
+  local id = active_id()
+  local buffer = chat.active().transcript
+  t.wait(function() return line_of(buffer, "make everything") end)
+  local rows, before = {}, transcript()
+  for _, mark in ipairs(motion_marks(buffer)) do rows[mark[1]] = true end
+  t.eq({ [line_of(buffer, "make everything")] = true, [line_of(buffer, "is working")] = true }, rows,
+    "the running tool and the working line move, and nothing else")
+  local first = motion_marks(buffer)
+  t.wait(function() return not vim.deep_equal(first, motion_marks(buffer)) end, 1000, "nothing moved")
+  t.eq((before:gsub("%d+s", "")), (transcript():gsub("%d+s", "")), "the text itself is left alone")
+  t.write(fake .. "/release", "1")
+  settled(id)
+  t.eq({}, motion_marks(buffer), "everything is still once the turn ends")
+end
+
+function T.nothing_moves_in_the_transcript_while_the_agent_waits_for_you()
+  setup({ permission = "ask" })
+  avi.new_session()
+  send("WRITE")
+  local id = active_id()
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  vim.wait(300)
+  t.match("Write  ", transcript())
+  t.eq({}, motion_marks(chat.active().transcript))
+end
+
+function T.a_sidebar_row_glows_when_its_session_finishes_and_then_fades()
+  local _, fake = setup()
+  avi.new_session()
+  send("HOLD")
+  local id = active_id()
+  t.wait(function() return t.read(fake .. "/hold-started") end)
+  vim.wait(200)
+  local function glow()
+    for _, mark in ipairs(motion_marks(sidebar.buffer, "avi-sidebar")) do
+      if mark[4]:find("^AviGlowAviOk") then return mark[4] end
+    end
+  end
+  t.ok(not glow(), "no glow while it works")
+  t.write(fake .. "/release", "1")
+  t.wait(glow, 5000, "the row never glowed")
+  t.eq("done", session(id).agent)
+  t.wait(function() return not glow() end, 3000, "the glow never faded")
+end
+
+function T.the_dev_server_glows_when_it_comes_up()
+  setup()
+  avi.new_session()
+  send("ECHO hi")
+  local id = active_id()
+  settled(id)
+  vim.wait(2000, function() return #motion_marks(sidebar.buffer, "avi-sidebar") > 0 and not require("avi.ui.motion").glowing() end)
+  local workspace = client.state.workspaces[session(id).workspace]
+  local function glow()
+    for _, mark in ipairs(motion_marks(sidebar.buffer, "avi-sidebar")) do
+      if mark[4]:find("^AviGlow") then return mark end
+    end
+  end
+  workspace.dev = { status = "starting" }
+  sidebar.draw()
+  t.ok(not glow(), "not while it starts")
+  workspace.dev = { status = "running", port = 5173, url = "http://localhost:5173" }
+  sidebar.draw()
+  local mark = t.ok(glow(), "it glows once it accepts connections")
+  local line = vim.api.nvim_buf_get_lines(sidebar.buffer, mark[1], mark[1] + 1, false)[1]
+  t.eq("▶ :5173", line:sub(mark[2] + 1, mark[2] + #"▶ :5173"), "the port, not the whole row")
+end
+
+function T.animations_can_be_turned_off()
+  local _, fake = setup({ animations = false })
+  avi.new_session()
+  send("BUSYTOOL")
+  local id = active_id()
+  local buffer = chat.active().transcript
+  t.wait(function() return line_of(buffer, "make everything") end)
+  vim.wait(200)
+  local before = sidebar_text()
+  t.match("◌", before, "a busy session has a still mark")
+  vim.wait(400)
+  t.eq(before, sidebar_text())
+  t.eq({}, motion_marks(buffer))
+  t.write(fake .. "/release", "1")
+  settled(id)
+  for _, mark in ipairs(motion_marks(sidebar.buffer, "avi-sidebar")) do t.ok(not mark[4]:find("Glow"), "no glow") end
+end
+
+function T.the_header_meters_how_full_the_context_is()
+  setup()
+  avi.new_session()
+  send("ECHO hi")
+  local id = active_id()
+  settled(id)
+  local function header(tokens)
+    client.state.sessions[id].context_tokens, client.state.sessions[id].context_window = tokens, 100
+    chat.on_state()
+    return vim.wo[vim.fn.bufwinid(chat.active().transcript)].winbar
+  end
+  t.match("ctx %%#AviOk#▰▰%%%*%%#AviDim#▱▱▱%%%* 43%%%%", header(43))
+  t.match("AviWarn#▰▰▰▰%%", header(75))
+  t.match("AviError#▰▰▰▰%%", header(96))
+end
+
+function T.the_logo_lights_up_and_leaves_nothing_behind()
+  setup()
+  local welcome = require("avi.ui.welcome")
+  local buffer = vim.api.nvim_create_buf(false, true)
+  welcome.draw(buffer, 100, 60, { { "n", "New session" } })
+  welcome.light_up(buffer)
+  t.wait(function() return #motion_marks(buffer) > 0 end, 1000, "the logo never lit up")
+  t.wait(function() return #motion_marks(buffer) == 0 end, 3000, "the logo never settled")
+  welcome.draw(buffer, 40, 60, { { "n", "New session" } })
+  welcome.light_up(buffer)
+  vim.wait(150)
+  t.eq({}, motion_marks(buffer), "nothing to light when the logo does not fit")
+end
+
 return T
