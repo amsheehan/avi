@@ -11,6 +11,70 @@ end
 -- What avi said when it last showed this IDE.
 AviIde.state = decode(vim.g.avi_ide)
 
+local here = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
+local dither = dofile(here .. "/ui/dither.lua")
+AviIde.dither = dither
+dither.enabled = AviIde.state.animations
+dither.solid() -- where avi's side of the transition ended
+
+local leaving = false
+
+local function uncover()
+  -- Uncovering starts from the solid mosaic, so without a cover it would flash.
+  if dither.covered() then dither.uncover() end
+end
+
+-- avi is about to show this IDE again.
+function AviIde.arrive(json)
+  AviIde.state = decode(json)
+  dither.enabled = AviIde.state.animations
+  if AviIde.state.file then
+    -- Not :edit, which refuses a file that is already open with unsaved edits.
+    local buffer = vim.fn.bufadd(AviIde.state.file)
+    vim.bo[buffer].buflisted = true
+    vim.api.nvim_win_set_buf(0, buffer)
+    vim.api.nvim_win_set_cursor(0, { math.min(AviIde.state.line or 1, vim.api.nvim_buf_line_count(0)), 0 })
+  end
+  dither.solid()
+  return "ok"
+end
+
+-- Switch the screen back to avi.
+function AviIde.leave()
+  if leaving then return end
+  local avi = AviIde.state.ui
+  if not vim.uv.fs_stat(avi) then
+    return vim.notify("avi is no longer running. Quit with :qa.", vim.log.levels.WARN)
+  end
+  leaving = true
+  dither.cover(function()
+    local ok, err = pcall(function()
+      vim.cmd("detach!") -- or connecting would stop this Neovim
+      vim.cmd.connect(avi)
+    end)
+    if ok then return end
+    leaving = false
+    dither.uncover()
+    vim.notify(err:match("E%d+: .*") or err, vim.log.levels.ERROR) -- without the place in this file
+  end)
+end
+
+-- Before VimEnter only if that is late: a first run installs plugins on screen.
+local late = vim.defer_fn(uncover, 1500)
+
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+  -- Not earlier: the user's configuration has set mapleader only now.
+  vim.keymap.set("n", "<Leader>;", AviIde.leave, { desc = "avi: agent view" })
+  if not late:is_closing() then late:close() end
+  uncover()
+end })
+
+vim.api.nvim_create_autocmd("UIEnter", { callback = function()
+  leaving = false
+  uncover()
+  vim.cmd("silent! checktime") -- the agent may have changed files meanwhile
+end })
+
 function AviIde.unsaved()
   local files = {}
   for _, buffer in ipairs(vim.api.nvim_list_bufs()) do

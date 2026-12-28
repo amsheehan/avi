@@ -300,6 +300,23 @@ you type a capital letter. Files ignored by Git are left out of both.
 With no workspace selected the pane looks at the repository itself. Files
 open as normal Neovim buffers, so you can edit alongside the agent.
 
+## IDE mode
+
+`<Leader>;` (Space, then `;`) switches the whole screen from avi to your own
+Neovim, and the same key there switches back. Leader keys need Normal mode on
+both sides; from the composer's Insert mode use `Ctrl-G ;`.
+
+The IDE opens on the worktree of the workspace you are pointing at: the one
+under the cursor in the sidebar, otherwise the open session's. On a project's
+heading, or with no workspace, it opens on the main checkout. Each directory
+has its own IDE. Both sides stay alive while you look at the other: agents keep
+working, and the IDE keeps its files, windows and unsaved edits. Files an agent
+changed meanwhile are read again when you come back to them.
+
+The IDE is your own Neovim configuration, with your plugins, keys and colours.
+avi adds only the `<Leader>;` key and the transition, and writes nothing into
+your configuration. `"animations": false` switches without the transition.
+
 ## The floating terminal
 
 `Ctrl-\` opens a shell in a floating window, from any mode, and hides it

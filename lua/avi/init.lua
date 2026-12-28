@@ -10,6 +10,7 @@ local config = require("avi.config")
 local dither = require("avi.ui.dither")
 local explore = require("avi.ui.explore")
 local git = require("avi.git")
+local ide = require("avi.ide")
 local models = require("avi.ui.models")
 local motion = require("avi.ui.motion")
 local picker = require("avi.ui.picker")
@@ -18,6 +19,7 @@ local sidebar = require("avi.ui.sidebar")
 local sidebyside = require("avi.ui.sidebyside")
 local terminal = require("avi.ui.terminal")
 local tmux = require("avi.tmux")
+local util = require("avi.util")
 local welcome = require("avi.ui.welcome")
 
 local function launch_directory()
@@ -28,6 +30,10 @@ local welcome_entries = {} -- { key, label, action } shown on the welcome screen
 local terminals, dev_logs = {}, {}
 local previous = {}
 local focused = true
+local hidden = false -- the screen is on an IDE
+local shown -- the address of that IDE
+local ides = {} -- directory -> address of every IDE this run has switched to
+local tui -- the process id of the terminal's client
 
 local function valid(window)
   return window and vim.api.nvim_win_is_valid(window)
@@ -167,6 +173,78 @@ function M.terminal(number)
     name = "float-" .. vim.fn.sha256(directory):sub(1, 12), number = number, directory = directory,
     title = vim.fn.fnamemodify(directory, ":t"), focus_sidebar = focus_sidebar,
   })
+end
+
+-- The IDE -------------------------------------------------------------------------
+
+function M._hidden() return hidden end
+
+-- The directory whose IDE belongs to what the user is pointing at, or nil and why.
+local function ide_directory()
+  local workspace = current_workspace()
+  if workspace then
+    if workspace.archived_at then return nil, "This workspace is archived; its worktree is gone." end
+    if workspace.status ~= "ready" then return nil, "The workspace's worktree is not ready yet." end
+    return workspace.dir
+  end
+  local directory = current_repository()
+  return git.repository(directory) and git.main_repository(directory) or directory
+end
+
+-- The address an IDE returns to. Neovim has none when it could not use its own
+-- directory for sockets.
+local function own_address()
+  if vim.v.servername == "" then
+    local sockets, err = util.socket_dir()
+    if not sockets then return nil, err end
+    vim.fn.serverstart(sockets .. "/ui-" .. vim.fn.getpid() .. ".sock")
+  end
+  return vim.v.servername
+end
+
+-- Start the directory's IDE, or tell the one it has what it needs to know to be
+-- shown again. Returns its address, or nil and why.
+local function prepare_ide(directory, arrival)
+  local address, err = ide.address(directory)
+  if not address then return nil, err end
+  -- One that no screen ever showed still waits to start up, and would do so
+  -- with what it was told then. There is no work in it to lose.
+  local started_up = ide.call(address, "luaeval('AviIde and 1 or 0')")
+  if started_up == "0" then ide.stop(address) end
+  address, err = ide.start(directory, arrival)
+  if not address then return nil, err end
+  if started_up == "1" and ide.send(address, "arrive", arrival) ~= "ok" then
+    return nil, "The IDE for " .. vim.fs.basename(directory) .. " is not answering."
+  end
+  return address
+end
+
+-- Switch the screen to the user's own Neovim in the directory they are pointing
+-- at, or in options.directory, and there to options.file at options.line.
+function M.ide(options)
+  options = options or {}
+  if hidden or vim.api.nvim_win_get_config(0).relative ~= "" then return end -- another popup
+  local directory, err = options.directory, nil
+  if not directory then directory, err = ide_directory() end
+  if not directory then return report(err) end
+  local own, address
+  own, err = own_address()
+  if not own then return report(err) end
+  address, err = prepare_ide(directory, {
+    ui = own, tui = tui, animations = dither.enabled, attention = {}, file = options.file, line = options.line,
+  })
+  if not address then return report(err) end
+  hidden, shown, ides[directory] = true, address, address
+  dither.cover(function()
+    local ok, connect_err = pcall(function()
+      vim.cmd("detach!") -- or connecting would stop this Neovim
+      vim.cmd.connect(address)
+    end)
+    if ok then return end
+    hidden, shown = false, nil
+    dither.uncover()
+    report(connect_err:match("E%d+: .*") or connect_err) -- without the place in this file
+  end)
 end
 
 -- Sessions ------------------------------------------------------------------------
@@ -725,6 +803,7 @@ local help_lines = {
   "  Ctrl-F      look around: find a file; Tab switches to text search",
   "  Ctrl-\\      show or hide a terminal in the workspace; it keeps running",
   "  2 Ctrl-\\    terminal 2, and so on (Normal mode)",
+  "  Space ;     the IDE for this workspace, and back (Ctrl-G ; in the composer's Insert mode)",
   "  Ctrl-]      sidebar",
   "  Ctrl-Z      suspend",
 }
@@ -802,6 +881,7 @@ local function palette()
     { "Find a file in this workspace", function() M.explore("files") end },
     { "Find text in this workspace", function() M.explore("text") end },
     { "Terminal: show or hide", function() M.terminal() end },
+    { "IDE: switch to the editor for this workspace", function() M.ide() end },
     { "Rename session", rename },
     { "Archive workspace", function() archive() end },
     { "Delete workspace", function() archive(true) end },
@@ -930,6 +1010,7 @@ function M.setup()
   sidebyside.setup_highlights()
   motion.setup(config.load().animations ~= false)
   dither.enabled = motion.enabled
+  tui = vim.uv.os_getppid()
 
   main = vim.api.nvim_get_current_win()
   welcome_entries = {
@@ -966,6 +1047,7 @@ function M.setup()
     focus_sidebar = focus_sidebar, changes = M.changes, dev = M.dev, open = M.open, new_tab = M.new_tab,
     start_draft = start_draft, choose_base = choose_base, session_gone = show_home, palette = palette, rename = rename,
     explore = function() M.explore("files") end, spotlight = function() spotlight() end,
+    ide = function() M.ide() end,
   })
   changes.setup({
     prompt = prompt_agent, edit = M.edit, quote = chat.quote,
@@ -976,7 +1058,7 @@ function M.setup()
     AviSessions = focus_sidebar, AviNew = function() M.new_session() end, AviAdd = function() M.new_tab() end,
     AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviCommands = palette,
     AviHelp = help, AviFiles = function() M.explore("files") end, AviGrep = function() M.explore("text") end,
-    AviTerminal = function() M.terminal() end, AviDither = dither.demo,
+    AviTerminal = function() M.terminal() end, AviDither = dither.demo, AviIde = function() M.ide() end,
     AviStopDev = function()
       local workspace = current_workspace()
       if workspace then call("dev", { workspace = workspace.id, action = "stop" }) end
@@ -984,6 +1066,7 @@ function M.setup()
   }
   for name, action in pairs(commands) do vim.api.nvim_create_user_command(name, action, {}) end
   vim.keymap.set("n", "<C-p>", palette)
+  vim.keymap.set("n", "<Leader>;", function() M.ide() end)
   vim.keymap.set("n", "<C-f>", function() M.explore("files") end)
   vim.keymap.set("n", "<C-]>", focus_sidebar)
   vim.keymap.set("n", "<C-\\>", function() M.terminal(vim.v.count > 0 and vim.v.count or nil) end)
@@ -1051,6 +1134,12 @@ function M.setup()
     on_state()
   end })
   vim.api.nvim_create_autocmd("FocusLost", { callback = function() focused = false end })
+  vim.api.nvim_create_autocmd("UIEnter", { callback = function()
+    if not hidden then return end -- avi's own start
+    hidden, shown = false, nil
+    dither.uncover()
+    on_state()
+  end })
   vim.api.nvim_create_autocmd("VimResized", { callback = function()
     sidebar.draw()
     draw_home()

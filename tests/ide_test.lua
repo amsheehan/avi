@@ -334,4 +334,374 @@ function T.starting_and_stopping_inside_async_do_not_block()
   t.eq({ true }, without_blocking(function() return ide.stop(address) end))
 end
 
+-- Switching ---------------------------------------------------------------------
+
+-- Press the key and wait until the other side is on screen without its cover.
+local function to_ide(ui, directory)
+  ui.keys("Space", ";")
+  t.wait(function() return ui.on() == "ide" end, 5000, "the IDE never took the screen\n" .. ui.screen())
+  local server = ui.ide(directory or ui.repo)
+  t.wait(function() return not server.lua("return AviIde.dither.covered()") end, 3000, "the IDE stayed covered")
+  return server
+end
+
+local function to_avi(ui)
+  ui.keys("Space", ";")
+  t.wait(function() return ui.on() == "avi" end, 5000, "avi never took the screen back\n" .. ui.screen())
+  t.wait(function() return not ui.lua("return require('avi.ui.dither').covered()") end, 3000, "avi stayed covered")
+end
+
+-- Collect avi's messages, or an IDE's, instead of showing them.
+local function listen(server)
+  server.lua("_G.said = {}; vim.notify = function(message) table.insert(_G.said, message) end")
+  return function() return table.concat(server.lua("return _G.said"), "\n") end
+end
+
+-- A key press that must leave avi on screen, with a message.
+local function refused(ui, said, message)
+  ui.keys("Space", ";")
+  t.wait(function() return said():find(message, 1, true) end, 5000, "avi never said: " .. message)
+  t.wait(function() return not ui.lua("return require('avi.ui.dither').covered()") end, 3000, "avi stayed covered")
+  t.eq("avi", ui.on())
+  t.eq(false, ui.lua("return require('avi')._hidden()"))
+end
+
+-- A workspace of its own, with the sidebar cursor on it.
+local function workspace(ui, params)
+  local id = ui.lua([[
+    local client = require("avi.client")
+    return assert(client.call("start", vim.tbl_extend("force", { directory = ..., worktree = true }, select(2, ...)))).workspace
+  ]], ui.repo, params or vim.empty_dict())
+  local found = t.wait(function()
+    local one = ui.lua("local client = require('avi.client'); client.poll(); return client.state.workspaces[...]", id)
+    return one and one.status ~= "preparing" and one
+  end, 10000, "the workspace is still being prepared")
+  return found
+end
+
+local function point_at(ui, id)
+  t.ok(ui.lua([[
+    local sidebar = require("avi.ui.sidebar")
+    vim.api.nvim_set_current_win(sidebar.window)
+    sidebar.draw()
+    for line = 1, vim.api.nvim_buf_line_count(sidebar.buffer) do
+      vim.api.nvim_win_set_cursor(sidebar.window, { line, 0 })
+      local row = sidebar.current()
+      if row and row.workspace == ... then return true end
+    end
+  ]], id), "the workspace is not in the sidebar")
+end
+
+function T.the_key_switches_to_the_ide_and_back()
+  local ui = helpers.avi()
+  ui.keys("Space", ";")
+  t.wait(function() return ui.on() == "ide" end, 5000, "the IDE takes the screen")
+  local server = ui.ide(ui.repo)
+  t.eq(vim.uv.fs_realpath(ui.repo), server.lua("return vim.uv.cwd()"))
+  t.wait(function() return not server.lua("return AviIde.dither.covered()") end, 3000, "it uncovers")
+  t.eq(true, ui.lua("return require('avi')._hidden()"))
+  ui.keys("Space", ";")
+  t.wait(function() return ui.on() == "avi" end, 5000, "avi takes it back")
+  t.wait(function() return not ui.lua("return require('avi.ui.dither').covered()") end, 3000)
+  t.eq(false, ui.lua("return require('avi')._hidden()"))
+  t.match("Sessions", ui.screen())
+  t.ok(not ui.screen():find("█", 1, true), "nothing of the cover is left")
+  t.ok(server.alive(), "the IDE keeps running while hidden")
+end
+
+function T.an_unsaved_edit_survives_a_round_trip()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  server.lua("vim.cmd.enew()")
+  ui.keys("ihello", "Escape")
+  t.wait(function()
+    return server.lua("return vim.fn.mode() == 'n' and vim.fn.getline(1) == 'hello'")
+  end, 3000, "the text never arrived")
+  local buffer = server.lua("return vim.api.nvim_get_current_buf()")
+  to_avi(ui)
+  to_ide(ui)
+  t.eq({ buffer, true, "hello" },
+    server.lua("return { vim.api.nvim_get_current_buf(), vim.bo.modified, vim.fn.getline(1) }"))
+  t.eq(1, #helpers.pids(ide.address(ui.repo)))
+end
+
+function T.each_workspace_has_its_own_ide()
+  local ui = helpers.avi()
+  local first = to_ide(ui)
+  to_avi(ui)
+  local one = workspace(ui)
+  t.eq("ready", one.status)
+  point_at(ui, one.id)
+  local second = to_ide(ui, one.dir)
+  t.eq(vim.uv.fs_realpath(one.dir), second.lua("return vim.uv.cwd()"))
+  t.ok(first.lua("return vim.fn.getpid()") ~= second.lua("return vim.fn.getpid()"))
+  t.eq(vim.uv.fs_realpath(ui.repo), first.lua("return vim.uv.cwd()"))
+end
+
+-- avi started inside a worktree or a subdirectory opens the main checkout's.
+function T.without_a_workspace_the_main_checkout_is_opened()
+  local repo = t.repo({ ["sub/file"] = "x\n" })
+  local ui = helpers.avi({ repo = repo .. "/sub" })
+  local server = to_ide(ui, repo)
+  t.eq(repo, server.lua("return vim.uv.cwd()"))
+end
+
+function T.the_ide_is_told_where_avi_is_every_time()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local before = server.lua("return AviIde.state.ui")
+  t.eq(ui.lua("return vim.v.servername"), before)
+  to_avi(ui)
+  ui.close()
+  local again = helpers.avi({ repo = ui.repo })
+  t.eq(server.lua("return vim.fn.getpid()"), to_ide(again).lua("return vim.fn.getpid()"), "the same IDE")
+  local state = server.lua("return AviIde.state")
+  t.ok(state.ui ~= before)
+  t.eq(again.lua("return vim.v.servername"), state.ui)
+  t.eq(again.lua("return vim.uv.os_getppid()"), state.tui)
+  to_avi(again)
+end
+
+function T.a_second_press_during_the_transition_does_nothing_more()
+  local ui = helpers.avi({ settings = { animations = true } })
+  local count = [[
+    local dither = ...
+    local cover = dither.cover
+    _G.covers = 0
+    dither.cover = function(done) _G.covers = _G.covers + 1; cover(done) end
+  ]]
+  ui.lua("(function(...) " .. count .. " end)(require('avi.ui.dither'))")
+  ui.keys("Space", ";", "Space", ";")
+  t.wait(function() return ui.on() == "ide" end, 5000)
+  local server = ui.ide(ui.repo)
+  t.wait(function() return not server.lua("return AviIde.dither.covered()") end, 3000)
+  t.ok(not vim.wait(1000, function() return ui.on() ~= "ide" end), "it stays on the IDE")
+  t.eq(true, ui.lua("return require('avi')._hidden()"))
+  t.eq(1, ui.lua("return _G.covers"), "one transition")
+  -- And the same on the way back.
+  server.lua("(function(...) " .. count .. " end)(AviIde.dither)")
+  ui.keys("Space", ";", "Space", ";")
+  t.wait(function() return ui.on() == "avi" end, 5000)
+  t.ok(not vim.wait(1000, function() return ui.on() ~= "avi" end), "it stays on avi")
+  t.eq(false, ui.lua("return require('avi.ui.dither').covered()"))
+  t.eq(1, server.lua("return _G.covers"), "one transition back")
+end
+
+function T.a_resize_while_away_leaves_no_cover_behind()
+  local ui = helpers.avi()
+  to_ide(ui)
+  ui.resize(160, 48)
+  to_avi(ui)
+  t.wait(function() return ui.screen():find("Ctrl-P Commands   Ctrl-] Sidebar", 1, true) end, 3000,
+    "avi's statusline is not on screen")
+  local rows = vim.split(ui.screen(), "\n")
+  t.ok(not ui.screen():find("█", 1, true), "nothing of the cover is left")
+  t.match("Ctrl%-P Commands   Ctrl%-%] Sidebar *$", rows[47], "the statusline is above the command line")
+  t.eq({ 160, 48 }, ui.lua("return { vim.o.columns, vim.o.lines }"))
+end
+
+function T.a_switch_that_cannot_connect_leaves_avi_on_screen()
+  local ui = helpers.avi()
+  local said = listen(ui)
+  local nobody = t.tmp() .. "/nobody.sock"
+  ui.lua("local address = ...; require('avi.ide').start = function() return address end", nobody)
+  refused(ui, said, "Cannot connect")
+  -- Without the place in avi's code, which would push it over the line's end.
+  t.match("^E%d+: Cannot connect to " .. vim.pesc(nobody), said())
+end
+
+function T.an_ide_that_cannot_start_leaves_avi_on_screen()
+  local ui = helpers.avi()
+  local said = listen(ui)
+  ui.lua("require('avi.ide').start = function() return nil, 'The IDE did not start.' end")
+  refused(ui, said, "The IDE did not start.")
+end
+
+function T.an_ide_that_does_not_take_the_arrival_leaves_avi_on_screen()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  to_avi(ui)
+  server.lua("AviIde.arrive = function() error('broken') end")
+  refused(ui, listen(ui), "The IDE for " .. vim.fs.basename(ui.repo) .. " is not answering.")
+end
+
+-- avi can end between starting an IDE and showing it.
+function T.an_ide_that_was_started_but_never_shown_is_no_obstacle()
+  helpers.isolate()
+  local ui = helpers.avi()
+  helpers.start(ui.repo, { ui = "/nonexistent", animations = false })
+  local server = to_ide(ui)
+  t.eq(ui.lua("return vim.v.servername"), server.lua("return AviIde.state.ui"))
+  to_avi(ui)
+end
+
+function T.with_animations_off_nothing_is_drawn()
+  local watch = [[
+    local dither = ...
+    _G.drawn = dither.covered()
+    for _, name in ipairs({ "solid", "cover", "uncover" }) do
+      local original = dither[name]
+      dither[name] = function(...)
+        original(...)
+        _G.drawn = _G.drawn or dither.covered()
+      end
+    end
+  ]]
+  local ui = helpers.avi({
+    settings = { animations = false },
+    config = "vim.g.mapleader = ' '\n;(function(...)\n" .. watch .. "\nend)(AviIde.dither)",
+  })
+  ui.lua("(function(...) " .. watch .. " end)(require('avi.ui.dither'))")
+  local server = to_ide(ui)
+  to_avi(ui)
+  to_ide(ui)
+  t.eq(false, server.lua("return _G.drawn"))
+  t.eq(false, ui.lua("return _G.drawn"))
+end
+
+function T.files_changed_on_disk_are_reloaded_on_arrival()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  server.lua("vim.cmd.edit('README.md')")
+  to_avi(ui)
+  -- Neovim watches the files itself, but not everywhere (a network drive). So
+  -- turn its watcher off while the file changes.
+  server.lua("vim.o.autoread = false")
+  t.write(ui.repo .. "/README.md", "agent was here\n")
+  vim.wait(300)
+  server.lua("vim.o.autoread = true")
+  t.eq("hello", server.lua("return vim.fn.getline(1)"))
+  to_ide(ui)
+  t.eq("agent was here", server.lua("return vim.fn.getline(1)"))
+end
+
+function T.ctrl_g_semicolon_switches_from_the_composers_insert_mode()
+  local ui = helpers.avi()
+  ui.lua("require('avi').new_session(); require('avi.ui.chat').focus_composer(true)")
+  t.wait(function() return ui.lua("return vim.fn.mode()") == "i" end)
+  ui.keys("C-g", ";")
+  t.wait(function() return ui.on() == "ide" end, 5000, "the IDE takes the screen")
+end
+
+function T.archived_and_unready_workspaces_are_refused()
+  local ui = helpers.avi()
+  local said = listen(ui)
+  ui.lua([[
+    local worktree = require("avi.worktree")
+    local create = worktree.create
+    worktree.create = function()
+      worktree.create = create
+      return nil, "no"
+    end
+  ]])
+  local unready = workspace(ui)
+  t.eq("failed", unready.status)
+  point_at(ui, unready.id)
+  refused(ui, said, "The workspace's worktree is not ready yet.")
+
+  -- One without a conversation would be deleted instead.
+  local archived = workspace(ui, { text = "hello" })
+  t.wait(function()
+    return ui.lua([[
+      local client = require("avi.client")
+      client.call("archive", { workspace = ..., force = true })
+      client.poll()
+      local one = client.state.workspaces[...]
+      return one and one.archived_at ~= nil
+    ]], archived.id)
+  end, 10000, "the workspace was not archived")
+  ui.lua("require('avi.ui.sidebar').show_archived = true")
+  point_at(ui, archived.id)
+  refused(ui, said, "This workspace is archived; its worktree is gone.")
+end
+
+function T.the_key_does_nothing_in_a_popup()
+  local ui = helpers.avi()
+  ui.lua([[vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true,
+    { relative = "editor", row = 1, col = 1, width = 10, height = 3 })]])
+  ui.keys("Space", ";")
+  t.ok(not vim.wait(1500, function() return ui.on() ~= "avi" end), "avi stays on screen")
+  t.eq(false, ui.lua("return require('avi')._hidden()"))
+end
+
+function T.an_arrival_opens_its_file_at_its_line()
+  local ui = helpers.avi({ repo = t.repo({ ["a b.txt"] = "one\ntwo\nthree\n" }) })
+  local file = ui.repo .. "/a b.txt"
+  local function go(line)
+    ui.lua("local file, line = ...; vim.schedule(function() require('avi').ide({ file = file, line = line }) end)", file, line)
+    t.wait(function() return ui.on() == "ide" end, 5000)
+    return ui.ide(ui.repo).lua("return { vim.api.nvim_buf_get_name(0), vim.fn.line('.') }")
+  end
+  t.eq({ file, 2 }, go(2), "when it starts")
+  to_avi(ui)
+  t.eq({ file, 3 }, go(3), "when it was running")
+  to_avi(ui)
+  t.eq({ file, 3 }, go(99), "no further than the last line")
+  ui.ide(ui.repo).lua("vim.api.nvim_buf_set_lines(0, 0, 1, false, { 'mine' })")
+  to_avi(ui)
+  t.eq({ file, 2 }, go(2), "also with unsaved edits in it")
+  t.eq("mine", ui.ide(ui.repo).lua("return vim.fn.getline(1)"))
+end
+
+function T.the_ide_says_when_avi_is_gone()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local said = listen(server)
+  local nobody = t.tmp() .. "/nobody.sock"
+  server.lua("AviIde.state.ui = ...", nobody)
+  ui.keys("Space", ";")
+  t.wait(function() return said() == "avi is no longer running. Quit with :qa." end, 3000, "it said nothing")
+  -- A socket file whose process died.
+  t.write(nobody, "")
+  ui.keys("Space", ";")
+  t.wait(function() return said():find("\nE%d+: Cannot connect to " .. vim.pesc(nobody)) end, 3000, "it did not say why")
+  t.wait(function() return not server.lua("return AviIde.dither.covered()") end, 3000, "it stayed covered")
+  t.eq("ide", ui.on())
+  -- The key still works after that.
+  server.lua("AviIde.state.ui = ...", ui.lua("return vim.v.servername"))
+  to_avi(ui)
+end
+
+-- A first run can install plugins for minutes before VimEnter.
+function T.a_slow_start_is_not_left_covered()
+  local ui = helpers.avi({ config = [[
+    vim.g.mapleader = " "
+    _G.covered = AviIde.dither.covered()
+    vim.wait(4000, function() return not AviIde.dither.covered() end)
+    _G.uncovered = not AviIde.dither.covered()
+    local solid = AviIde.dither.solid
+    AviIde.dither.solid = function() _G.again = true; solid() end
+  ]] })
+  ui.keys("Space", ";")
+  t.wait(function() return ui.on() == "ide" end, 5000)
+  local server = ui.ide(ui.repo)
+  t.eq(true, server.lua("return _G.covered"), "covered from the start")
+  t.eq(true, server.lua("return _G.uncovered"), "uncovered before the end of the configuration")
+  vim.wait(300)
+  t.eq(vim.NIL, server.lua("return _G.again"), "and not covered again after it")
+end
+
+function T.the_cover_does_not_come_back_after_a_quick_start()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  t.ok(not vim.wait(1700, function() return server.lua("return AviIde.dither.covered()") end))
+end
+
+-- Neovim has no address when its own directory for sockets cannot be used.
+function T.avi_without_an_address_gets_one()
+  local ui = helpers.avi()
+  ui.lua("vim.fn.serverstop(vim.v.servername)")
+  t.eq("", ui.lua("return vim.v.servername"))
+  -- It outlives the SIGKILL that ends this avi.
+  local own = "/ui-" .. ui.lua("return vim.fn.getpid()") .. ".sock"
+  t.defer(function() os.remove(vim.fs.dirname(ide.address(ui.repo)) .. own) end)
+  ui.keys("Space", ";")
+  t.wait(function() return ui.lua("return #vim.api.nvim_list_uis()") == 0 end, 5000, "avi stays on screen")
+  local server = ui.ide(ui.repo)
+  t.eq(vim.fs.dirname(ide.address(ui.repo)) .. own, server.lua("return AviIde.state.ui"))
+  t.wait(function() return not server.lua("return AviIde.dither.covered()") end, 3000)
+  ui.keys("Space", ";")
+  t.wait(function() return ui.lua("return #vim.api.nvim_list_uis()") == 1 end, 5000, "avi never came back")
+end
+
 return T
