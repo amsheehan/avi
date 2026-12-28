@@ -149,27 +149,27 @@ local function attach(session, waiting)
   if waiting then vim.cmd.stopinsert() else vim.cmd.startinsert() end
 end
 
--- Show or hide a floating shell of the workspace the user is pointing at or,
--- with none, of the main checkout. Without a number, the one used last.
+-- The project whose terminals Ctrl-\ means: the draft's or the open session's
+-- or, with neither or in the sidebar, that of the row under the cursor there.
+local function terminal_project()
+  if vim.api.nvim_get_current_win() ~= sidebar_window then
+    local view = chat.active()
+    if view and view.draft then return client.state.projects[view.draft.project or ""] end
+    if sidebar.selected then return current_project() end
+  end
+  local row = sidebar.current()
+  return row and client.state.projects[row.project or ""]
+end
+
+-- Show or hide a floating shell of the project the user is in. Without a
+-- number, the one used last.
 function M.terminal(number)
   if terminal.is_open() then return terminal.hide() end
   if vim.api.nvim_win_get_config(0).relative ~= "" then return end -- another popup
   if not tmux.available() then return report("The terminal needs tmux, which is not installed.") end
-  local workspace = current_workspace()
-  if workspace then
-    if workspace.archived_at then return report("This workspace is archived; its worktree is gone.") end
-    if workspace.status ~= "ready" then return report("The workspace's worktree is not ready yet.") end
-    return terminal.show({
-      name = "float-" .. workspace.id, number = number, directory = workspace.cwd, title = workspace.name or workspace.id,
-      focus_sidebar = focus_sidebar,
-    })
-  end
-  local directory = current_repository()
-  directory = git.repository(directory) and git.main_repository(directory) or directory
-  terminal.show({
-    name = "float-" .. vim.fn.sha256(directory):sub(1, 12), number = number, directory = directory,
-    title = vim.fn.fnamemodify(directory, ":t"), focus_sidebar = focus_sidebar,
-  })
+  local project = terminal_project()
+  if not project then return vim.notify("Terminals belong to a project. Go to a project or one of its sessions first.") end
+  terminal.show({ directory = project.dir, number = number, title = project.name, focus_sidebar = focus_sidebar })
 end
 
 -- Sessions ------------------------------------------------------------------------
@@ -431,9 +431,14 @@ local function delete_project(project)
   for _, workspace in pairs(client.state.workspaces) do
     if workspace.project == project.id and workspace.archived_at then archived = archived + 1 end
   end
-  local explain = archived > 0
-    and (" and its " .. archived .. (archived == 1 and " archived workspace?" or " archived workspaces?")) or "?"
-  picker.confirm("Delete the project " .. project.name .. explain, function()
+  local extras = {}
+  local function add(count, what)
+    if count > 0 then extras[#extras + 1] = count .. " " .. what .. (count == 1 and "" or "s") end
+  end
+  add(archived, "archived workspace")
+  add(#(client.terminals[project.id] or {}), "running terminal")
+  local explain = #extras == 0 and "" or (#extras == 1 and " and its " or ", its ") .. table.concat(extras, " and ")
+  picker.confirm("Delete the project " .. project.name .. explain .. "?", function()
     call("project_delete", { project = project.id, archived = archived > 0 })
     focus_sidebar()
   end)
@@ -815,7 +820,7 @@ local help_lines = {
   "Everywhere",
   "  Ctrl-P      commands and sessions",
   "  Ctrl-F      look around: find a file; Tab switches to text search",
-  "  Ctrl-\\      show or hide a terminal in the workspace; it keeps running",
+  "  Ctrl-\\      show or hide a terminal of the project; it keeps running",
   "  2 Ctrl-\\    terminal 2, and so on (Normal mode)",
   "  Ctrl-]      sidebar",
   "  Ctrl-Z      suspend",

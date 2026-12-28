@@ -104,6 +104,28 @@ local function start(options)
     require("avi").setup()
   ]])
   vim.wait(100)
+  -- Without a session open, the sidebar's row says which project is meant.
+  function child.project(directory)
+    return child.lua([[
+      local client = require("avi.client")
+      local id = client.call("project_for", { directory = ... }).project
+        or client.call("project_create", { directory = ... }).project
+      client.poll()
+      return id
+    ]], directory)
+  end
+  function child.point(key, value)
+    child.lua([[
+      local sidebar = require("avi.ui.sidebar")
+      local key, value = ...
+      for row = vim.api.nvim_buf_line_count(sidebar.buffer), 1, -1 do
+        local entry = sidebar.rows()[row]
+        if entry and entry[key] == value then vim.api.nvim_win_set_cursor(sidebar.window, { row, 0 }) end
+      end
+    ]], key, value)
+  end
+  child.home = child.project(options.directory or repo)
+  child.point("project", child.home)
   return child
 end
 
@@ -148,45 +170,52 @@ function T.hiding_returns_to_the_composer_in_insert_mode_at_the_same_place()
   t.eq("n", child.lua("return vim.fn.mode()"), "Normal mode stays Normal mode")
 end
 
-function T.each_workspace_has_its_own_shell_in_its_worktree()
+function T.every_session_of_a_project_opens_its_terminals_in_the_projects_folder()
   local child = start()
   local one, two = child.workspace("ECHO one"), child.workspace("ECHO two")
+  local folder = vim.pesc(vim.fs.basename(child.repo))
   child.open(one.session)
   child.type("<C-Bslash>")
-  t.match("ECHO one", child.opened().title)
-  child.run("mine=1; basename $PWD-$((40+2))", vim.pesc(vim.fs.basename(one.dir)) .. "%-42")
+  t.match(folder, child.opened().title)
+  child.run("mine=1; basename $PWD-$((40+2))", folder .. "%-42")
   child.type("<C-Bslash>")
   child.hidden()
   child.open(two.session)
   child.type("<C-Bslash>")
-  t.match("ECHO two", child.opened().title)
-  child.run("basename $PWD-$((40+2))-$mine-", vim.pesc(vim.fs.basename(two.dir)) .. "%-42%-%-")
-  local live = tmux.sessions()
-  t.ok(live["float-" .. one.workspace] and live["float-" .. two.workspace])
+  child.opened()
+  child.run("echo same-$mine-$((40+2))", "same%-1%-42")
+  t.eq(1, vim.tbl_count(tmux.sessions()))
 end
 
-function T.the_sidebar_row_decides_and_a_heading_means_the_main_checkout()
+function T.the_sidebar_row_decides_which_projects_terminals_open()
   local child = start()
-  local one, two = child.workspace("ECHO one"), child.workspace("ECHO two")
+  local one = child.workspace("ECHO one")
+  local other = t.repo()
+  local project = child.project(other)
   child.open(one.session)
-  child.lua([[
-    local sidebar = require("avi.ui.sidebar")
-    vim.api.nvim_set_current_win(sidebar.window)
-    for row, entry in pairs(sidebar.rows()) do
-      if entry.workspace == ... then vim.api.nvim_win_set_cursor(sidebar.window, { row, 0 }) end
-    end
-  ]], two.workspace)
+  child.lua([[vim.api.nvim_set_current_win(require("avi.ui.sidebar").window)]])
+  child.point("project", project)
   child.type("<C-Bslash>")
-  t.match("ECHO two", child.opened().title)
+  t.match(vim.pesc(vim.fs.basename(other)), child.opened().title, "a heading")
+  child.run("basename $PWD-$((40+2))", vim.pesc(vim.fs.basename(other)) .. "%-42")
   child.type("<C-Bslash>")
   child.hidden()
-  child.lua([[vim.api.nvim_win_set_cursor(0, { 1, 0 })]])
+  child.point("workspace", one.workspace)
   child.type("<C-Bslash>")
-  t.match(vim.pesc(vim.fs.basename(child.repo)), child.opened().title)
-  child.run("basename $PWD-$((40+2))", vim.pesc(vim.fs.basename(child.repo)) .. "%-42")
+  t.match(vim.pesc(vim.fs.basename(child.repo)), child.opened().title, "a session")
 end
 
-function T.with_no_workspace_the_shell_opens_at_the_top_of_the_main_checkout()
+function T.a_draft_of_a_new_session_opens_its_projects_terminals()
+  local child = start()
+  local other = t.repo()
+  local project = child.project(other)
+  child.point("project", child.home)
+  child.lua([[require("avi").new_session(nil, require("avi.client").state.projects[...])]], project)
+  child.type("<C-Bslash>")
+  t.match(vim.pesc(vim.fs.basename(other)), child.opened().title)
+end
+
+function T.a_project_made_from_a_subfolder_has_its_terminals_at_the_top()
   local repo = t.repo({ ["sub/file"] = "x\n" })
   local child = start({ repo = repo, directory = repo .. "/sub" })
   child.type("<C-Bslash>")
@@ -237,17 +266,43 @@ function T.after_the_last_used_terminal_exits_another_running_one_opens()
   child.run("echo back-$me", "back%-three")
 end
 
-function T.numbers_are_separate_in_each_workspace()
+function T.numbers_are_separate_in_each_project()
   local child = start()
-  local one, two = child.workspace("ECHO one"), child.workspace("ECHO two")
-  for _, started in ipairs({ one, two }) do
-    child.open(started.session)
-    child.type("<Esc>2<C-Bslash>")
+  local other = t.repo()
+  for _, project in ipairs({ { child.home, child.repo }, { child.project(other), other } }) do
+    child.point("project", project[1])
+    child.type("2<C-Bslash>")
     t.match("Terminal 2", child.opened().title)
-    child.run("basename $PWD-$((40+2))-$mine-; mine=1", vim.pesc(vim.fs.basename(started.dir)) .. "%-42%-%-")
+    child.run("basename $PWD-$((40+2))-$mine-; mine=1", vim.pesc(vim.fs.basename(project[2])) .. "%-42%-%-")
     child.type("<C-Bslash>")
     child.hidden()
   end
+end
+
+function T.the_sidebar_shows_what_runs_in_a_hidden_terminal_in_its_colour()
+  local child = start()
+  child.type("2<C-Bslash>")
+  child.opened()
+  local border = child.lua("return vim.wo.winhighlight")
+  t.match("FloatBorder:AviTerminal2", border)
+  t.match("FloatTitle:AviTerminal2", border)
+  child.run("echo ready-$((40+2))", "ready%-42")
+  child.type("sleep 300<CR>")
+  child.type("<C-Bslash>")
+  child.hidden()
+  local function look()
+    child.lua([[for _ = 1, 5 do require("avi.daemon").tick() end]])
+    vim.wait(200)
+    child.lua([[require("avi.client").poll()]])
+    return child.screen()
+  end
+  t.wait(function() return look():find("▶ 2 sleep 300", 1, true) end, 6000, "the running command is shown")
+  child.type("<C-Bslash>")
+  child.opened()
+  child.type("<C-c>")
+  child.type("<C-Bslash>")
+  child.hidden()
+  t.wait(function() return not look():find("▶ 2", 1, true) end, 6000, "and gone once it ends")
 end
 
 function T.the_shell_survives_quitting_avi()
@@ -380,8 +435,6 @@ end
 
 function T.it_says_why_it_cannot_open()
   local child = start()
-  local one = child.workspace("ECHO one")
-  child.open(one.session)
   local function refuses(pattern)
     child.lua("messages = {}")
     child.type("<C-Bslash>")
@@ -389,26 +442,27 @@ function T.it_says_why_it_cannot_open()
     t.eq(nil, child.float())
     t.match(pattern, child.lua([[return table.concat(messages, "\n")]]))
   end
-  child.lua([[require("avi.client").state.workspaces[...].status = "preparing"]], one.workspace)
-  refuses("not ready")
-  child.lua([[
-    local workspace = require("avi.client").state.workspaces[...]
-    workspace.status, workspace.archived_at = "ready", 1
-  ]], one.workspace)
-  refuses("archived")
+  child.point("chats", "dot")
+  refuses("Go to a project or one of its sessions")
+  child.lua([[require("avi").new_chat("claude")]])
+  child.type("<Esc>")
+  child.point("project", child.home)
+  refuses("Go to a project or one of its sessions")
+  child.lua([[require("avi")._show_home()]])
+  child.lua([[require("avi.client").state.projects[...].dir = "/nowhere/at-all"]], child.home)
+  refuses("/nowhere/at%-all does not exist")
   child.lua([[require("avi.tmux").available = function() return false end]])
   refuses("tmux")
 end
 
-function T.archiving_the_workspace_closes_an_open_terminal()
+function T.archiving_a_workspace_leaves_an_open_terminal_alone()
   local child = start()
   local one = child.workspace("ECHO one")
   child.open(one.session)
   child.type("<C-Bslash>")
   child.opened()
   child.lua([[assert(require("avi.client").call("archive", { workspace = ..., force = true }))]], one.workspace)
-  child.hidden()
-  t.eq({}, tmux.sessions())
+  child.run("echo still-$((40+2))", "still%-42")
 end
 
 function T.it_is_a_command_and_in_the_palette_and_help()

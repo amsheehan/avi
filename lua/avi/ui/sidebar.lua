@@ -3,6 +3,7 @@
 -- server and pull request details.
 local agents = require("avi.agents")
 local client = require("avi.client")
+local floats = require("avi.floats")
 local motion = require("avi.ui.motion")
 local M = {}
 
@@ -155,6 +156,23 @@ local function detail_segments(workspace)
     add("#" .. tostring(pr.number) .. checks .. (pr.review == "approved" and " approved" or ""), group)
   end
   return segments
+end
+
+-- What runs in a project's floating terminals: { text, highlight } for each.
+-- Commands are cut to fit `room`, the longest first, and numbers never.
+local function terminal_segments(running, room)
+  local limit = 0
+  for _, entry in ipairs(running) do limit = math.max(limit, vim.fn.strdisplaywidth(entry.command)) end
+  while true do
+    local segments, total = {}, -2
+    for index, entry in ipairs(running) do
+      local text = "▶ " .. entry.number .. (limit > 1 and " " .. truncate(entry.command, limit) or "")
+      segments[index] = { text, floats.highlight(entry.number) }
+      total = total + vim.fn.strdisplaywidth(text) + 2
+    end
+    if total <= room or limit <= 1 then return segments end
+    limit = limit - 1
+  end
 end
 
 function M.setup(buffer, window)
@@ -338,6 +356,18 @@ function M.draw(prefer)
     mark(#lines, #project.name, -1, "AviDim")
     rows[#lines] = { project = project.id, repository = key }
     if prefer == project.id then cursor_row = #lines end
+    local running = client.terminals[project.id]
+    if running then
+      local text, spans = "   ", {}
+      for index, segment in ipairs(terminal_segments(running, columns - 4)) do
+        if index > 1 then text = text .. "  " end
+        spans[index] = { #text, #text + #segment[1], segment[2] }
+        text = text .. segment[1]
+      end
+      lines[#lines + 1] = text
+      rows[#lines] = rows[#lines - 1]
+      for _, span in ipairs(spans) do mark(#lines, span[1], span[2], span[3]) end
+    end
     local entries = groups[project.id]
     table.sort(entries, function(a, b)
       if ranks[a.status] ~= ranks[b.status] then return ranks[a.status] < ranks[b.status] end

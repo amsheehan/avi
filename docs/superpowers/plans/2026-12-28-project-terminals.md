@@ -1,6 +1,6 @@
 # Project Terminals Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Floating terminals belong to projects, and the sidebar shows what runs in them.
 
@@ -30,8 +30,8 @@
 
 **Produces:** `floats.name(directory)`, `floats.session(name, number)`, `floats.number(name, session) -> number|nil`, `floats.running() -> { [name] = { { number, command }, ... } }` sorted by number, `floats.kill(name)`; `client.terminals[project id]`, the same lists.
 
-- [ ] Tests: idle shells are not listed; foreground, background and both; folders dropped from commands; the list empties when the command ends; nothing in `state.json`; deleting a project ends its terminals and nobody else's; shared folder; archiving leaves terminals alone.
-- [ ] See them fail, implement, see them pass, commit.
+- [x] Tests: idle shells are not listed; foreground, background and both; folders dropped from commands; the list empties when the command ends; nothing in `state.json`; deleting a project ends its terminals and nobody else's; shared folder; archiving leaves terminals alone.
+- [x] See them fail, implement, see them pass, commit.
 
 ### Task 2: Open from projects and sessions, and show what runs
 
@@ -39,5 +39,5 @@
 
 **Consumes:** Task 1. **Produces:** highlights `AviTerminal1` to `AviTerminal6`; `floats.highlight(number)`.
 
-- [ ] Tests: heading, session, worktree session and draft open the same terminal in the project's folder; message on a chat and with nothing selected; missing folder; the line, its colours and its narrow form; the border's colour; the delete confirmation.
-- [ ] See them fail, implement, see them pass. Update help, README and palette text. Commit.
+- [x] Tests: heading, session, worktree session and draft open the same terminal in the project's folder; message on a chat and with nothing selected; missing folder; the line, its colours and its narrow form; the border's colour; the delete confirmation.
+- [x] See them fail, implement, see them pass. Update help, README and palette text. Commit.

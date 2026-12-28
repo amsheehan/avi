@@ -12,6 +12,11 @@ function M.session(name, number)
   return number == 1 and name or (name .. "_" .. number)
 end
 
+-- Each number has its own colour, wherever the terminal is shown.
+function M.highlight(number)
+  return "AviTerminal" .. ((number - 1) % 6 + 1)
+end
+
 -- The number of a tmux session among the terminals called `name`, or nil.
 function M.number(name, session)
   if session == name then return 1 end

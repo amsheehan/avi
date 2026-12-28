@@ -19,6 +19,10 @@ function M.setup_highlights()
   local identifier = vim.api.nvim_get_hl(0, { name = "Identifier", link = false })
   vim.api.nvim_set_hl(0, "AviUser", { fg = identifier.fg, bold = true, default = true })
   vim.api.nvim_set_hl(0, "AviPin", { fg = "#ff79c6", bold = true, default = true })
+  -- Floating terminals 1 to 6. No red: that means a failure.
+  for number, colour in ipairs({ "#3d9be9", "#2fae7a", "#c678dd", "#e08a2e", "#1fb5c4", "#a3a635" }) do
+    vim.api.nvim_set_hl(0, "AviTerminal" .. number, { fg = colour, default = true })
+  end
   vim.api.nvim_set_hl(0, "AviLogoLetters", { fg = "#e5a50a", default = true })
   vim.api.nvim_set_hl(0, "AviLogoDiamond", { fg = "#1f9a60", default = true })
 end
