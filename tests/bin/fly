@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""A stand-in for `fly sprites`: keeps its Sprites in $FAKE_FLY_DIR/sprites.json."""
+import json, os, sys
+
+directory = os.environ["FAKE_FLY_DIR"]
+path = os.path.join(directory, "sprites.json")
+sprites = json.load(open(path)) if os.path.exists(path) else {}
+args = sys.argv[2:]
+with open(os.path.join(directory, "fly.log"), "a") as log:
+    log.write(" ".join(args) + "\n")
+
+if os.environ.get("FAKE_FLY_FAIL") and " ".join(args).startswith(os.environ["FAKE_FLY_FAIL"]):
+    sys.exit("fly: refused")
+
+
+def option(name):
+    return args[args.index(name) + 1]
+
+
+def limit(sprite):
+    return {"spend_limit": {"amount_cents": sprite["cents"], "month_spend_cents": sprite["spent"], "reached": False}
+            if sprite["cents"] is not None else None}
+
+
+if args[0] == "list":
+    print(json.dumps({"sprites": [{"name": name, "status": "cold"} for name in sorted(sprites)]}))
+elif args[0] == "create":
+    sprites[args[3]] = {"cents": None, "spent": 0}
+elif args[:2] == ["spend-limit", "set"]:
+    sprites[option("-s")]["cents"] = int(args[6]) * 100
+    print(json.dumps(limit(sprites[option("-s")])))
+elif args[0] == "spend-limit":
+    print(json.dumps(limit(sprites[option("-s")])))
+elif args[0] == "destroy":
+    del sprites[option("-s")]
+json.dump(sprites, open(path, "w"))

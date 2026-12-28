@@ -2,6 +2,7 @@
 -- message queues, worktree preparation, dev servers and pull request tracking
 -- all keep going while no UI is attached. UIs talk to it through M.call.
 local agents = require("avi.agents")
+local cloud = require("avi.cloud")
 local common = require("avi.provider.common")
 local config = require("avi.config")
 local devserver = require("avi.devserver")
@@ -434,6 +435,7 @@ function M.set_title(session, title)
         workspace.branch = worktree.rename_branch(workspace.dir, "avi/" .. workspace.slug .. "-" .. slug)
           or workspace.branch
         touch()
+        refresh_git(workspace) -- one that is running may have read the old name
       end)
     end
   end
@@ -1354,6 +1356,7 @@ function M.tick()
     for _, workspace in pairs(state.workspaces) do refresh_git(workspace, true) end
   end
   if ticks % 5 == 0 then spotlight_sync() end
+  if ticks % 10 == 0 and cloud.working(state) then cloud.keep_awake() end
   local any_dev = false
   for key in pairs(devserver.all()) do any_dev = any_dev or devserver.is_live(key) end
   -- Counted in ticks, so time the machine spent asleep is not idle time.

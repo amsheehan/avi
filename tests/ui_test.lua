@@ -1877,4 +1877,40 @@ function T.a_chat_can_be_pinned_between_the_chats_and_the_projects()
   t.ok(session(id), "and keeps the chat")
 end
 
+function T.a_cloud_ui_quits_when_left_alone_but_not_while_an_agent_works()
+  setup()
+  vim.env.AVI_CLOUD = "1"
+  t.defer(function() vim.env.AVI_CLOUD = nil end)
+  local quits = 0
+  avi._quit = function() quits = quits + 1 end
+  avi.cloud_idle_ms = 100
+  client.state.sessions.busy = { kind = "chat", agent = "active", requests = {} }
+  client.stop() -- polling would replace the state
+  avi.quit_when_idle()
+  vim.wait(400)
+  t.eq(0, quits)
+  client.state.sessions.busy = nil
+  t.wait(function() return quits > 0 end, 2000, "an idle UI should quit")
+end
+
+function T.the_cloud_opens_in_its_own_tab_and_gets_every_key()
+  setup()
+  local root = vim.env.AVI_ROOT
+  local fake = t.tmp()
+  t.write(fake .. "/avi", "#!/bin/sh\npwd > " .. fake .. "/pwd\nstty raw -echo\nhead -c 2 | od -An -tx1 > " .. fake .. "/keys\n")
+  t.sh(fake, "chmod +x avi")
+  vim.env.AVI_ROOT = fake
+  t.defer(function() vim.env.AVI_ROOT = root end)
+  avi.cloud()
+  vim.env.AVI_ROOT = root
+  t.eq(2, #vim.api.nvim_list_tabpages())
+  local pwd = t.wait(function() local text = t.read(fake .. "/pwd") return text ~= "" and text end)
+  t.eq(vim.env.AVI_WORKSPACE, vim.trim(pwd))
+  vim.wait(200)
+  vim.fn.maparg("<C-\\>", "t", false, true).callback()
+  vim.fn.maparg("<C-z>", "t", false, true).callback()
+  t.match("1c%s+1a", t.wait(function() local keys = t.read(fake .. "/keys") return keys ~= "" and keys end))
+  t.wait(function() return #vim.api.nvim_list_tabpages() == 1 end, 3000, "the tab closes with it")
+end
+
 return T
