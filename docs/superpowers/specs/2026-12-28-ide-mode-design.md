@@ -219,7 +219,7 @@ From the removed `config.lua`:
 - Format on save. Prettier for TypeScript, JavaScript, CSS, HTML, JSON and
   Markdown; Black for Python; StandardRB for Ruby.
 - ESLint. Ruby with Solargraph for completion only, StandardRB for
-  diagnostics and formatting. Tailwind. Rendered Markdown.
+  diagnostics and formatting. Rendered Markdown.
 - Tokyonight, relative line numbers, two-space indent, system clipboard,
   `Shift-H` / `Shift-L` between buffers. These are LazyVim's defaults.
 - The file tree stays rooted at the directory the editor was opened in.
@@ -227,7 +227,8 @@ From the removed `config.lua`:
   `node_modules`, `.next`, `dist` and `pnpm-lock.yaml`.
 
 Not carried over: the `Ctrl-\` floating terminal (avi has its own, and
-LazyVim has `Ctrl-/`) and the dashboard art.
+LazyVim has `Ctrl-/`), the dashboard art, and Tailwind's language server,
+which the old configuration had switched off.
 
 ## Constraints
 
