@@ -1,10 +1,8 @@
--- `avi cloud`: set up a project's cloud machine step by step, and open avi on it.
+-- `avi cloud`: set up a project's cloud machine step by step.
 local cloud = require("avi.cloud")
 local git = require("avi.git")
+local remote = require("avi.remote")
 local M = {}
-
--- Tells the pane avi shows this in that setup is over and avi itself comes next.
-M.opening = "\27]7752;avi-opens\7"
 
 local names = { codex = "ChatGPT", claude = "Claude", github = "GitHub" }
 
@@ -31,7 +29,7 @@ function M.run(args, say, die)
   local repository = git.repository(directory) and git.main_repository(directory) or nil
   local settings, unset = cloud.settings(repository)
   if not settings then die(unset) end
-  local action = args[1] or "open"
+  local action = args[1] or "setup"
 
   if action == "ls" then
     if not settings.fly_org then return say(settings.ssh .. "  (your own server; avi sets no spending limit)") end
@@ -69,6 +67,7 @@ function M.run(args, say, die)
     if not ask("Delete " .. label .. " with its conversations and sign-ins? This cannot be undone. [y/N]") then return end
     local ok, failed = cloud.destroy(machine, sprite.spent)
     if not ok then die(failed) end
+    remote.forget(machine.name)
     return say("Deleted " .. label .. ".")
   elseif action == "limit" then
     if not sprite then die("This project has no cloud machine with a limit.") end
@@ -79,7 +78,7 @@ function M.run(args, say, die)
     local ok, failed = cloud.change_limit(machine, dollars, settings.monthly_cap, all)
     if not ok then die(failed) end
     return say(("%s now stops at $%d a month."):format(label, dollars))
-  elseif action ~= "open" and action ~= "login" then
+  elseif action ~= "setup" and action ~= "login" then
     die("Unknown command: avi cloud " .. action)
   end
 
@@ -145,11 +144,8 @@ function M.run(args, say, die)
     local ok, why = cloud.clone(machine, identity("user.name"), identity("user.email"))
     if not ok then die(why) end
   end
-  if vim.env.AVI_PANE then io.stdout:write(M.opening) end
-  local code, why = interactive(cloud.open_command(machine))
-  if code == 255 then die("The connection to " .. label .. " closed. Work there continues; run `avi cloud` to return.") end
-  if code ~= 0 then die(why or ("avi on " .. label .. " exited with status " .. code)) end
-  say("Closed. Agents on " .. label .. " keep working; run `avi cloud` to return.")
+  if not remote.register(machine, repository) then die("Could not remember the machine in " .. require("avi.util").state_dir()) end
+  say(label .. " is ready. Press C on the project in avi to start a session there.")
 end
 
 return M

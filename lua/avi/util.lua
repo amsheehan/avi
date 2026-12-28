@@ -73,6 +73,8 @@ local function step(co, ...)
   end
 end
 
+M.resume = step
+
 -- Run a function as a coroutine. Inside it, M.exec without a callback yields
 -- instead of blocking, so long git and shell work never stalls the event loop.
 function M.async(fn, ...)

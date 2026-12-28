@@ -8,7 +8,6 @@ local chat = require("avi.ui.chat")
 local chats = require("avi.ui.chats")
 local client = require("avi.client")
 local command_key = require("avi.command_key")
-local cloud = require("avi.cloud")
 local config = require("avi.config")
 local dot = require("avi.ui.dot")
 local explore = require("avi.ui.explore")
@@ -16,6 +15,7 @@ local git = require("avi.git")
 local models = require("avi.ui.models")
 local motion = require("avi.ui.motion")
 local picker = require("avi.ui.picker")
+local remote = require("avi.remote")
 local render = require("avi.ui.render")
 local sidebar = require("avi.ui.sidebar")
 local sidebyside = require("avi.ui.sidebyside")
@@ -136,7 +136,9 @@ local function attach(session, waiting)
     vim.bo[buffer].bufhidden = "hide"
     vim.api.nvim_win_set_buf(main, buffer)
     local id = session.id
-    local job = vim.fn.termopen(tmux.command({ "attach-session", "-t", "=" .. id }), {
+    local command, why = tmux.command({ "attach-session", "-t", "=" .. id }), nil
+    if session.cloud then command, why = remote.attach_command(id) end
+    local job = not command and 0 or vim.fn.termopen(command, {
       env = { TMUX = "" },
       on_exit = function()
         if terminals[id] == buffer then terminals[id] = nil end
@@ -150,14 +152,18 @@ local function attach(session, waiting)
       terminals[id] = nil
       show_home()
       vim.api.nvim_buf_delete(buffer, { force = true })
-      return report("Could not attach to " .. id)
+      return report("Could not attach to " .. id .. (why and (": " .. why) or ""))
+    end
+    if session.cloud then
+      vim.b[buffer].avi_cloud = session.cloud
+      remote.track(session.cloud, job)
     end
     vim.keymap.set("t", "<C-]>", function() focus_sidebar() end, { buffer = buffer })
     vim.keymap.set("n", "<C-]>", focus_sidebar, { buffer = buffer })
-    vim.keymap.set("t", "<C-z>", [[<C-\><C-n><Cmd>lua require("avi").suspend()<CR>]], { buffer = buffer })
+    vim.keymap.set("t", "<C-z>", [[<C-\><C-n><Cmd>suspend<CR>]], { buffer = buffer })
     vim.keymap.set("n", "i", vim.cmd.startinsert, { buffer = buffer })
   end
-  vim.wo[main].winbar = "  " .. (session.name or session.id):gsub("%%", "%%%%") .. "  ·  terminal  ·  Ctrl-] sidebar"
+  vim.wo[main].winbar = "  " .. (session.name or session.id):gsub("%%", "%%%%") .. remote.mark(session) .. "  ·  terminal  ·  Ctrl-] sidebar"
   if waiting then vim.cmd.stopinsert() else vim.cmd.startinsert() end
 end
 
@@ -185,7 +191,13 @@ function M.terminal(number)
   if not tmux.available() then return report("The terminal needs tmux, which is not installed.") end
   local project = terminal_project()
   if not project then return vim.notify("Terminals belong to a project. Go to a project or one of its sessions first.") end
-  terminal.show({ directory = project.dir, number = number, title = project.name, focus_sidebar = focus_sidebar })
+  -- In a cloud session, the project's terminal over there.
+  local view = chat.active()
+  local place = vim.api.nvim_get_current_win() ~= sidebar_window and view and view.draft or current_workspace() or {}
+  terminal.show({
+    directory = project.dir, number = number, title = project.name .. remote.mark(place), focus_sidebar = focus_sidebar,
+    cloud = place.cloud,
+  })
 end
 
 -- Sessions ------------------------------------------------------------------------
@@ -197,7 +209,7 @@ function M.open(id, agent)
     return chat.jump(agent)
   end
   sidebar.selected = id
-  client.call("open", { workspace = session.workspace, session = id })
+  client.tell("open", { workspace = session.workspace, session = id })
   if session.kind == "terminal" then
     attach(session)
   else
@@ -306,8 +318,8 @@ local function start_draft(draft, message)
   local result, err = client.call("start", {
     directory = draft.directory, text = message.text, parts = message.parts, labels = message.labels,
     provider = draft.provider, model = draft.model, effort = draft.effort, mode = draft.mode,
-    permission = draft.permission, worktree = draft.worktree, base = draft.base, project = draft.project,
-    chat = draft.chat,
+    permission = draft.permission, worktree = draft.worktree, base = draft.base, chat = draft.chat,
+    cloud = draft.cloud, project = not draft.cloud and draft.project or nil, -- the machine has its own projects
   })
   if not result then return nil, err end
   client.poll()
@@ -329,7 +341,7 @@ function M.new_tab(workspace_id)
   end
   local items = {
     { "New chat in this workspace", function()
-      models.choose_provider(workspace.cwd, function(provider, model, effort)
+      models.choose_provider(workspace.cloud and launch_directory() or workspace.cwd, function(provider, model, effort)
         create({ provider = provider, model = model, effort = effort })
       end)
     end },
@@ -449,6 +461,12 @@ end
 local function delete_project(project)
   project = project or current_project()
   if not project then return vim.notify("Select a project first.") end
+  -- Gone from the list, they would still be on the machine, and it on the bill.
+  for _, workspace in pairs(client.state.workspaces) do
+    if workspace.project == project.id and workspace.cloud then
+      return report(project.name .. " has sessions on its cloud machine. Delete them first (za shows archived ones), or the machine with `avi cloud rm`.")
+    end
+  end
   -- Archived workspaces are usually hidden, so say that they go too.
   local archived = 0
   for _, workspace in pairs(client.state.workspaces) do
@@ -500,10 +518,13 @@ local function dev_view(workspace)
   if not entry or not vim.api.nvim_buf_is_valid(entry) then
     entry = vim.api.nvim_create_buf(false, true)
     dev_logs[workspace.id] = entry
-    vim.bo[entry].bufhidden = "hide"
+    vim.bo[entry].bufhidden = workspace.cloud and "wipe" or "hide" -- unseen, it would keep the machine awake
+    vim.b[entry].avi_cloud = workspace.cloud
     vim.api.nvim_win_set_buf(main, entry)
     vim.api.nvim_win_call(main, function()
-      vim.fn.termopen({ "tail", "-n", "+1", "-F", dev.log })
+      local command = { "tail", "-n", "+1", "-F", dev.log }
+      if not workspace.cloud then return vim.fn.termopen(command) end
+      remote.track(workspace.cloud, vim.fn.termopen(remote.argv(workspace.cloud, command)))
     end)
     local id = workspace.id
     local function map(key, action) vim.keymap.set("n", key, action, { buffer = entry, nowait = true }) end
@@ -516,7 +537,7 @@ local function dev_view(workspace)
   else
     vim.api.nvim_win_set_buf(main, entry)
   end
-  vim.wo[main].winbar = "  Dev server  ·  " .. (dev.url or dev.status) .. "  ·  o open · R restart · S stop · q back"
+  vim.wo[main].winbar = "  Dev server" .. remote.mark(workspace) .. "  ·  " .. (dev.url or dev.status):gsub("%%", "%%%%") .. "  ·  o open · R restart · S stop · q back"
   vim.api.nvim_set_current_win(main)
   vim.cmd.stopinsert()
   vim.cmd.normal({ args = { "G" }, bang = true })
@@ -537,6 +558,14 @@ function M.preview(workspace_id)
   local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
   local url = workspace and workspace.dev and workspace.dev.url
   if not url then return vim.notify("The dev server has no URL yet. Press s to see its log.") end
+  if workspace.cloud then
+    -- The server only listens on the machine, so bring its port here.
+    local scheme, port, path = url:match("^(https?)://[^/:]+:(%d+)(.*)$")
+    if not port then return report("This URL is not one of a server on the cloud machine: " .. url) end
+    local here, why = remote.forward(workspace.cloud, tonumber(port))
+    if not here then return report(why) end
+    url = scheme .. "://localhost:" .. here .. path
+  end
   vim.ui.open(url)
 end
 
@@ -606,6 +635,7 @@ end
 spotlight = function(resolve, workspace_id)
   local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
   if not workspace then return vim.notify("Select a workspace first.") end
+  if workspace.cloud then return vim.notify("Spotlight shows sessions of this computer. Push this one's branch and check it out instead.") end
   local record = (client.state.spotlights or {})[workspace.repository or ""]
   if record and record.workspace == workspace.id and record.paused and not resolve then
     vim.notify("Spotlight was paused: " .. tostring(record.error) .. " Starting again.")
@@ -781,7 +811,7 @@ local help_lines = {
   "  a           add a chat or terminal to the workspace",
   "  N           new project",
   "  b           the project's base branch",
-  "  C           the project on its cloud machine",
+  "  C           new session on the project's cloud machine",
   "  d           changes: diff, commit, push",
   "  p           pull request",
   "  s           dev server log",
@@ -874,75 +904,50 @@ local function quit()
   vim.cmd.qall({ bang = true })
 end
 
--- On a cloud machine there is no shell to go back to, and a suspended UI would
--- keep the machine awake.
-function M.suspend()
-  if vim.env.AVI_CLOUD then quit() else vim.cmd.suspend() end
+-- Cloud ------------------------------------------------------------------------
+
+-- Open a draft for a session on the project's cloud machine.
+local function new_cloud_session(project)
+  local name = remote.for_repository(project.dir)
+  if not name then return end
+  local settings = config.load(project.dir)
+  sidebar.selected = nil
+  sidebar.draw()
+  chat.open_draft({
+    cloud = name, directory = remote.directory(name), repository = remote.directory(name), provider = settings.provider,
+    model = settings.model or "", effort = settings.effort or "", permission = project.permission or settings.permission,
+    mode = "code", worktree = true, base = project.base or settings.base, project = project.id,
+    name = "New session in " .. project.name,
+  }, main)
 end
 
--- An open UI keeps a cloud machine awake, and so does one whose connection
--- dropped. Quit once nothing was typed for a while and no agent is working.
-M.cloud_idle_ms = 30 * 60 * 1000
-function M.quit_when_idle()
-  local last = vim.uv.now()
-  vim.on_key(function() last = vim.uv.now() end)
-  local idle = vim.uv.new_timer()
-  local every = math.min(60000, M.cloud_idle_ms)
-  idle:start(every, every, vim.schedule_wrap(function()
-    if vim.uv.now() - last >= M.cloud_idle_ms and not cloud.working(client.state) then M._quit() end
-  end))
-end
-
--- The project's cloud machine. Connecting and signing in happen in a floating
--- pane; avi over there then takes the whole screen, in a tab of its own. It has
--- the same keys, so all of them go to it.
-function M.cloud()
-  if vim.env.AVI_CLOUD then return vim.notify("This is already the cloud machine.") end
-  local project = current_project()
-  local directory = project and project.dir or launch_directory()
+-- Set up the project's cloud machine, or sign in to it again, in a floating pane.
+function M.set_up_cloud(project, done)
   local buffer = vim.api.nvim_create_buf(false, true)
-  local pane = vim.api.nvim_open_win(buffer, true, vim.tbl_extend("force", terminal.layout(), {
-    style = "minimal", border = "rounded", title = " Cloud · " .. vim.fs.basename(directory) .. " ", footer = " Ctrl-C cancel ",
+  vim.api.nvim_open_win(buffer, true, vim.tbl_extend("force", terminal.layout(), {
+    style = "minimal", border = "rounded", title = " Cloud · " .. project.name .. " ", footer = " Ctrl-C cancel ",
   }))
   vim.bo[buffer].bufhidden = "wipe"
-  vim.api.nvim_create_autocmd("TermRequest", { buffer = buffer, callback = function()
-    if not vim.v.termrequest:find("7752;avi-opens", 1, true) or not valid(pane) then return end
-    vim.schedule(function()
-      if not vim.api.nvim_buf_is_valid(buffer) then return end
-      vim.o.tabline = "%#AviTitle#  Cloud · " .. vim.fs.basename(directory):gsub("%%", "%%%%") .. "%*  ·  q in the sidebar returns to this computer"
-      vim.cmd("tab sbuffer " .. buffer)
-      vim.wo.winbar = ""
-      vim.api.nvim_win_close(pane, true)
-      vim.cmd.startinsert()
-    end)
-  end })
-  local job
-  job = vim.fn.termopen({ vim.env.AVI_ROOT .. "/avi", "cloud" }, {
-    cwd = directory, env = { AVI_WORKSPACE = directory, AVI_PANE = "1" },
+  vim.fn.termopen({ vim.env.AVI_ROOT .. "/avi", "cloud" }, {
+    cwd = project.dir, env = { AVI_WORKSPACE = project.dir },
     on_exit = vim.schedule_wrap(function(_, code)
       -- A failure stays on the screen, to be read.
-      if code == 0 and vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
+      if code ~= 0 or not vim.api.nvim_buf_is_valid(buffer) then return end
+      vim.api.nvim_buf_delete(buffer, { force = true })
+      remote.sync()
+      if done then done() end
     end),
   })
-  for key, byte in pairs({ ["<C-\\>"] = "\28", ["<C-z>"] = "\26" }) do
-    vim.keymap.set("t", key, function() vim.fn.chansend(job, byte) end, { buffer = buffer })
-  end
   vim.keymap.set("n", "q", "<Cmd>bdelete!<CR>", { buffer = buffer })
   vim.cmd.startinsert()
 end
 
--- A cloud machine has no clipboard. Copies go through the terminal to the
--- user's own computer; pasting gives back what was copied here.
-local function copy_through_terminal()
-  local copy, copied = require("vim.ui.clipboard.osc52").copy, { { "" }, "v" }
-  local function send(register)
-    return function(lines, kind)
-      copied = { lines, kind }
-      copy(register)(lines)
-    end
-  end
-  local function last() return copied end
-  vim.g.clipboard = { name = "avi", copy = { ["+"] = send("+"), ["*"] = send("*") }, paste = { ["+"] = last, ["*"] = last } }
+-- A new session on the project's cloud machine, which is set up the first time.
+function M.cloud()
+  local project = current_project()
+  if not project then return vim.notify("Cloud sessions belong to a project. Go to one first; N creates one.") end
+  if remote.for_repository(project.dir) then return new_cloud_session(project) end
+  M.set_up_cloud(project, function() new_cloud_session(project) end)
 end
 
 -- Sessions of workspaces that are not archived, most recent first.
@@ -961,7 +966,7 @@ local function choose_session()
   if #sessions == 0 then return vim.notify("No sessions yet. n starts one.") end
   picker.open({
     title = "Recent sessions", items = sessions,
-    format = function(session) return session.name or session.id end,
+    format = function(session) return (session.name or session.id) .. remote.mark(session) end,
     on_choice = function(session) M.open(session.id) end,
   })
 end
@@ -977,7 +982,11 @@ local function palette()
       end)
     end },
     { "Add a chat or terminal to this workspace", function() M.new_tab() end },
-    { "Cloud: open this project on its cloud machine", function() M.cloud() end },
+    { "New session on the project's cloud machine", function() M.cloud() end },
+    { "Cloud: set up the project's machine, or sign in again", function()
+      local project = current_project()
+      if project then M.set_up_cloud(project) else vim.notify("Select a project first.") end
+    end },
     { "Dot", M.open_dot },
     { "ChatGPT chats", function() show_chats("codex") end },
     { "Claude chats", function() show_chats("claude") end },
@@ -1017,7 +1026,7 @@ local function palette()
   for _, session in ipairs(recent_sessions()) do
     local status = sidebar.session_status(session)
     local note = status == "needs_input" and "  (needs input)" or status == "active" and "  (working)" or ""
-    items[#items + 1] = { "→ " .. (session.name or session.id) .. note, function() M.open(session.id) end }
+    items[#items + 1] = { "→ " .. (session.name or session.id) .. remote.mark(session) .. note, function() M.open(session.id) end }
     for _, agent in ipairs(session.delegates or {}) do
       items[#items + 1] = { "  ↳ " .. agent.label .. "  · " .. session.name, function() M.open(session.id, agent.id) end }
     end
@@ -1089,7 +1098,9 @@ local function on_state()
     previous[id] = { agent = session.agent, requests = requests }
     -- Reading happens in the conversation; from the sidebar `u` can mark it unread.
     if id == viewing and session.unread and focused and vim.api.nvim_get_current_win() ~= sidebar_window then
-      client.call("session_update", { session = id, fields = { unread = false } })
+      if not session.cloud or remote.status(session.cloud) == "on" then
+        client.tell("session_update", { session = id, fields = { unread = false } })
+      end
     end
   end
   for id in pairs(previous) do
@@ -1128,7 +1139,6 @@ function M.setup()
   vim.opt.laststatus = 3
   vim.opt.swapfile = false
   vim.opt.termguicolors = true
-  if vim.env.AVI_CLOUD then copy_through_terminal() end
   vim.o.statusline = "  n New   a Add   d Changes   s Dev   ? Help %= Ctrl-P Commands   Ctrl-] Sidebar  "
   render.setup_highlights()
   sidebyside.setup_highlights()
@@ -1191,7 +1201,7 @@ function M.setup()
   vim.keymap.set("n", "<C-]>", focus_sidebar)
   vim.keymap.set("n", "<C-\\>", function() M.terminal(vim.v.count > 0 and vim.v.count or nil) end)
   vim.keymap.set({ "i", "t" }, "<C-\\>", function() M.terminal() end)
-  vim.keymap.set({ "n", "i" }, "<C-z>", function() M.suspend() end)
+  vim.keymap.set({ "n", "i" }, "<C-z>", "<Cmd>suspend<CR>")
 
   local function map(key, action)
     vim.keymap.set("n", key, function()
@@ -1296,8 +1306,8 @@ function M.setup()
   end
   client.on_state = on_state
   client.on_transcript = chat.on_transcript
+  remote.start()
   client.start_polling()
-  if vim.env.AVI_CLOUD then M.quit_when_idle() end
   sidebar.draw()
   dot.start() -- so that it is there when it is opened
   if client.stale then
@@ -1325,8 +1335,6 @@ end
 M._on_state = on_state
 M._show_home = show_home
 M._palette = palette
-M._quit = quit
-M._copy_through_terminal = copy_through_terminal
 M._archive = archive
 
 return M

@@ -2,6 +2,7 @@
 -- search the text of every file, with a preview of the result under the cursor.
 local M = {}
 local git = require("avi.git")
+local remote = require("avi.remote")
 
 local limit = 500
 local titles = { files = "Find a file", text = "Find text" }
@@ -19,11 +20,12 @@ end
 -- Literal text, ignoring case unless the query has a capital letter.
 local function find_text(state, query, done)
   if #query < 2 then return done({}, 0, "Type at least two characters") end
-  local argv = { "git", "-C", state.dir, "grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F" }
+  local machine, directory = remote.split(state.dir)
+  local argv = { "git", "-C", directory, "grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F" }
   if query == query:lower() then argv[#argv + 1] = "-i" end
   vim.list_extend(argv, { "-e", query })
   local job
-  job = vim.system(argv, { text = true }, vim.schedule_wrap(function(result)
+  local function finish(result)
     if state.job ~= job then return end
     state.job = nil
     local results, total = {}, 0
@@ -41,7 +43,13 @@ local function find_text(state, query, done)
       end
     end
     done(results, total)
-  end))
+  end
+  if machine then
+    job = { kill = function() end } -- its answer is ignored
+    remote.exec(machine, argv, finish)
+  else
+    job = vim.system(argv, { text = true }, vim.schedule_wrap(finish))
+  end
   state.job = job
 end
 
@@ -91,9 +99,14 @@ function M.open(options)
       local lines, syntax = {}, ""
       if item then
         local path = state.dir .. "/" .. item.path
-        local file = io.open(path, "rb")
-        local text = file and file:read(512 * 1024)
-        if file then file:close() end
+        local text
+        if remote.split(path) then
+          text = remote.read(path, 512 * 1024)
+        else
+          local file = io.open(path, "rb")
+          text = file and file:read(512 * 1024)
+          if file then file:close() end
+        end
         if not text then
           lines = { "  Nothing to show" }
         elseif text:find("\0", 1, true) then

@@ -1,15 +1,17 @@
 -- The UI's connection to the background daemon: starts it if needed, calls
 -- its API, and polls for state and transcript changes.
+local remote = require("avi.remote")
 local util = require("avi.util")
 local M = {}
 
-M.state = { workspaces = {}, sessions = {}, projects = {} }
+M.state = { workspaces = {}, sessions = {}, projects = {} } -- with the cloud machines' sessions
 M.terminals = {} -- project id -> its floating terminals that run something: { number, command }
 M.transcripts = {} -- session id -> { items, index, cursor }
 M.on_state = function() end
 M.on_transcript = function() end -- (session id, changed item ids or nil for a reset)
 
 local channel, rev, timer, failed
+local own = M.state -- of this computer's background process alone
 local watching = {}
 local in_process = vim.env.AVI_INPROCESS == "1"
 
@@ -55,12 +57,21 @@ local function raw_call(method, params)
   return reply
 end
 
--- Call a daemon method. Returns result, or nil plus an error (and details).
+-- Call a daemon method, on the machine that `params` belong to. Returns result,
+-- or nil plus an error (and details).
 function M.call(method, params)
-  local reply = raw_call(method, params)
+  local machine = remote.of(params)
+  local reply = machine and remote.call(machine, method, params) or raw_call(method, params)
   if type(reply) ~= "table" then return nil, "Bad reply from the avi background process." end
   if reply.error then return nil, reply.error, reply end
   return reply.result == nil and true or reply.result
+end
+
+-- Call a method whose result does not matter, without waiting for a cloud machine.
+function M.tell(method, params)
+  local machine = remote.of(params)
+  if machine then return remote.tell(machine, method, params) end
+  M.call(method, params)
 end
 
 local function connect_channel(path)
@@ -137,6 +148,28 @@ local function apply_transcript(id, update)
   M.on_transcript(id, changed)
 end
 
+-- Put the sessions of cloud machines among this computer's, under the project
+-- with the same repository.
+local function merge()
+  local machines = remote.states()
+  M.state = own
+  if #machines == 0 then return end
+  M.state = vim.tbl_extend("force", own, {
+    workspaces = vim.tbl_extend("force", {}, own.workspaces), sessions = vim.tbl_extend("force", {}, own.sessions),
+  })
+  for _, machine in ipairs(machines) do
+    local home
+    for id, project in pairs(own.projects) do
+      if project.dir == machine.repository and (not home or id < home) then home = id end
+    end
+    for id, workspace in pairs(machine.state.workspaces) do
+      if not workspace.chat then workspace.project = home end
+      M.state.workspaces[id] = workspace
+    end
+    for id, session in pairs(machine.state.sessions) do M.state.sessions[id] = session end
+  end
+end
+
 function M.poll()
   if failed then return end
   local cursors = {}
@@ -164,20 +197,27 @@ function M.poll()
   end
   rev = result.rev
   if result.state then
-    M.state = result.state
-    M.state.workspaces, M.state.sessions = M.state.workspaces or {}, M.state.sessions or {}
-    M.state.projects = M.state.projects or {}
+    own = result.state
+    own.workspaces, own.sessions = own.workspaces or {}, own.sessions or {}
+    own.projects = own.projects or {}
     M.terminals = result.terminals or {}
+  end
+  local news = remote.take()
+  if result.state or news.state then
+    merge()
     M.on_state()
   end
   for id, update in pairs(result.transcripts or {}) do apply_transcript(id, update) end
+  for _, update in ipairs(news.transcripts) do apply_transcript(update[1], update[2]) end
 end
 
 function M.watch(id)
+  if remote.of({ session = id }) then return remote.watch(id) end
   watching[id] = true
 end
 
 function M.unwatch(id)
+  if remote.of({ session = id }) then remote.unwatch(id) end
   watching[id] = nil
   M.transcripts[id] = nil
 end
@@ -186,6 +226,7 @@ function M.start_polling(interval)
   M.poll()
   timer = vim.uv.new_timer()
   timer:start(interval or 100, interval or 100, vim.schedule_wrap(function()
+    if remote.waiting() then return end -- a call is running, and expects the state to stay put
     local ok, err = pcall(M.poll)
     if not ok then vim.notify("avi: " .. tostring(err), vim.log.levels.ERROR) end
   end))
@@ -233,7 +274,9 @@ end
 
 function M._reset()
   M.stop()
-  M.state, M.transcripts = { workspaces = {}, sessions = {}, projects = {} }, {}
+  remote._reset()
+  own = { workspaces = {}, sessions = {}, projects = {} }
+  M.state, M.transcripts = own, {}
   M.terminals = {}
   rev, failed, watching = nil, nil, {}
 end

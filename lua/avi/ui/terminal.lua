@@ -3,6 +3,7 @@
 -- one only attaches to it.
 local M = {}
 local floats = require("avi.floats")
+local remote = require("avi.remote")
 local tmux = require("avi.tmux")
 
 local group = vim.api.nvim_create_augroup("avi-terminal", { clear = true })
@@ -75,17 +76,32 @@ end
 
 function M.is_open() return open ~= nil end
 
--- options: directory, number (optional), title, focus_sidebar.
-function M.show(options)
+-- Start a terminal of the folder unless it runs. Returns its tmux session and
+-- number, or nil and why not.
+function M.prepare(directory, number)
   local live = tmux.sessions()
-  local name = floats.name(options.directory)
-  local number = options.number or default_number(name, live)
+  local name = floats.name(directory)
+  number = number or default_number(name, live)
   local session = floats.session(name, number)
   if not live[session] then
-    local ok, why = create(session, options.directory)
-    if not ok then return vim.notify("Could not open the terminal: " .. why, vim.log.levels.ERROR) end
+    local ok, why = create(session, directory)
+    if not ok then return nil, why end
   end
   last[name] = number
+  return session, number
+end
+
+-- options: directory, number (optional), title, focus_sidebar, cloud (the
+-- machine whose terminal it is instead).
+function M.show(options)
+  local command, number
+  if options.cloud then
+    command, number = remote.terminal(options.cloud, options.number)
+  else
+    command, number = M.prepare(options.directory, options.number)
+    command = command and tmux.command({ "attach-session", "-t", "=" .. command })
+  end
+  if not command then return vim.notify("Could not open the terminal: " .. number, vim.log.levels.ERROR) end
   local view = {
     origin = vim.api.nvim_get_current_win(), cursor = vim.api.nvim_win_get_cursor(0),
     insert = vim.fn.mode():match("^[it]") ~= nil,
@@ -99,15 +115,19 @@ function M.show(options)
   local colour = floats.highlight(number)
   vim.wo[view.window].winhighlight = "FloatBorder:" .. colour .. ",FloatTitle:" .. colour
   open = view
-  vim.fn.termopen(tmux.command({ "attach-session", "-t", "=" .. session }), {
+  local job = vim.fn.termopen(command, {
     env = { TMUX = "" },
     on_exit = vim.schedule_wrap(function() if open == view then M.hide() end end),
   })
+  if options.cloud then
+    vim.b[view.buffer].avi_cloud = options.cloud
+    remote.track(options.cloud, job)
+  end
   vim.keymap.set({ "n", "t" }, "<C-]>", function()
     M.hide()
     options.focus_sidebar()
   end, { buffer = view.buffer })
-  vim.keymap.set("t", "<C-z>", [[<C-\><C-n><Cmd>lua require("avi").suspend()<CR>]], { buffer = view.buffer })
+  vim.keymap.set("t", "<C-z>", [[<C-\><C-n><Cmd>suspend<CR>]], { buffer = view.buffer })
   vim.api.nvim_create_autocmd("WinLeave", {
     group = group, buffer = view.buffer, callback = vim.schedule_wrap(function()
       if open == view and vim.api.nvim_get_current_win() ~= view.window then M.hide() end
