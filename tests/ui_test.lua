@@ -79,6 +79,32 @@ local function active_id()
   return t.wait(function() return chat.active() and chat.active().id end, 5000, "no session opened")
 end
 
+function T.yanking_copies_to_the_clipboard_and_deleting_does_not()
+  setup()
+  local copied = t.tmp() .. "/copied"
+  local copy, paste = { "sh", "-c", "cat > '" .. copied .. "'" }, { "cat", copied }
+  vim.g.clipboard = { name = "test", copy = { ["+"] = copy, ["*"] = copy }, paste = { ["+"] = paste, ["*"] = paste } }
+  local function reload()
+    vim.g.loaded_clipboard_provider = nil
+    vim.cmd("runtime autoload/provider/clipboard.vim")
+  end
+  reload()
+  t.defer(function()
+    vim.g.clipboard = nil
+    reload()
+  end)
+  vim.cmd("botright new")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "one two", "three" })
+  keys("ggwviwy")
+  t.wait(function() return t.read(copied) == "two" end, 2000, "the selection was not copied")
+  keys("ggVjy")
+  t.wait(function() return t.read(copied) == "one two\nthree\n" end, 2000, "the lines were not copied")
+  keys("ggviwd")
+  keys("ggviw\"ay")
+  vim.wait(200)
+  t.eq("one two\nthree\n", t.read(copied), "deletes and named registers leave the clipboard alone")
+end
+
 function T.new_session_from_a_draft_streams_into_the_transcript()
   setup()
   t.match("No sessions yet", sidebar_text())

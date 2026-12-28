@@ -1159,6 +1159,13 @@ function M.setup()
     on_state()
   end })
   vim.api.nvim_create_autocmd("FocusLost", { callback = function() focused = false end })
+  -- Unlike 'clipboard', this leaves the clipboard alone when text is deleted.
+  vim.api.nvim_create_autocmd("TextYankPost", { callback = function()
+    local event = vim.v.event
+    if event.operator == "y" and event.regname == "" then
+      pcall(vim.fn.setreg, "+", event.regcontents, event.regtype)
+    end
+  end })
   vim.api.nvim_create_autocmd("VimResized", { callback = function()
     sidebar.draw()
     draw_home()

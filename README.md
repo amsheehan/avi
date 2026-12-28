@@ -219,6 +219,7 @@ still belong to the main session.
 | `gA`, `]a` / `[a`, `q` | Pick an agent, next / previous agent, return to the parent. |
 | `]]` / `[[` | Next / previous prompt. |
 | `gq` (Visual) | Quote the selection into the composer. |
+| `y` (Visual) | Copy the selection to the clipboard. This works in every pane; deleting text leaves the clipboard alone. |
 | `gy` | Copy the message. |
 | `gF` | Fork: a new workspace branched from this workspace's current commit, with the conversation up to this message. |
 | `ga` / `gI` | Answer the pending request / interrupt. |
