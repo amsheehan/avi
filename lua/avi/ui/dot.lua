@@ -74,7 +74,7 @@ local starting = false
 
 -- Make sure Codex runs, on its way to Dot. Returns "open" when Dot is there
 -- already, "starting" when `on_ready` will be called once Codex can be typed
--- into, or nil and why not.
+-- into (never, if it ends first), or nil and why not.
 function M.start(on_ready)
   if not tmux.available() then return nil, "Dot needs tmux, which is not installed." end
   if starting then return "starting" end
@@ -93,7 +93,8 @@ function M.start(on_ready)
     local ok, problem = pcall(enter_dot)
     starting = false
     if problem then vim.notify(ok and problem or "avi: " .. tostring(problem), vim.log.levels.WARN) end
-    on_ready()
+    -- A terminal that is closing would swallow the next key.
+    if tmux.sessions()[M.id] then on_ready() end
   end)
   return "starting"
 end
