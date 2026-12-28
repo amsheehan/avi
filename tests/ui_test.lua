@@ -1217,6 +1217,21 @@ function T.enter_sends_from_insert_mode_and_ctrl_g_enter_adds_a_line()
   t.eq("<CR>", vim.fn.maparg("<D-CR>", "i"), "Cmd-Enter adds a line")
 end
 
+function T.sending_from_insert_mode_returns_to_normal_mode()
+  setup()
+  avi.new_session()
+  chat.focus_composer()
+  local record_mode = "<Cmd>let g:avi_test_mode = mode()<CR>"
+  keys("iECHO first<CR>" .. record_mode)
+  t.eq("n", vim.g.avi_test_mode, "after the first prompt of a new session")
+  settled(active_id())
+  chat.focus_composer()
+  keys("iECHO second<CR>" .. record_mode)
+  t.eq("n", vim.g.avi_test_mode, "after a prompt in an open session")
+  keys("i<CR>" .. record_mode)
+  t.eq("i", vim.g.avi_test_mode, "nothing was sent, so typing continues")
+end
+
 function T.avi_opens_on_a_welcome_screen_with_working_keys()
   setup()
   vim.wait(50)

@@ -181,7 +181,7 @@ still belong to the main session.
 
 | Key (composer) | Action |
 | --- | --- |
-| `Enter`, `Ctrl-S` | Send, in Normal or Insert mode. While the agent works, the message is queued and sent when the turn ends. |
+| `Enter`, `Ctrl-S` | Send, in Normal or Insert mode, and return to Normal mode. While the agent works, the message is queued and sent when the turn ends. |
 | `Cmd-Enter`, `Ctrl-G Enter` | Add a line (Insert mode). `Cmd-Enter` needs a terminal that passes it on; `Ctrl-G Enter` works everywhere. |
 | `<Leader>Enter` | Send now and steer the running turn. |
 | `Shift-Tab` | Cycle **code → plan → ask**. Plan mode produces a plan for review; ask mode is read-only. |
