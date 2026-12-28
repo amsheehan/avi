@@ -145,6 +145,18 @@ function T.worktree_remove_keeps_dirty_work_and_unmerged_branches()
   t.ok(vim.uv.fs_stat(repo .. "/README.md"))
 end
 
+function T.worktree_list_finds_every_managed_worktree_on_disk()
+  t.eq({}, worktree.list())
+  local one, two = t.repo(), t.repo()
+  local crow = assert(worktree.create({ repository = one, slug = "crow" }))
+  local wren = assert(worktree.create({ repository = two, slug = "wren" }))
+  t.sh(one, "git worktree add -q -b elsewhere " .. t.tmp() .. "/elsewhere")
+  vim.fn.mkdir(worktree.root(one) .. "/.trash", "p")
+  local found = {}
+  for _, tree in ipairs(worktree.list()) do found[tree.slug] = { tree.path, tree.repository } end
+  t.eq({ crow = { crow.path, one }, wren = { wren.path, two } }, found)
+end
+
 function T.worktree_force_remove_discards_changes()
   local repo = t.repo()
   local tree = assert(worktree.create({ repository = repo, slug = "ibis" }))

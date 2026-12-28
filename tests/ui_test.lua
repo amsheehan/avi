@@ -1707,6 +1707,141 @@ function T.archiving_a_chat_deletes_it_after_asking()
   t.wait(function() return not session(id) end)
 end
 
+-- A worktree on disk that no workspace has.
+local function leftover(repo, slug)
+  return assert(require("avi.worktree").create({ repository = repo, slug = slug })).path
+end
+local function float_title() return vim.inspect(vim.api.nvim_win_get_config(0).title) end
+local function open_worktrees()
+  avi.worktrees()
+  t.wait(function() return in_float() and float_title():find("Worktrees") end, 5000, "the list did not open")
+  return vim.api.nvim_buf_get_lines(0, 0, -1, false)
+end
+local function to_line(text)
+  for row, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+    if line:find(text, 1, true) then return vim.api.nvim_win_set_cursor(0, { row, 0 }) end
+  end
+  error("no such line: " .. text, 2)
+end
+local function start_workspace(repo, text)
+  local result = client.call("start", { directory = repo, text = text })
+  client.poll()
+  settled(result.session)
+  return client.state.workspaces[result.workspace]
+end
+
+function T.worktrees_are_listed_with_their_workspace_and_leftovers_first()
+  local repo = setup()
+  local workspace = start_workspace(repo, "ECHO task")
+  leftover(repo, "zebu")
+  local lines = open_worktrees()
+  t.eq(2, #lines)
+  t.match("! zebu", lines[1])
+  t.match("no workspace", lines[1])
+  t.match("%d[KMG]", lines[1], "a leftover shows its size")
+  t.match("  " .. workspace.slug, lines[2])
+  t.ok(lines[2]:find(workspace.name, 1, true), "the workspace is named")
+end
+
+function T.a_leftover_worktree_is_deleted_after_asking()
+  local repo = setup()
+  local path = leftover(repo, "zebu")
+  open_worktrees()
+  keys("D")
+  t.wait(function() return float_title():find("Delete") end)
+  keys("n")
+  vim.wait(100)
+  t.ok(vim.uv.fs_stat(path), "declining keeps it")
+  open_worktrees()
+  keys("D")
+  t.wait(function() return float_title():find("Delete") end)
+  keys("y")
+  t.wait(function() return not vim.uv.fs_stat(path) end, 5000, "the worktree is removed")
+end
+
+function T.a_leftover_with_uncommitted_changes_needs_a_second_yes()
+  local repo = setup()
+  local path = leftover(repo, "zebu")
+  t.write(path .. "/wip.txt", "wip\n")
+  open_worktrees()
+  keys("D")
+  t.wait(function() return float_title():find("Delete") end)
+  keys("y")
+  t.wait(function() return float_title():find("uncommitted") end, 5000, "no second question")
+  t.ok(vim.uv.fs_stat(path .. "/wip.txt"))
+  keys("n")
+  vim.wait(100)
+  t.ok(vim.uv.fs_stat(path .. "/wip.txt"), "declining keeps the changes")
+  open_worktrees()
+  keys("D")
+  t.wait(function() return float_title():find("Delete") end)
+  keys("y")
+  t.wait(function() return float_title():find("uncommitted") end)
+  keys("y")
+  t.wait(function() return not vim.uv.fs_stat(path) end, 5000, "the worktree is removed")
+end
+
+function T.the_worktree_of_an_active_workspace_is_not_deleted_from_the_list()
+  local repo = setup()
+  local workspace = start_workspace(repo, "ECHO task")
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  open_worktrees()
+  to_line(workspace.slug)
+  keys("D")
+  t.wait(function() return messages[1] end)
+  t.match("rchive", messages[1], "says what to do instead")
+  t.ok(not in_float(), "no question is asked")
+  t.ok(vim.uv.fs_stat(workspace.dir))
+end
+
+function T.a_worktree_that_outlived_its_archived_workspace_is_a_leftover()
+  local repo = setup()
+  local workspace = start_workspace(repo, "ECHO task")
+  t.sh(repo, "git worktree lock " .. workspace.dir) -- so the cleanup fails
+  client.call("archive", { workspace = workspace.id })
+  t.wait(function() return daemon._state().workspaces[workspace.id].cleanup_error end)
+  client.poll()
+  local line = open_worktrees()[1]
+  t.match("! " .. workspace.slug, line)
+  t.ok(line:find(workspace.name, 1, true), "still says whose it was")
+  t.match("archived", line)
+end
+
+function T.a_leftover_that_cannot_be_deleted_says_why()
+  local repo = setup()
+  local locked = leftover(repo, "zebu")
+  t.sh(repo, "git worktree lock " .. locked)
+  local gone = t.repo()
+  local orphan = leftover(gone, "yak")
+  vim.fn.delete(gone, "rf")
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  for slug, why in pairs({ zebu = "locked", yak = "repository is gone" }) do
+    messages = {}
+    open_worktrees()
+    to_line(slug)
+    keys("D")
+    t.wait(function() return float_title():find("Delete") end)
+    keys("y")
+    t.wait(function() return messages[1] end, 5000, "nothing said about " .. slug)
+    t.match(why, messages[1])
+  end
+  t.ok(vim.uv.fs_stat(locked) and vim.uv.fs_stat(orphan))
+end
+
+function T.no_worktrees_says_so()
+  setup()
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  avi.worktrees()
+  t.wait(function() return messages[1] end)
+  t.match("No worktrees", messages[1])
+end
+
 function T.workspace_keys_do_nothing_on_an_agents_row()
   setup()
   local id = start_chat("claude", "ECHO one")

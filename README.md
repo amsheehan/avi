@@ -174,6 +174,12 @@ is deleted with its worktree only when avi created it and it has no commits
 of its own. Commits left on a detached HEAD are kept on a branch named
 `avi/<slug>-rescued-<commit>`.
 
+"Worktrees" in the command palette lists every worktree avi made, with the
+workspace it belongs to. Leftovers, marked `!`, have no active workspace, for
+example because cleaning up after an archive failed; they come first, with
+their size, and `D` deletes one after asking. Branches are kept or deleted as
+above. Worktrees made by other tools are not listed.
+
 ## The conversation
 
 The prompt that started the session is pinned to the top of the
