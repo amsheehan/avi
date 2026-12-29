@@ -2495,6 +2495,17 @@ function T.the_badge_stays_in_the_corner()
   t.ok(not server.lua("return vim.fn.execute('messages')"):find("Error", 1, true))
 end
 
+-- It is drawn again on every resize, and the user waits for that.
+function T.a_very_long_badge_is_drawn_at_once()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local started = vim.uv.hrtime()
+  tell(server, { ("a"):rep(18000), 1 })
+  local took = (vim.uv.hrtime() - started) / 1e6
+  badge(ui, ("a"):rep(53) .. "…")
+  t.ok(took < 300, "it took " .. took .. " ms")
+end
+
 function T.nothing_the_user_does_loses_the_badge()
   local ui = helpers.avi()
   local server = to_ide(ui)

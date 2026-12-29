@@ -105,6 +105,7 @@ local function draw_badge()
   local projects = vim.tbl_map(function(one) return one.name .. " " .. one.count end, waiting)
   local text, most = " avi  " .. table.concat(projects, " · ") .. " ", math.floor(vim.o.columns / 2)
   if vim.fn.strdisplaywidth(text) > most then
+    text = vim.fn.strcharpart(text, 0, most, true) -- no more can fit, and the rest is slow
     repeat text = vim.fn.strcharpart(text, 0, vim.fn.strcharlen(text) - 1, true)
     until vim.fn.strdisplaywidth(text .. "…") <= most
     text = text .. "…"
