@@ -658,9 +658,7 @@ function T.ctrl_g_semicolon_switches_from_the_composers_insert_mode()
   t.wait(function() return ui.on() == "ide" end, 5000, "the IDE takes the screen")
 end
 
-function T.archived_and_unready_workspaces_are_refused()
-  local ui = helpers.avi()
-  local said = listen(ui)
+local function failed_workspace(ui)
   ui.lua([[
     local worktree = require("avi.worktree")
     local create = worktree.create
@@ -669,11 +667,10 @@ function T.archived_and_unready_workspaces_are_refused()
       return nil, "no"
     end
   ]])
-  local unready = workspace(ui)
-  t.eq("failed", unready.status)
-  point_at(ui, unready.id)
-  refused(ui, said, "The workspace's worktree is not ready yet.")
+  return workspace(ui)
+end
 
+local function archived_workspace(ui)
   -- One without a conversation would be deleted instead.
   local archived = workspace(ui, { text = "hello" })
   t.wait(function()
@@ -686,6 +683,18 @@ function T.archived_and_unready_workspaces_are_refused()
     ]], archived.id)
   end, 10000, "the workspace was not archived")
   ui.lua("require('avi.ui.sidebar').show_archived = true")
+  return archived
+end
+
+function T.archived_and_unready_workspaces_are_refused()
+  local ui = helpers.avi()
+  local said = listen(ui)
+  local unready = failed_workspace(ui)
+  t.eq("failed", unready.status)
+  point_at(ui, unready.id)
+  refused(ui, said, "The workspace's worktree is not ready yet.")
+
+  local archived = archived_workspace(ui)
   point_at(ui, archived.id)
   refused(ui, said, "This workspace is archived; its worktree is gone.")
 end
@@ -1054,6 +1063,22 @@ function T.the_configuration_opens_from_the_welcome_screen()
   ui.keys("c")
   t.eq({ vim.env.AVI_CONFIG, 1 }, place(ide_shown(ui)))
   not_in_avi(ui, vim.env.AVI_CONFIG)
+end
+
+-- It belongs to no workspace, so it does not matter which one the cursor is on.
+function T.the_configuration_opens_whatever_the_sidebar_cursor_is_on()
+  local repo = app_repo()
+  local ui = helpers.avi({ repo = repo .. "/src" })
+  local said = listen(ui)
+  for name, one in pairs({ failed = failed_workspace(ui), archived = archived_workspace(ui), ready = workspace(ui) }) do
+    point_at(ui, one.id)
+    ui.lua("vim.cmd.wincmd('l')")
+    ui.keys("c")
+    t.wait(function() return ui.on() == "ide" or said() ~= "" end, 5000, name .. ": nothing happened")
+    t.eq("", said(), name)
+    t.eq({ vim.env.AVI_CONFIG, 1 }, place(ide_shown(ui, repo)), name)
+    to_avi(ui)
+  end
 end
 
 function T.awkward_file_names_open_exactly()

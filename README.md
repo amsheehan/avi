@@ -40,8 +40,8 @@ From a source checkout run `./avi`. `./avi test` runs the test suite.
 avi opens on a welcome screen with single-key shortcuts: `n` new session,
 `N` new project, `p` pick a project to start a session in, `r` recent
 sessions, `f` find a file, `t` find text, `c` edit the configuration file in
-the [IDE](#ide-mode), `?` keys and `q` quit. `Ctrl-]` goes to the sidebar from
-anywhere.
+the [IDE](#ide-mode) of the main checkout, `?` keys and `q` quit. `Ctrl-]` goes
+to the sidebar from anywhere.
 
 ## How it works
 

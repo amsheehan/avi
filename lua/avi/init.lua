@@ -944,8 +944,7 @@ function M.explore(mode)
   })
 end
 
--- Open a file in the IDE of a directory or, with none, in that of what the user
--- is pointing at.
+-- Open a file in the IDE of a directory.
 function M.edit(path, line, directory)
   -- Ctrl-F can be used over another popup, such as Changes. Leaving that closes
   -- it, and M.ide does nothing in one.
@@ -1048,7 +1047,9 @@ function M.setup()
     { "t", "Find text", function() M.explore("text") end },
     { "c", "Configuration", function()
       vim.fn.mkdir(vim.fs.dirname(config.user_path()), "p")
-      M.edit(config.user_path())
+      -- Whatever the sidebar cursor is on: the file belongs to no workspace.
+      local directory = launch_directory()
+      M.edit(config.user_path(), nil, git.repository(directory) and git.main_repository(directory) or directory)
     end },
     { "?", "Keys", help },
     { "q", "Quit", quit },

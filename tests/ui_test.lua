@@ -1241,7 +1241,7 @@ function T.sending_from_insert_mode_returns_to_normal_mode()
 end
 
 function T.avi_opens_on_a_welcome_screen_with_working_keys()
-  setup()
+  local repo = setup()
   vim.wait(50)
   local _, main = unpack(vim.api.nvim_tabpage_list_wins(0))
   t.eq(main, vim.api.nvim_get_current_win(), "the welcome screen has focus")
@@ -1251,7 +1251,7 @@ function T.avi_opens_on_a_welcome_screen_with_working_keys()
   end
   local opened = opened_in_ide()
   keys("c")
-  t.eq({ { file = vim.env.AVI_CONFIG } }, opened, "c opens the configuration file")
+  t.eq({ { directory = repo, file = vim.env.AVI_CONFIG } }, opened, "c opens the configuration file")
   avi.new_session()
   send("ECHO a")
   local id = active_id()
