@@ -269,6 +269,45 @@ function T.git_functions_yield_inside_async()
   t.ok(ticked)
 end
 
+-- A shell command that leaves a child behind, which holds its stderr for
+-- `seconds` and is ended with the test.
+local function leaves_a_child(seconds)
+  local pid = t.tmp() .. "/pid"
+  t.defer(function() vim.uv.kill(tonumber(t.read(pid)), "sigkill") end)
+  return { "sh", "-c", "sleep " .. seconds .. " >&2 & echo $! > " .. pid .. "; exit 0" }
+end
+
+function T.a_child_that_holds_the_output_does_not_outlive_the_timeout_inside_async()
+  local util = require("avi.util")
+  local began = vim.uv.now()
+  local result = t.async(function() return util.exec(leaves_a_child(5), { timeout = 500 }) end)
+  t.ok(vim.uv.now() - began < 1500, "it took " .. vim.uv.now() - began .. " ms")
+  t.eq({ code = 124, stdout = "", stderr = "", ok = false }, result)
+end
+
+function T.a_command_that_ends_after_its_timeout_does_not_answer_for_the_next_one()
+  local util = require("avi.util")
+  local first, second
+  t.async(function()
+    first = util.exec(leaves_a_child(1), { timeout = 100 })
+    second = util.exec({ "sh", "-c", "sleep 1.5; echo second" })
+  end)
+  t.eq(124, first.code)
+  t.eq("second\n", second.stdout)
+end
+
+function T.a_command_that_ignores_its_timeout_is_killed_inside_async()
+  local util = require("avi.util")
+  local file = t.tmp() .. "/pid"
+  local began = vim.uv.now()
+  local result = t.async(function()
+    return util.exec({ "sh", "-c", "trap '' TERM; echo $$ > " .. file .. "; while :; do sleep 0.1; done" }, { timeout = 300 })
+  end)
+  t.ok(vim.uv.now() - began < 1500, "it took " .. vim.uv.now() - began .. " ms")
+  t.eq(124, result.code)
+  t.wait(function() return vim.uv.kill(tonumber(t.read(file)), 0) ~= 0 end, 1000, "it is still alive")
+end
+
 function T.slugs_and_names()
   t.eq("fix-the-login-redirect", names.slugify("Fix the login redirect!"))
   t.ok(#names.slugify(string.rep("word ", 30)) <= 40)
