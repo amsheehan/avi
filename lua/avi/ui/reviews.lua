@@ -22,6 +22,17 @@ local function is_open() return list ~= nil and vim.api.nvim_win_is_valid(list.w
 local function columns(text) return vim.fn.strdisplaywidth(text) end
 local function pad(text, width) return text .. string.rep(" ", width - columns(text)) end
 
+-- Like sidebar.truncate, for text whose characters can be two columns wide.
+local function cut(text, width)
+  if columns(text) <= width then return text end
+  local count, shorter = vim.fn.strchars(text), nil
+  repeat
+    count = count - 1
+    shorter = vim.fn.strcharpart(text, 0, count) .. "…"
+  until count <= 0 or columns(shorter) <= width
+  return shorter
+end
+
 local function reference(pr)
   return sidebar.truncate(vim.fs.basename(pr.repo), 24) .. " #" .. pr.number
 end
@@ -56,7 +67,7 @@ local function label(pr, mine, reference_width, width)
   local about = notes(pr, mine)
   local room = width - columns(text) - 9 -- the checks and the age
   for _, note in ipairs(about) do room = room - columns(note[1]) end
-  add(pad(sidebar.truncate(pr.title, room), room))
+  add(pad(cut(pr.title, room), room))
   for _, note in ipairs(about) do add(note[1], note[2]) end
   local checks = check_marks[pr.checks] or { " " }
   add("  ")

@@ -2665,6 +2665,31 @@ function T.a_long_title_leaves_room_for_the_rest_of_its_row()
   t.ok(vim.fn.strdisplaywidth(line) <= vim.api.nvim_win_get_width(0), "the row fits")
 end
 
+function T.a_long_title_of_wide_characters_leaves_room_for_the_rest_of_its_row()
+  setup()
+  local emoji = pull_request(42, ("🎉"):rep(120), { author = "sam", draft = true })
+  emoji.project = nil
+  stub_reviews({ review = { pull_request(41, ("修复登录页面"):rep(20), { author = "maria" }), emoji } })
+  open_reviews()
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  for _, line in ipairs(lines) do
+    t.ok(vim.fn.strdisplaywidth(line) <= vim.api.nvim_win_get_width(0), "the row fits: " .. line)
+  end
+  t.match("修.*… +@maria +2h$", lines[2])
+  t.match("🎉.*… +@sam  draft  no project here +2h$", lines[3])
+end
+
+function T.the_three_groups_are_headed_in_order()
+  setup()
+  stub_reviews({
+    team = { pull_request(3, "Three") }, review = { pull_request(2, "Two") }, mine = { pull_request(1, "One") },
+  })
+  open_reviews()
+  local found = vim.tbl_filter(function(line) return not line:find("#", 1, true) end,
+    vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  t.eq({ " Yours", " Needs your review", " Needs your team's review" }, found)
+end
+
 function T.the_list_says_when_it_loads_is_empty_or_could_not_be_fetched()
   setup()
   local reply, calls = stub_reviews({ mine = {}, review = {}, team = {} })
