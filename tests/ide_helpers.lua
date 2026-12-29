@@ -182,6 +182,14 @@ function M.avi(options)
   function ui.resize(columns, lines)
     tmux("resize-window", "-t", name, "-x", tostring(columns), "-y", tostring(lines))
   end
+  -- Run `fn` while the terminal is too busy to read what the Neovims draw.
+  function ui.stalled(fn)
+    local terminal = tonumber(tmux("display-message", "-p", "#{pid}").stdout)
+    t.defer(function() vim.uv.kill(terminal, "sigcont") end)
+    vim.uv.kill(terminal, "sigstop")
+    fn()
+    vim.uv.kill(terminal, "sigcont")
+  end
   -- As closing the terminal would.
   function ui.close() tmux("kill-session", "-t", name) end
   return ui

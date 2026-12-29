@@ -21,7 +21,9 @@ local unseen = dofile(here .. "/ui/unseen.lua")
 unseen.setup()
 
 local leaving = false
-local arriving = false -- a file is to be opened once the screen is here
+-- A file is to be opened once the screen is here. Not after :restart, which restores
+-- the files that were open.
+local arriving = AviIde.state.file ~= nil and vim.v.startreason == "normal"
 local escaped = false -- since avi last showed this IDE
 
 -- avi's terminal is gone, and with it the only way to reach this IDE until avi
@@ -240,7 +242,7 @@ vim.api.nvim_create_autocmd("VimEnter", { group = group, callback = function()
   -- Not earlier: the user's configuration has set mapleader only now.
   vim.keymap.set("n", "<Leader>;", AviIde.leave, { desc = "avi: agent view" })
   if not late:is_closing() then late:close() end
-  uncover()
+  if not arriving then uncover() end -- or UIEnter does, which follows
 end })
 
 vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
@@ -282,7 +284,16 @@ vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = function(
   -- :restart quits as well, but takes the screen to the new Neovim itself.
   if #vim.api.nvim_list_uis() == 0 or vim.v.exitreason:find("restart", 1, true) then return end
   if not vim.uv.fs_stat(AviIde.state.ui) then return end
+  local function screens() return vim.tbl_map(function(ui) return ui.chan end, vim.api.nvim_list_uis()) end
+  local before = screens()
   pcall(vim.cmd.connect, AviIde.state.ui)
+  -- The screen is told to go only after all that is still to be drawn, and Neovim
+  -- exits without sending the rest. Its channel closes once it has got everything.
+  local after = screens()
+  local left = vim.tbl_filter(function(chan) return not vim.list_contains(after, chan) end, before)
+  vim.wait(10000, function()
+    return vim.iter(left):all(function(chan) return next(vim.api.nvim_get_chan_info(chan)) == nil end)
+  end, 5)
 end })
 
 -- Another one after each edit, with another name, and in each process.

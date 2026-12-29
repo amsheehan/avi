@@ -164,8 +164,9 @@ function M.start(directory, arrival)
     "--embed", "--listen", address,
     "--cmd", "let g:avi_ide = " .. quoted(arrival),
     "--cmd", "luafile " .. vim.fn.fnameescape(vim.env.AVI_ROOT .. "/lua/avi/ide_glue.lua"),
+    -- Not arrival.file, which the glue opens: when Neovim asks about a swap file for
+    -- an argument, the answer Abort ends it with no chance to return the screen.
   }
-  if arrival.file then vim.list_extend(args, { "+" .. (arrival.line or 1), arrival.file }) end
   -- Two starts at once would launch two IDEs, one of them out of reach. The
   -- system drops this lock by itself if avi dies.
   local lock = vim.uv.fs_open(address .. ".lock", "a", 384)

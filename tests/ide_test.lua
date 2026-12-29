@@ -1441,8 +1441,8 @@ function T.a_relative_path_is_avis_own()
   t.eq({ ui.repo .. "/src/app.lua", 2 }, place(edit_from_avi(ui, "app.lua", 2)))
 end
 
--- What a crashed Neovim leaves behind. The question about it must be readable.
-function T.neovims_question_about_a_swap_file_can_be_answered()
+-- avi, and a file with what a crashed Neovim leaves behind.
+local function with_swap_file()
   local swap = t.tmp()
   local ui = helpers.avi({ repo = app_repo(), config = "vim.g.mapleader = ' '\nvim.o.directory = '" .. swap .. "'" })
   local file = ui.repo .. "/src/app.lua"
@@ -1450,11 +1450,21 @@ function T.neovims_question_about_a_swap_file_can_be_answered()
     "-c", "call setline(1, 'lost')", "-c", "preserve", "-c", "lua vim.uv.kill(vim.fn.getpid(), 'sigkill')" },
     { env = ide.env(), clear_env = true }):wait()
   t.ok(vim.uv.fs_stat(swap .. "/app.lua.swp"), "no swap file")
+  return ui, file
+end
+
+local function asks_about_swap(ui, where)
+  t.wait(function() return ui.screen():find("(E)dit anyway", 1, true) end, 3000, where .. ": no question\n" .. ui.screen())
+end
+
+-- The question about it must be readable.
+function T.neovims_question_about_a_swap_file_can_be_answered()
+  local ui, file = with_swap_file()
   local server = to_ide(ui)
   local function question(where, answer)
     to_avi(ui)
     edit_from_avi(ui, file, 2)
-    t.wait(function() return ui.screen():find("(E)dit anyway", 1, true) end, 3000, where .. ": no question\n" .. ui.screen())
+    asks_about_swap(ui, where)
     ui.keys(answer)
   end
   local function asks(where)
@@ -1486,6 +1496,37 @@ function T.neovims_question_about_a_swap_file_can_be_answered()
   to_avi(ui)
 end
 
+-- Neovim ends when the question about a file it was started with is answered with
+-- Abort, and runs no autocommand that could return the screen.
+function T.a_new_ide_survives_every_answer_about_a_swap_file()
+  for _, answer in ipairs({ "a", "q", "e" }) do
+    local ui, file = with_swap_file()
+    ui.lua("local file, directory = ...; vim.schedule(function() require('avi').edit(file, 2, directory) end)", file, ui.repo)
+    asks_about_swap(ui, answer)
+    ui.keys(answer)
+    local server = ide_shown(ui)
+    t.wait(function() return server.lua("return vim.api.nvim_get_mode().mode") == "n" end, 3000, answer .. ": it still waits")
+    if answer == "e" then opens_at(server, file, 2) end
+    t.ok(not vim.wait(1000, function() return ui.on() ~= "ide" end), answer .. ": it stays on the IDE")
+    to_avi(ui)
+  end
+end
+
+-- :restart restores the files that were open, not the one avi asked for long ago.
+function T.a_restarted_ide_does_not_open_its_first_file_again()
+  local ui = helpers.avi({ repo = app_repo() })
+  local server = edit_from_avi(ui, ui.repo .. "/src/app.lua", 2)
+  local before = server.lua("return vim.fn.getpid()")
+  server.lua("vim.cmd('edit README.md | bwipeout #')")
+  ui.keys(":restart", "Enter")
+  t.wait(function() return vim.uv.kill(before, 0) ~= 0 end, 6000, "the old IDE is still running")
+  t.wait(function() return ui.on() == "ide" end, 5000, "the new IDE is not on screen")
+  server = ide_shown(ui)
+  vim.wait(500)
+  t.eq(-1, server.lua("return vim.fn.bufnr('app.lua')"))
+  t.eq(ui.repo .. "/README.md", server.lua("return vim.api.nvim_buf_get_name(0)"))
+end
+
 -- Leaving -------------------------------------------------------------------------
 
 local function ended(pid) return vim.uv.kill(pid, 0) ~= 0 end
@@ -1511,6 +1552,46 @@ function T.quitting_the_ide_returns_to_avi()
   ends(first, "the IDE")
   t.ok(not ide.running(ide.address(ui.repo)))
   t.ok(pid(to_ide(ui)) ~= first, "a later switch starts a new one")
+end
+
+-- Neovim exits without sending what still waits for a slow terminal, and so could
+-- end before the terminal's client knows where to go.
+function T.quitting_with_much_still_to_draw_returns_to_avi()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local editor = pid(server)
+  ui.stalled(function()
+    server.lua([[
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.fn["repeat"]({ ("0123456789"):rep(12) }, 40))
+      vim.schedule(function()
+        for _ = 1, 10 do vim.cmd("redraw!") end
+        vim.cmd("qa!")
+      end)
+    ]])
+    vim.wait(500)
+  end)
+  t.wait(function() return ui.on() == "avi" end, 10000, "avi never took the screen back")
+  ends(editor, "the IDE")
+end
+
+-- The other screen has nowhere to go, and closes only when the IDE has ended.
+function T.quitting_does_not_wait_for_a_second_screen()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  helpers.attach(ide.address(ui.repo))
+  t.wait(function() return server.lua("return #vim.api.nvim_list_uis()") == 2 end, 3000, "no second screen")
+  local file = t.tmp() .. "/took"
+  server.lua([[
+    local file, started = ..., nil
+    vim.api.nvim_create_autocmd("QuitPre", { callback = function() started = vim.uv.hrtime() end })
+    vim.api.nvim_create_autocmd("VimLeave", { callback = function()
+      vim.fn.writefile({ tostring((vim.uv.hrtime() - started) / 1e6) }, file)
+    end })
+  ]], file)
+  ui.keys(":qa!", "Enter")
+  t.wait(function() return ui.on() == "avi" end, 5000, "avi never took the screen back")
+  local took = tonumber(t.wait(function() return t.read(file) end, 5000, "the IDE is still running"))
+  t.ok(took < 1500, "it took " .. took .. " ms")
 end
 
 function T.quitting_that_neovim_refuses_stays_on_the_ide()
