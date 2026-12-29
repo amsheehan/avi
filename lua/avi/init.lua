@@ -14,6 +14,7 @@ local explore = require("avi.ui.explore")
 local git = require("avi.git")
 local models = require("avi.ui.models")
 local motion = require("avi.ui.motion")
+local notifier = require("avi.notifier")
 local picker = require("avi.ui.picker")
 local remote = require("avi.remote")
 local render = require("avi.ui.render")
@@ -1059,10 +1060,9 @@ end
 
 -- State changes -----------------------------------------------------------------
 
-local function os_notify(title, text)
+local function os_notify(text)
   if focused or vim.fn.has("mac") ~= 1 or #vim.api.nvim_list_uis() == 0 then return end
-  local script = "display notification " .. vim.json.encode(text) .. " with title " .. vim.json.encode(title)
-  pcall(vim.system, { "osascript", "-e", script }, {}, function() end)
+  notifier.send(text)
 end
 
 local function play_sound(name)
@@ -1090,7 +1090,7 @@ local function on_state()
         local settings = config.load(workspace and (workspace.repository or workspace.dir))
         if settings.notify then
           vim.notify((session.name or id) .. " " .. message)
-          os_notify("avi", (session.name or id) .. " " .. message)
+          os_notify((session.name or id) .. " " .. message)
         end
         if needs_you and settings.sound then play_sound(settings.sound) end
       end
