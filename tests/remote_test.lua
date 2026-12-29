@@ -190,8 +190,11 @@ function T.login_signs_in_the_sessions_agent_where_it_runs()
   t.wait(function() return transcript():find("PROMPT[ECHO two]", 1, true) end, 10000)
   t.eq(before + 1, starts())
   -- A session on this computer signs in here.
+  local gemini = vim.env.AVI_GEMINI
+  vim.env.AVI_GEMINI = vim.env.AVI_ROOT .. "/tests/bin/agy"
+  t.defer(function() vim.env.AVI_GEMINI = gemini end)
   avi.sign_in("gemini")
-  t.eq({ "login" }, vim.list_slice(started[2][1], 2))
+  t.eq({ vim.env.AVI_GEMINI, "login" }, started[2][1])
 end
 
 function T.changes_files_and_search_are_the_machines()
@@ -617,6 +620,7 @@ function T.a_conversation_is_kept_here()
   client.poll()
   avi.open(id)
   t.match("PROMPT%[ECHO two%]", transcript())
+  t.wait(function() return remote.status(name) == "off" end, 5000, "the offline connection attempt finishes")
   -- Another background process over there counts from the start.
   os.remove(fake .. "/unreachable")
   local kept = remote.saved(id)
