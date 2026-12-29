@@ -410,13 +410,19 @@ The others are dimmed and say `no project here`.
   workspace detached at its newest commit. Picking it again reuses that
   workspace, moved to the newest commit, unless you archived it.
 
+While a review starts, or a workspace is un-archived for one, avi waits at most
+about 15 seconds for each call to GitHub or git's remote. After that it says
+which one did not answer and starts nothing, so you can try again. Preparing a
+new worktree goes on in the background and can take longer.
+
 The reviewer is a chat in that workspace named `Review #<n>`, in ask mode. When
 another agent is installed it uses that one rather than the session's, which on
 your own work is the one that wrote the code. It is told to change nothing and
-not to run the project's code or tests. You can watch it, steer it and
-interrupt it like any chat. `Enter` on a pull request whose review is under way
-opens the reviewer, or the session that is working on the findings or has a
-question for you.
+not to run the project's code or tests. You can watch it, steer it and interrupt
+it like any chat. On someone else's pull request it never runs at full auto,
+whatever the project's permission level is. `Enter` on a pull request whose
+review is under way opens the reviewer, or the session that is working on the
+findings or has a question for you.
 
 ### Findings and posting
 
@@ -462,11 +468,15 @@ session shows the review, says "The review found nothing." and the review ends.
 
 The fixes are not committed at the end of the turn, so you can choose. That
 holds until the review ends: if you send a message instead of answering, the
-question goes away, the review is over and turns commit as usual again. Picking
-the pull request afterwards starts a new review, posted like the first. A
-review also stops, with a notice, if the reviewer's or the session's turn fails
-or is interrupted, or if the background process restarts in the middle of one.
-Questions already asked survive a restart.
+question goes away, the review is over and turns commit as usual again. This
+covers the session that has the review. Another chat in the same workspace still
+commits at the end of its own turns, and that commit takes in the fixes too.
+Picking the pull request afterwards starts a new review, posted like the first.
+A review also stops, with a notice, if the reviewer's or the session's turn
+fails or is interrupted, or if the background process restarts in the middle of
+one. Questions already asked survive a restart. If it restarts while a review is
+being posted, the session shows the findings and tells you to check the pull
+request, since the review may be on GitHub already.
 
 ### Someone else's code is not run
 
@@ -476,19 +486,36 @@ checkout's own agent settings, full auto is off, Gemini is not available, and
 only Claude or Codex reviews. avi does not commit or push from it or show it
 with Spotlight, and git hooks are off for avi's own git commands there.
 
-This is not so for a workspace you already have on that pull request or its
-branch, such as your own checkout switched to a colleague's branch. avi uses it
-as it is: its agents, settings, permissions, commit and push all behave as in
-any workspace of yours. The findings are still held until you choose what to
-post, and fix is still not offered.
+This is not so for a workspace of your own that is on that pull request or its
+branch, such as your own checkout switched to a colleague's branch. The
+workspace avi made for an earlier review of the pull request is not one of
+those. avi uses your own workspace as it is: its settings, commit and push, and
+the permissions of every chat but the reviewer, all behave as in any workspace
+of yours. The findings are still held until you choose what to post, and fix is
+still not offered.
 
-One limit: a program that your own git configuration names by a path inside the
-checkout (`core.fsmonitor`, a `filter` or `textconv`, `hook.<name>.command`)
-would still run.
+The limits, in a workspace avi made for someone else's pull request:
 
-With no workspace on it, your own pull request from a fork, or from any
-repository other than the project's `origin`, is treated as someone else's code:
-it cannot be fixed here. It is still posted straight away.
+- **Your git configuration.** A program that it names by a path inside the
+  checkout (`core.fsmonitor`, a `filter` or `textconv`, `hook.<name>.command`)
+  still runs.
+- **Your editor.** Opening a file from that workspace lets your own language
+  tools run on it, and some of them run code from the checkout. avi therefore
+  asks before it opens the first one, once for each workspace every time you run
+  avi.
+- **Your agent settings.** Commands you have allowed in your own Claude Code or
+  Codex settings are still allowed there. A rule that allows a project script,
+  such as `./test.sh`, runs the pull request's version of it. A Codex terminal
+  also keeps the `approval_policy` and `sandbox_mode` of your Codex
+  configuration: with `never`, Codex does not ask there.
+- **What the agents read.** They read the pull request's text and files, which
+  can contain instructions aimed at them. avi restricts what they may do without
+  asking. Whether to approve a command they ask for is your decision.
+
+Your own pull request from a fork, or from any repository other than the
+project's `origin`, is treated as someone else's code when no workspace of your
+own is on it: it cannot be fixed here. The workspace avi made for an earlier
+review of it does not count. It is still posted straight away.
 
 avi on your computer and avi on a cloud machine keep separate sessions. Review
 a pull request where its session lives; elsewhere it gets a new workspace.
