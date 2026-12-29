@@ -324,12 +324,12 @@ local lost = 0 -- how often M._screen_lost has tried to stop the IDEs
 function M._screen_lost()
   if starting then return end -- called again in 2 s, when it can be stopped too
   lost = lost + 1
-  local silent = false
-  for _, address in pairs(ides) do
+  for directory, address in pairs(ides) do
     local _, why = ide.stop(address, {}, own_address())
-    silent = silent or why == "silent"
+    -- Not again: by then another avi can have started a new one there.
+    if why ~= "silent" then ides[directory] = nil end
   end
-  if silent and lost < 5 then return end -- it can be busy, or hang for good
+  if next(ides) and lost < 5 then return end -- it can be busy, or hang for good
   vim.cmd.qall({ bang = true })
 end
 

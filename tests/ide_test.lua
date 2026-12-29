@@ -1269,6 +1269,25 @@ function T.a_file_found_with_ctrl_f_opens_in_the_ide()
   not_in_avi(ui, file)
 end
 
+-- As when Neovim is started with the file.
+function T.a_new_ide_has_only_the_file_it_was_opened_for()
+  local ui = helpers.avi({ repo = app_repo() })
+  local file = ui.repo .. "/src/app.lua"
+  local server = edit_from_avi(ui, file, 2)
+  opens_at(server, file, 2)
+  t.wait(function()
+    return vim.deep_equal({ file }, server.lua([[
+      return vim.tbl_map(function(buffer) return buffer.name end, vim.fn.getbufinfo({ buflisted = 1 }))
+    ]]))
+  end, 1000, "there are other buffers")
+end
+
+function T.a_configuration_that_ignores_the_screens_arrival_still_shows_the_file()
+  local ui = helpers.avi({ repo = app_repo(), config = "vim.g.mapleader = ' '\nvim.opt.eventignore:append('UIEnter')" })
+  local file = ui.repo .. "/src/app.lua"
+  opens_at(edit_from_avi(ui, file, 2), file, 2)
+end
+
 function T.a_file_opens_in_an_ide_that_is_already_running()
   local ui = helpers.avi({ repo = app_repo() })
   local process = to_ide(ui).lua("return vim.fn.getpid()")
@@ -2028,6 +2047,30 @@ function T.an_ide_no_screen_ever_showed_is_stopped_although_it_answers_late()
   ui.close()
   ends(avi, "avi", 10000)
   ends(editor, "the IDE")
+end
+
+-- avi tries again while one of its IDEs does not answer. By then another avi can have
+-- started one where it has stopped its own.
+function T.an_ide_that_replaces_a_stopped_one_is_left_alone()
+  helpers.isolate()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local first = pid(server)
+  server.lua("vim.uv.kill = function() return 0 end") -- avi is to stop it, not its own timer
+  to_avi(ui)
+  local one = workspace(ui)
+  point_at(ui, one.id)
+  local silent = pid(to_ide(ui, one.dir))
+  to_avi(ui)
+  local avi = pid(ui)
+  t.defer(function() vim.uv.kill(silent, "sigcont") end)
+  vim.uv.kill(silent, "sigstop")
+  ui.close()
+  ends(first, "the first IDE", 10000)
+  local replacement = helpers.pids(helpers.start(ui.repo))[1]
+  t.ok(not ended(avi), "avi did not try again")
+  ends(avi, "avi", 30000)
+  t.ok(not vim.wait(1000, function() return ended(replacement) end), "the new IDE ended")
 end
 
 -- Another terminal shows it right after avi has asked whether any ever did.
