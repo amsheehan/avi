@@ -204,3 +204,18 @@ On the Sprite `avi-avi-573dcb` (Ubuntu 26.04, x86_64, 2 CPUs, 4 GB):
   not move while only the page was drawn.
 - When the connection drops, kb and Chrome on the machine stop by themselves.
 - Codex's sandbox blocks `kb ctl` there too.
+
+Letting Codex's sandbox reach kb (tried with `codex sandbox`, 0.180.0, macOS):
+
+- The old settings avi uses (`sandbox = "workspace-write"`,
+  `sandbox_workspace_write.*`) have no key for Unix sockets.
+- A permission profile works, and keeps the internet closed, only in this
+  form: `features.network_proxy = true`, and a profile that extends
+  `:workspace` with `network.enabled = true`, `network.mode = "limited"` and
+  `network.unix_sockets = { "<~/.kittybrowser/kb-NAME.sock>" = "allow" }`.
+- `network.enabled = true` without the proxy opens the whole internet to the
+  sandbox; the socket entry without `enabled` does nothing.
+- Codex's documentation says profiles do not combine with the old settings:
+  where `sandbox` is given, the profile is ignored. Not tried: the profile
+  through avi's own connection to Codex, on Linux, or with the write access
+  avi gives to the repository's Git folder.

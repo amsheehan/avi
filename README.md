@@ -415,7 +415,8 @@ the window closes it.
 When kittybrowser is installed, every agent is told about its workspace's
 browser. It reads and drives the same page from its shell (`kb ctl`), and can
 open the window by itself to show you something. Those are shell commands like
-any other and follow the session's permission level.
+any other and follow the session's permission level. Codex's sandbox cannot
+reach kittybrowser, so a Codex session below `auto` asks before each of them.
 
 Each workspace has a browser of its own, named `avi-<workspace>`. What you
 sign in to there stays signed in until the workspace is deleted; archiving
