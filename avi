@@ -7,6 +7,10 @@ case "${1:-}" in
   new|ls|stop|cloud|bridge|help|--help|-h)
     exec nvim --headless -u NONE -i NONE -l "$root/lua/avi/cli.lua" "$@" ;;
   test)
+    if [ ! -f "$root/tests/run.lua" ]; then
+      printf 'avi: the test suite is available from a source checkout.\n' >&2
+      exit 1
+    fi
     exec nvim --headless -u NONE -i NONE -l "$root/tests/run.lua" ;;
 esac
 exec nvim -u "$root/init.lua" -i NONE "$@"
