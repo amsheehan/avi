@@ -19,6 +19,7 @@ local sidebar = require("avi.ui.sidebar")
 local sidebyside = require("avi.ui.sidebyside")
 local terminal = require("avi.ui.terminal")
 local tmux = require("avi.tmux")
+local unsaved = require("avi.ui.unsaved")
 local unseen = require("avi.ui.unseen")
 local util = require("avi.util")
 local welcome = require("avi.ui.welcome")
@@ -268,6 +269,66 @@ function M._screen_lost()
     if never_shown(address) then ide.stop(address) end
   end
   vim.cmd.qall({ bang = true })
+end
+
+-- Stop IDEs and then `proceed`; first show what is unsaved in them, and let the user
+-- decide. `directories` maps each directory to its IDE's address. When `quitting`, an
+-- IDE that another avi uses is left to that one.
+local function review(directories, title, quitting, proceed)
+  local own = own_address()
+  local function in_use(address)
+    local user = ide.send(address, "user", own)
+    return user == "shown" or quitting and user == "other"
+  end
+
+  -- The running IDEs, without `files` where one does not answer; or nil and why not.
+  local function gather()
+    local groups, seen = {}, {}
+    for directory, address in vim.spairs(directories) do
+      if not seen[address] and vim.uv.fs_stat(address) then
+        seen[address] = true -- one directory can have two names
+        local name, files = vim.fs.basename(directory), ide.unsaved(address)
+        if files and in_use(address) then
+          if not quitting then return nil, "The IDE for " .. name .. " is on another screen." end
+        elseif files or ide.alive(address) then
+          groups[#groups + 1] = { name = name, address = address, files = files }
+        end
+      end
+    end
+    return groups
+  end
+
+  local groups, opened, go
+  local function finish()
+    local stays = false
+    for _, group in ipairs(groups) do
+      if group.files and (in_use(group.address) or select(2, ide.stop(group.address, group.files))) then stays = true end
+    end
+    if stays then return go("These changed meanwhile.") end
+    unsaved.close()
+    proceed()
+  end
+  local function save()
+    for _, group in ipairs(groups) do
+      if group.files and #group.files > 0 and not in_use(group.address) then ide.save(group.address) end
+    end
+    go("These could not be saved.")
+  end
+  -- Ask the IDEs again, and show what is unsaved or go on.
+  go = function(note)
+    local err
+    groups, err = gather()
+    if not groups then
+      unsaved.close()
+      return report(err)
+    end
+    local undecided = vim.tbl_filter(function(group) return not group.files or #group.files > 0 end, groups)
+    if #undecided == 0 then return finish() end
+    if not opened then unsaved.open({ title = title, groups = undecided, on_save = save, on_discard = finish }) end
+    opened = true
+    if note then unsaved.set(undecided, note) end
+  end
+  go()
 end
 
 -- Sessions ------------------------------------------------------------------------
@@ -685,15 +746,18 @@ local function archive(delete)
     client.poll()
     focus_sidebar()
   end
-  picker.confirm(verb .. " " .. name .. explain, function()
-    local result, err, details = client.call(method, { workspace = workspace.id })
-    if result == nil and details and details.dirty then
-      return picker.confirm("The worktree has uncommitted changes. Discard them?", function()
-        finished(call(method, { workspace = workspace.id, force = true }))
-      end)
-    end
-    report(result == nil and err or nil)
-    finished(result)
+  local directories = workspace.dir and { [workspace.dir] = ide.address(workspace.dir) } or {}
+  review(directories, verb .. " " .. name, false, function()
+    picker.confirm(verb .. " " .. name .. explain, function()
+      local result, err, details = client.call(method, { workspace = workspace.id })
+      if result == nil and details and details.dirty then
+        return picker.confirm("The worktree has uncommitted changes. Discard them?", function()
+          finished(call(method, { workspace = workspace.id, force = true }))
+        end)
+      end
+      report(result == nil and err or nil)
+      finished(result)
+    end)
   end)
 end
 
@@ -852,7 +916,7 @@ local function help()
 end
 
 local function quit()
-  vim.cmd.qall({ bang = true })
+  review(ides, "Quit avi", true, function() vim.cmd.qall({ bang = true }) end)
 end
 
 -- Sessions of workspaces that are not archived, most recent first.

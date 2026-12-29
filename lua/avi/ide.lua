@@ -59,7 +59,7 @@ end
 -- Whether the IDE's process exists, even one that hangs. The process list says
 -- so reliably; its socket does not, because each question to an IDE that hangs
 -- waits in a queue, and a full queue refuses connections as a dead socket does.
-local function alive(address)
+function M.alive(address)
   local result = util.exec({ "ps", "-axww", "-o", "command=" })
   -- Without an answer, assume the worst of a socket file that is there.
   if not result.ok then return vim.uv.fs_stat(address) ~= nil end
@@ -80,7 +80,7 @@ local function launch(address, directory, args)
   local function answers() return M.running(address) end
   if answers() then return address, nil, true end
   -- A second IDE behind one that hangs would put its unsaved work out of reach.
-  if alive(address) then return nil, "The IDE is not answering." end
+  if M.alive(address) then return nil, "The IDE is not answering." end
   os.remove(address)
   local env = {}
   for name, value in pairs(M.env()) do env[#env + 1] = name .. "=" .. value end
@@ -124,7 +124,8 @@ function M.start(directory, arrival)
   return started, err, found
 end
 
--- The files with unsaved edits, or nil when the IDE does not answer.
+-- The files with unsaved edits, { path, name, lines, version }, or nil when the IDE
+-- does not answer.
 function M.unsaved(address)
   -- Until a screen has attached the glue is not loaded, and nothing is edited.
   local files = ask(address, [[luaeval('AviIde and AviIde.unsaved() or "[]"')]])
@@ -137,20 +138,24 @@ function M.save(address)
   return M.send(address, "save", nil, 10000) == "ok"
 end
 
--- Stop the IDE, dropping unsaved edits. Returns whether it is gone.
-function M.stop(address)
+-- Stop the IDE, dropping unsaved edits. Given `files`, what `unsaved` returned, only
+-- those: it stays when anything else is unsaved, or when a screen shows it. Returns
+-- whether it is gone and, second, why it stays: "unsaved" or "shown".
+function M.stop(address, files)
   -- One that hangs would obey later, when nobody expects it any more.
-  if not M.running(address) then return not alive(address) end
+  if not M.running(address) then return not M.alive(address) end
+  local reply = M.send(address, "stop", files and vim.tbl_map(function(file) return file.version end, files))
+  if reply == "unsaved" or reply == "shown" then return false, reply end
   -- Until a screen has attached the glue is not loaded; then quit directly.
-  if M.send(address, "stop") ~= "ok" then M.call(address, "execute('qa!')") end
-  return wait(3000, function() return not alive(address) end)
+  if reply ~= "ok" then M.call(address, [[luaeval('AviIde and 1 or vim.cmd("qa!")')]]) end
+  return wait(3000, function() return not M.alive(address) end)
 end
 
 -- Whether stopping the directory's IDE could lose work: it has unsaved edits,
 -- or it is there and does not say.
 function M.busy(directory)
   local address = M.address(directory)
-  if not address or not vim.uv.fs_stat(address) or not alive(address) then return false end
+  if not address or not vim.uv.fs_stat(address) or not M.alive(address) then return false end
   local files = M.unsaved(address)
   return not files or #files > 0
 end

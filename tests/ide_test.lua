@@ -207,10 +207,12 @@ function T.unsaved_buffers_are_reported_with_their_text()
     vim.api.nvim_buf_set_lines(panel, 0, -1, false, { "panel" })
     vim.bo[panel].modified = true
   ]])
+  local files = ide.unsaved(address)
+  for _, file in ipairs(files) do file.version = nil end
   t.eq({
     { path = directory .. "/README.md", name = "README.md", lines = { "changed" } },
     { path = "", name = "[No Name]", lines = { "scratch" } },
-  }, ide.unsaved(address))
+  }, files)
   t.ok(ide.busy(directory))
 end
 
@@ -257,6 +259,31 @@ function T.save_says_when_a_buffer_has_no_file()
   local address, server = open()
   server.lua('vim.api.nvim_buf_set_lines(0, 0, -1, false, { "scratch" })')
   t.eq(false, ide.save(address))
+end
+
+-- Neovim would ask whether to write over the agent's change, and wait for ever
+-- for an answer: a hidden IDE has no screen to ask on.
+function T.save_writes_a_file_that_changed_on_disk_without_asking()
+  local address, server, directory = open()
+  edit(server)
+  vim.wait(1100) -- the times of files are compared in seconds on some systems
+  t.write(directory .. "/README.md", "agent was here\n")
+  t.eq(true, ide.save(address))
+  t.eq("changed\n", t.read(directory .. "/README.md"))
+end
+
+-- What nobody has seen is not dropped, nor what somebody is looking at.
+function T.stop_can_be_limited_to_the_edits_that_were_seen()
+  local address, server = open()
+  edit(server)
+  t.eq({ false, "shown" }, { ide.stop(address, ide.unsaved(address)) })
+  server.lua("vim.api.nvim_list_uis = function() return {} end")
+  t.eq({ false, "unsaved" }, { ide.stop(address, {}) })
+  local seen = ide.unsaved(address)
+  server.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'more' })")
+  t.eq({ false, "unsaved" }, { ide.stop(address, seen) })
+  t.ok(server.alive())
+  t.eq(true, (ide.stop(address, ide.unsaved(address))))
 end
 
 function T.save_waits_for_slow_formatting()
@@ -1711,6 +1738,337 @@ function T.a_restarted_avi_still_knows_its_terminal()
   ui.close()
   ends(avi, "avi")
   ends(editor, "the IDE")
+end
+
+-- Unsaved files ---------------------------------------------------------------------
+
+function T.the_diff_of_an_unsaved_file_is_against_the_disk()
+  local unsaved = require("avi.ui.unsaved")
+  local parse = require("avi.ui.sidebyside").parse
+  local path = t.tmp() .. "/a.txt"
+  local function diff(disk, lines)
+    t.write(path, disk)
+    return unsaved.diff({ path = path, name = "a.txt", lines = lines })
+  end
+  local changed = diff("one\ntwo\n", { "one", "2", "three" })
+  t.eq({ "diff --git a/a.txt b/a.txt", "@@ -1,2 +1,3 @@", " one", "-two", "+2", "+three" }, changed)
+  local parsed = parse(changed)
+  t.eq({ 1, "a.txt", 2, 1 }, { #parsed, parsed[1].path, parsed[1].added, parsed[1].deleted })
+
+  -- Without a file on disk everything is new. A plugin's buffer has its own address.
+  for _, nowhere in ipairs({ "", path .. ".new", "plugin://it", vim.fs.dirname(path) }) do
+    local new = unsaved.diff({ path = nowhere, name = "it", lines = { "a" } })
+    t.eq({ "diff --git a/it b/it", "@@ -0,0 +1 @@", "+a" }, new, nowhere)
+    t.eq(1, #parse(new)[1].hunks)
+  end
+
+  -- How lines end is not an edit.
+  local function edits(...) return vim.list_slice(diff(...), 3) end
+  t.eq({ " one", "-two", "+2" }, edits("one\r\ntwo\r\n", { "one", "2" }), "DOS lines")
+  t.eq({ " one", "+two" }, edits("one", { "one", "two" }), "no newline at the end")
+  t.eq({ "-one" }, edits("one\n", { "" }), "emptied")
+  t.eq({}, edits("one\n", { "one" }), "the same text")
+  t.eq({ " one", "+a\0b" }, edits("one\n", { "one", "a\nb" }), "Neovim keeps a NUL as a newline")
+end
+
+-- The text of the pane's two halves, left and right, or false when it is closed.
+local function pane(ui)
+  return ui.lua([[
+    local windows = vim.tbl_filter(function(window)
+      return vim.api.nvim_win_get_config(window).relative ~= ""
+    end, vim.api.nvim_list_wins())
+    table.sort(windows, function(a, b) return vim.fn.win_screenpos(a)[2] < vim.fn.win_screenpos(b)[2] end)
+    return #windows == 2 and vim.tbl_map(function(window)
+      return table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(window), 0, -1, false), "\n")
+    end, windows)
+  ]])
+end
+
+local function on_screen(ui, ...)
+  for _, text in ipairs({ ... }) do
+    t.wait(function() return ui.screen():find(text, 1, true) end, 6000, "not on screen: " .. text .. "\n" .. ui.screen())
+  end
+end
+
+-- Change a file of an IDE to a line of text, from outside.
+local function change(server, file, text)
+  server.lua([[
+    local file, text = ...
+    if vim.fn.bufnr() ~= vim.fn.bufnr(file) then vim.cmd("hide edit " .. file) end
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { text })
+  ]], file, text)
+end
+
+-- avi in front, its IDE hidden with README.md changed to "edited".
+local function with_unsaved(options)
+  local ui = helpers.avi(options)
+  local server = to_ide(ui)
+  change(server, "README.md", "edited")
+  to_avi(ui)
+  return ui, server, pid(ui), pid(server)
+end
+
+local function press_quit(ui) ui.keys("C-]", "q") end
+
+local function still_unsaved(server)
+  t.eq({ true, "edited" }, server.lua([[
+    local buffer = vim.fn.bufnr("README.md")
+    return { vim.bo[buffer].modified, vim.api.nvim_buf_get_lines(buffer, 0, 1, false)[1] }
+  ]]))
+end
+
+function T.quitting_with_nothing_unsaved_stops_the_ides_and_quits()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  to_avi(ui)
+  local avi, editor = pid(ui), pid(server)
+  -- Its own timer would stop it as well, once avi is gone.
+  server.lua("vim.uv.kill = function() return 0 end")
+  press_quit(ui)
+  ends(avi, "avi")
+  ends(editor, "the IDE")
+end
+
+function T.quitting_shows_what_is_unsaved_and_cancel_changes_nothing()
+  local ui, server, avi, editor = with_unsaved()
+  for _, key in ipairs({ "q", "Escape" }) do
+    press_quit(ui)
+    on_screen(ui, "Quit avi", vim.fs.basename(ui.repo), "README.md", "- hello", "+ edited",
+      " s save all · x quit without saving · q cancel ")
+    ui.keys(key)
+    t.wait(function() return not pane(ui) end, 3000, "the pane is still open")
+    t.eq(true, ui.lua("return vim.api.nvim_get_current_win() == require('avi.ui.sidebar').window"))
+  end
+  t.ok(not vim.wait(1000, function() return ended(avi) or ended(editor) end), "one of them ended")
+  still_unsaved(server)
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+
+  press_quit(ui)
+  on_screen(ui, " s save all")
+  ui.resize(80, 24)
+  on_screen(ui, "╰s save all · x quit without saving · q cancel")
+end
+
+function T.save_all_writes_the_files_and_quits()
+  local ui, _, avi, editor = with_unsaved()
+  press_quit(ui)
+  on_screen(ui, "+ edited")
+  ui.keys("s")
+  ends(avi, "avi")
+  ends(editor, "the IDE")
+  t.eq("edited\n", t.read(ui.repo .. "/README.md"))
+end
+
+function T.quit_without_saving_leaves_the_disk_alone()
+  local ui, _, avi, editor = with_unsaved()
+  press_quit(ui)
+  on_screen(ui, "+ edited")
+  ui.keys("x")
+  ends(avi, "avi")
+  ends(editor, "the IDE")
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+end
+
+function T.save_all_keeps_the_pane_for_what_cannot_be_saved()
+  local ui, server, avi, editor = with_unsaved()
+  server.lua([[
+    vim.cmd("hide enew")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "scratch" })
+    vim.cmd("hide edit gone/file.txt")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "lost" })
+  ]])
+  press_quit(ui)
+  on_screen(ui, "README.md", "[No Name]", "gone/file.txt")
+  ui.keys("s")
+  on_screen(ui, "These could not be saved.")
+  t.eq("edited\n", t.read(ui.repo .. "/README.md"))
+  local tree = pane(ui)[1]
+  t.ok(tree:find("[No Name]", 1, true), tree)
+  t.ok(tree:find("gone/file.txt", 1, true), tree)
+  t.ok(not tree:find("README.md", 1, true), tree)
+  t.ok(not vim.wait(1000, function() return ended(avi) or ended(editor) end), "one of them ended")
+end
+
+-- Every file of every IDE can be looked at, with the keys of the Changes pane.
+function T.the_pane_shows_the_files_of_all_ides()
+  local ui, server = with_unsaved()
+  server.lua("vim.fn.writefile(vim.split(('x'):rep(99, '\\n'), '\\n'), 'long.txt')")
+  change(server, "long.txt", "short")
+  local one = workspace(ui)
+  point_at(ui, one.id)
+  change(to_ide(ui, one.dir), "README.md", "elsewhere")
+  to_avi(ui)
+  press_quit(ui)
+  on_screen(ui, vim.fs.basename(ui.repo), vim.fs.basename(one.dir), "README.md", "long.txt")
+  local seen = {}
+  for _ = 1, 3 do
+    for _, text in ipairs({ "edited", "elsewhere", "short" }) do
+      if pane(ui)[2]:find(text, 1, true) then seen[text] = true end
+    end
+    ui.keys("j")
+    vim.wait(200)
+  end
+  t.eq({ edited = true, elsewhere = true, short = true }, seen)
+
+  local function top() return ui.lua("return vim.api.nvim_win_call(_G.diff, function() return vim.fn.line('w0') end)") end
+  ui.lua("_G.tree = vim.api.nvim_get_current_win()")
+  ui.keys("Tab")
+  t.wait(function() return ui.lua("return vim.api.nvim_get_current_win() ~= _G.tree") end, 3000, "Tab did nothing")
+  ui.lua("_G.diff = vim.api.nvim_get_current_win()")
+  ui.keys("Tab")
+  t.wait(function() return ui.lua("return vim.api.nvim_get_current_win() == _G.tree") end, 3000, "Tab did not return")
+  for _ = 1, 3 do
+    if pane(ui)[2]:find("short", 1, true) then break end
+    ui.keys("k")
+    vim.wait(200)
+  end
+  ui.keys("C-d")
+  t.wait(function() return top() > 1 end, 3000, "Ctrl-D did not scroll the diff")
+  ui.keys("C-u")
+  t.wait(function() return top() == 1 end, 3000, "Ctrl-U did not scroll the diff")
+
+  -- As the Changes pane, it goes away when another pane of avi is used.
+  ui.lua("vim.api.nvim_set_current_win(require('avi.ui.sidebar').window)")
+  t.wait(function() return not pane(ui) end, 3000, "the pane is still open")
+end
+
+-- The pane can stay open for long, and another avi can show the same IDE.
+function T.edits_made_after_the_pane_opened_are_shown_before_they_are_dropped()
+  local ui, server, avi, editor = with_unsaved()
+  press_quit(ui)
+  on_screen(ui, "+ edited")
+  change(server, "README.md", "edited again")
+  ui.keys("x")
+  on_screen(ui, "These changed meanwhile.", "+ edited again")
+  t.ok(not ended(avi) and not ended(editor), "one of them ended")
+  ui.keys("x")
+  ends(avi, "avi")
+  ends(editor, "the IDE")
+end
+
+-- Agents keep working while the pane is open.
+function T.a_file_that_changed_on_disk_is_shown_again_before_it_is_written_over()
+  local ui, _, avi = with_unsaved()
+  press_quit(ui)
+  on_screen(ui, "- hello")
+  t.write(ui.repo .. "/README.md", "agent was here\n")
+  ui.keys("s")
+  on_screen(ui, "These changed meanwhile.", "- agent was here")
+  t.eq("agent was here\n", t.read(ui.repo .. "/README.md"))
+  ui.keys("s")
+  ends(avi, "avi")
+  t.eq("edited\n", t.read(ui.repo .. "/README.md"))
+end
+
+-- What is unsaved in it is not known, so no choice may touch it.
+function T.an_ide_that_does_not_answer_is_listed_and_left_running()
+  local ui, server, avi, editor = with_unsaved()
+  t.defer(function() vim.uv.kill(editor, "sigcont") end)
+  vim.uv.kill(editor, "sigstop")
+  press_quit(ui)
+  on_screen(ui, vim.fs.basename(ui.repo), "not answering")
+  ui.keys("s")
+  on_screen(ui, "These could not be saved.", "not answering")
+  t.ok(not ended(avi), "avi quit although something may be unsaved")
+  ui.keys("x")
+  ends(avi, "avi", 10000)
+  -- It must not find out by itself, for this test, that its terminal is gone.
+  vim.uv.kill(editor, "sigcont")
+  t.ok(not vim.wait(3000, function() return ended(editor) end), "the IDE ended")
+  still_unsaved(server)
+end
+
+-- On its screen, or hidden while it is that avi's to return to.
+function T.quitting_leaves_an_ide_that_another_avi_uses_alone()
+  for _, hidden in ipairs({ false, true }) do
+    local first, server, avi, editor = with_unsaved()
+    local second = helpers.avi({ repo = first.repo })
+    to_ide(second)
+    if hidden then to_avi(second) end
+    press_quit(first)
+    ends(avi, "the first avi")
+    t.ok(not vim.wait(3000, function() return ended(editor) end), "the IDE ended")
+    still_unsaved(server)
+    t.eq("hello\n", t.read(first.repo .. "/README.md"))
+    t.eq(hidden and "avi" or "ide", second.on())
+  end
+end
+
+-- One with a conversation, which archiving keeps.
+local function workspace_with_ide(ui)
+  local one = workspace(ui, { text = "hello" })
+  t.wait(function()
+    return ui.lua([[
+      local client = require("avi.client")
+      client.poll()
+      return client.sessions_of(...)[1].agent == "done"
+    ]], one.id)
+  end, 10000, "the agent did not finish")
+  point_at(ui, one.id)
+  return one, to_ide(ui, one.dir)
+end
+
+local function archived(ui, id)
+  return ui.lua([[
+    local client = require("avi.client")
+    client.poll()
+    return client.state.workspaces[...].archived_at ~= nil
+  ]], id)
+end
+
+function T.archiving_a_workspace_asks_about_its_unsaved_files_and_stops_its_ide()
+  local ui = helpers.avi()
+  local one, server = workspace_with_ide(ui)
+  local editor = pid(server)
+  change(server, "README.md", "edited")
+  to_avi(ui)
+  point_at(ui, one.id)
+  local name = ui.lua("return require('avi.client').state.workspaces[...].name", one.id)
+
+  ui.keys("A")
+  on_screen(ui, "Archive " .. name, "README.md", "- hello", "+ edited")
+  ui.keys("q")
+  t.wait(function() return not pane(ui) end, 3000, "the pane is still open")
+  t.ok(not ended(editor) and not archived(ui, one.id))
+  still_unsaved(server)
+
+  ui.keys("A")
+  on_screen(ui, "+ edited")
+  ui.keys("x")
+  on_screen(ui, "and remove its worktree?")
+  ends(editor, "the IDE")
+  ui.keys("y")
+  t.wait(function() return archived(ui, one.id) end, 5000, "not archived\n" .. ui.screen())
+end
+
+function T.deleting_a_workspace_asks_about_its_unsaved_files_too()
+  local ui = helpers.avi()
+  local one, server = workspace_with_ide(ui)
+  change(server, "README.md", "edited")
+  to_avi(ui)
+  point_at(ui, one.id)
+  ui.keys("D")
+  on_screen(ui, "Delete ", "+ edited")
+  -- Saved, they are changes in the worktree, which avi asks about as always.
+  ui.keys("s")
+  on_screen(ui, "and its conversation?")
+  t.eq("edited\n", t.read(one.dir .. "/README.md"))
+  ui.keys("y")
+  on_screen(ui, "uncommitted changes")
+end
+
+function T.a_workspace_whose_ide_is_on_another_screen_is_not_archived()
+  local first = helpers.avi()
+  local one, server = workspace_with_ide(first)
+  change(server, "README.md", "edited")
+  local second = helpers.avi({ repo = first.repo })
+  local said = listen(second)
+  point_at(second, one.id)
+  second.keys("A")
+  t.wait(function() return said() ~= "" end, 5000, "nothing was said")
+  t.eq("The IDE for " .. vim.fs.basename(one.dir) .. " is on another screen.", said())
+  t.eq("", second.lua("return vim.api.nvim_win_get_config(0).relative"), "it asks nothing")
+  still_unsaved(server)
 end
 
 return T

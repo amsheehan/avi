@@ -215,6 +215,7 @@ function AviIde.unsaved()
         path = path,
         name = path == "" and "[No Name]" or vim.fn.fnamemodify(path, ":."),
         lines = vim.api.nvim_buf_get_lines(buffer, 0, -1, false),
+        version = buffer .. ":" .. vim.api.nvim_buf_get_changedtick(buffer), -- another after each edit
       }
     end
   end
@@ -223,12 +224,39 @@ function AviIde.unsaved()
 end
 
 function AviIde.save()
-  vim.cmd("silent! wall")
+  for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
+    local kind = vim.bo[buffer].buftype
+    if vim.bo[buffer].modified and (kind == "" or kind == "acwrite") and not vim.bo[buffer].readonly then
+      -- Not :wall: for a file that changed on disk it asks whether to write over that,
+      -- and a hidden IDE would wait for ever. The user has seen the difference in avi.
+      -- An error in one leaves the others to be written.
+      pcall(vim.api.nvim_buf_call, buffer, function() vim.cmd(kind == "" and "silent! write!" or "silent! write") end)
+    end
+  end
   -- silent! also hides why a file could not be written.
   return AviIde.unsaved() == "[]" and "ok" or "unsaved"
 end
 
-function AviIde.stop()
+-- Who has a use for this IDE, asked by the avi whose socket is given: "shown" while
+-- it is on a screen, "other" while another avi that showed it last still runs, or "free".
+function AviIde.user(json)
+  if #vim.api.nvim_list_uis() > 0 then return "shown" end
+  local avi = AviIde.state
+  local runs = avi.tui and vim.uv.kill(avi.tui, 0) == 0
+  return runs and avi.ui ~= decode(json) and "other" or "free"
+end
+
+-- Quit, dropping unsaved edits. Given a list of versions (see AviIde.unsaved), only
+-- when nothing else is unsaved and no screen shows this IDE: checked here, as avi
+-- could not ask and stop it in one step.
+function AviIde.stop(json)
+  local seen = decode(json)
+  if type(seen) == "table" then
+    if #vim.api.nvim_list_uis() > 0 then return "shown" end
+    for _, file in ipairs(vim.json.decode(AviIde.unsaved())) do
+      if not vim.list_contains(seen, file.version) then return "unsaved" end
+    end
+  end
   -- Later, so this reply gets out first.
   vim.schedule(function() vim.cmd("qa!") end)
   return "ok"

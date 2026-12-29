@@ -325,6 +325,23 @@ unsaved. An IDE with unsaved files keeps running until they are saved, and the
 next switch to its directory returns to it. Agents and dev servers carry on as
 always.
 
+Quitting avi with `q` stops the IDEs you switched to, and archiving or deleting a
+workspace stops its IDE. When files in them are unsaved, avi shows them first, in
+a pane like the Changes pane: the files of each IDE on the left, and on the right
+what saving the selected one would change on disk.
+
+| Key | Action |
+| --- | --- |
+| `s` | Save all and go on. What cannot be saved, such as a buffer without a name, stays in the pane, and avi goes no further. |
+| `x` | Go on without saving: the edits are lost. |
+| `q`, `Esc` | Cancel: nothing is saved, stopped or lost. |
+
+`j` / `k`, `Tab` and `Ctrl-D` / `Ctrl-U` work as in the Changes pane. An IDE that
+does not answer is listed as such and left running. One that another avi is using
+is left alone when you quit, and its workspace cannot be archived or deleted while
+it is on that screen. A merged pull request does not archive a workspace whose IDE
+has unsaved files.
+
 The IDE is your own Neovim configuration, with your plugins, keys and colours.
 avi adds only the `<Leader>;` key and the transition, and writes nothing into
 your configuration. `"animations": false` switches without the transition.

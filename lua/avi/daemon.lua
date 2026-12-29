@@ -6,6 +6,7 @@ local common = require("avi.provider.common")
 local config = require("avi.config")
 local devserver = require("avi.devserver")
 local git = require("avi.git")
+local ide = require("avi.ide")
 local names = require("avi.names")
 local spotlight = require("avi.spotlight")
 local tmux = require("avi.tmux")
@@ -266,7 +267,7 @@ local function refresh_git(workspace, with_pr)
         end
       end
       if workspace.archive_when_idle and workspace.managed and settings(workspace).auto_archive_merged then
-        local idle = true
+        local idle = not ide.busy(workspace.dir)
         for _, session in ipairs(sessions_of(workspace.id)) do
           if session.agent == "active" or #session.queue > 0 then idle = false end
         end
@@ -1132,6 +1133,14 @@ end
 local function teardown(workspace, force)
   if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not force and git.is_dirty(workspace.dir) then
     error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
+  end
+  -- While the directory exists, as the address comes from its real path. The UI has
+  -- asked about unsaved files by now; what turned up since then is not dropped.
+  local address = workspace.dir and ide.address(workspace.dir)
+  if address and vim.uv.fs_stat(address) then
+    local _, stays = ide.stop(address, {})
+    if stays == "shown" then fail("The workspace's IDE is on another screen.") end
+    if stays then fail("The workspace's IDE has unsaved files.") end
   end
   local spotlighted = workspace.repository and state.spotlights and state.spotlights[workspace.repository]
   if spotlighted and spotlighted.workspace == workspace.id then
