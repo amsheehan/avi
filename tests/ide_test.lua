@@ -690,6 +690,46 @@ function T.the_dither_demo_does_not_cancel_a_switch()
   t.wait(function() return ui.on() == "ide" end, 5000, "the IDE never took the screen")
 end
 
+-- Neither side may end up covered, or taking no more keys.
+function T.a_transition_that_goes_wrong_does_not_stop_a_switch()
+  for what, change in pairs({
+    ["an error"] = "local frame = dither.frame; local count = 0; dither.frame = function(...)"
+      .. " count = count + 1; if count > 2 then dither.frame = frame; error('broken') end; return frame(...) end",
+    ["an interruption"] = "local cover = dither.cover; dither.cover = function(done)"
+      .. " dither.cover = cover; cover(done); vim.defer_fn(dither.solid, 50) end",
+  }) do
+    local ui = helpers.avi()
+    local said = listen(ui)
+    ui.lua("local dither = require('avi.ui.dither'); " .. change)
+    ui.keys("Space", ";")
+    t.wait(function() return ui.on() == "ide" end, 5000, what .. ": the IDE never took the screen")
+    local server = ide_shown(ui)
+    t.eq(what == "an error", said():find("broken", 1, true) ~= nil, what .. ": " .. said())
+    server.lua("vim.notify = function() end; local dither = AviIde.dither; " .. change)
+    to_avi(ui)
+    to_ide(ui)
+    to_avi(ui)
+  end
+end
+
+-- A second terminal can come to a side while the first one is leaving it.
+function T.a_transition_interrupted_by_another_screen_leaves_no_side_stuck()
+  helpers.isolate()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  edit(server) -- or it would not outlive this terminal
+  -- It never finishes covering for this terminal.
+  server.lua("local first = AviIde.state.tui; AviIde.dither.now = function() return AviIde.state.tui == first and 0 or vim.uv.now() end")
+  ui.keys("Space", ";")
+  t.wait(function() return server.lua("return AviIde.dither.covered()") end, 3000, "it never started to leave")
+  ui.close()
+  local said = listen(server)
+  local again = helpers.avi({ repo = ui.repo })
+  to_ide(again)
+  t.eq("", said())
+  to_avi(again)
+end
+
 -- avi can end between starting an IDE and showing it.
 function T.an_ide_that_was_started_but_never_shown_is_no_obstacle()
   helpers.isolate()

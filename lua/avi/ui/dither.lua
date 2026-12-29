@@ -197,15 +197,16 @@ end
 
 local namespace = vim.api.nvim_create_namespace("avi_dither")
 local window, buffer, timer, watch
+local pending -- what to call at the end of the running animation
 local shown -- { progress, time } of the frame on screen
-local draw
+local show
 
 local function up()
   return window ~= nil and vim.api.nvim_win_is_valid(window)
 end
 
 -- Draw one frame, opening the float if it is not there.
-function draw(progress, time)
+local function draw(progress, time)
   shown = { progress, time }
   local place = { relative = "editor", row = 0, col = 0, width = vim.o.columns, height = vim.o.lines,
     border = "none" } -- not the user's 'winborder'
@@ -235,7 +236,7 @@ function draw(progress, time)
       -- In a group, or a bare "autocmd!" in a user's configuration would delete it.
       group = vim.api.nvim_create_augroup("AviDither", {}),
       callback = function()
-        if up() then draw(shown[1], shown[2]) end
+        if up() and not show(shown[1], shown[2]) then M.close() end
       end,
     })
   end
@@ -252,12 +253,26 @@ function draw(progress, time)
   ink(flats, "Solid", 101) -- on top
 end
 
+-- Draw, or say why not and return false. Later, as a plugin's vim.notify can fail too.
+function show(progress, time)
+  local ok, err = pcall(draw, progress, time)
+  if not ok then
+    vim.schedule(function() vim.notify("The transition failed: " .. err, vim.log.levels.ERROR) end)
+  end
+  return ok
+end
+
+-- What waits for the end of an animation is called also when something else takes its
+-- place: with true, and only once that has started.
 local function stop()
   if timer then
     timer:stop()
     timer:close()
     timer = nil
   end
+  local done = pending
+  pending = nil
+  if done then vim.schedule(function() done(true) end) end
 end
 
 function M.covered() return up() end
@@ -272,52 +287,56 @@ function M.close()
   end
 end
 
+-- Returns whether the screen is solid now.
 function M.solid()
-  if not M.enabled then return end
+  if not M.enabled then return false end
   stop()
-  draw(1, 1)
+  if show(1, 1) then return true end
+  pcall(M.close)
+  return false
 end
 
 -- Move from one progress to another over half of M.duration, by the clock so
--- that a late frame skips ahead.
-local function animate(from, to, time, done)
+-- that a late frame skips ahead, then call finish() and done(). After an error the
+-- overlay goes and done() is called all the same.
+local function animate(from, to, time, finish, done)
   local started = M.now()
   local mine = assert(vim.uv.new_timer())
-  timer = mine
+  timer, pending = mine, done
   mine:start(0, 16, vim.schedule_wrap(function()
     if timer ~= mine then return end -- a frame queued before this one was stopped
     local part = math.min(1, (M.now() - started) / (M.duration / 2))
-    draw(from + (to - from) * part, time + part)
-    if part == 1 then
-      stop()
-      done()
-    end
+    local ok = show(from + (to - from) * part, time + part)
+    if ok and part < 1 then return end
+    pending = nil
+    stop()
+    pcall(ok and finish or M.close)
+    if done then done() end
   end))
 end
 
--- Dither in until the screen is solid, leave it so, then call done().
+-- Dither in until the screen is solid, leave it so, then call done(). Whatever happens
+-- to the transition, done is called once: with true when it was interrupted.
 function M.cover(done)
-  if not M.enabled then return done() end
+  if not M.enabled then return done and done() end
   stop()
-  draw(0, 0)
-  animate(0, 1, 0, function()
-    vim.cmd.redraw() -- the solid frame must be on screen before anything else happens
-    done()
-  end)
+  if not show(0, 0) then
+    pcall(M.close)
+    return done and done()
+  end
+  animate(0, 1, 0, vim.cmd.redraw, done) -- the solid frame must be on screen before anything else happens
 end
 
--- Dither a solid screen away, then call done() if given.
+-- Dither a solid screen away, then call done() if given, as M.cover does.
 function M.uncover(done)
-  if not M.enabled then return done and done() end
-  M.solid()
-  animate(1, 0, 1, function()
-    M.close()
-    if done then done() end
-  end)
+  if not M.solid() then return done and done() end
+  animate(1, 0, 1, M.close, done)
 end
 
 function M.demo()
-  M.cover(function() M.uncover() end)
+  M.cover(function(interrupted)
+    if not interrupted then M.uncover() end
+  end)
 end
 
 return M

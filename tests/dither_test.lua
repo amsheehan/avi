@@ -500,6 +500,56 @@ function T.nothing_is_drawn_when_turned_off()
   t.ok(not dither.covered())
 end
 
+-- Whoever started a transition waits for its end to move the screen.
+function T.an_error_while_drawing_gives_the_screen_back_and_still_calls_back()
+  screen()
+  local said, frame = {}, dither.frame
+  set(vim, "notify", function(message) said[#said + 1] = message end)
+  for name, half in pairs({ cover = dither.cover, uncover = dither.uncover }) do
+    for _, good in ipairs({ 0, 1, 2 }) do -- frames before the one that fails
+      local frames, calls = 0, 0
+      set(dither, "frame", function(...)
+        frames = frames + 1
+        if frames > good then error("broken") end
+        return frame(...)
+      end)
+      said, clock = {}, 1000
+      half(function() calls = calls + 1 end)
+      local where = name .. " after " .. good
+      t.wait(function() return calls == 1 end, 1000, where .. ": never called back")
+      vim.wait(50)
+      t.eq({ 1, good + 1, false }, { calls, frames, dither.covered() }, where)
+      t.eq(1, #said, where)
+      t.match("broken", said[1])
+    end
+  end
+  -- And so when the screen changes under a solid one.
+  dither.frame = frame
+  dither.solid()
+  dither.frame = function() error("broken") end
+  vim.cmd("doautocmd <nomodeline> VimResized")
+  t.eq(false, dither.covered())
+end
+
+function T.a_transition_that_is_interrupted_calls_back_too()
+  screen()
+  for name, half in pairs({ cover = dither.cover, uncover = dither.uncover }) do
+    for _, interruption in ipairs({ "solid", "close", "cover", "uncover" }) do
+      local where = name .. " interrupted by " .. interruption
+      local calls = {}
+      clock = 1000
+      half(function(interrupted) calls[#calls + 1] = interrupted or false end)
+      vim.wait(30)
+      dither[interruption]()
+      t.wait(function() return #calls > 0 end, 1000, where .. ": never called back")
+      clock = 1000 + dither.duration
+      vim.wait(50)
+      t.eq({ true }, calls, where)
+      dither.close()
+    end
+  end
+end
+
 function T.the_overlay_never_takes_focus_or_keys()
   screen()
   local before = vim.api.nvim_get_current_win()

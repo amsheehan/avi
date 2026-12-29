@@ -86,7 +86,10 @@ end
 
 local function uncover()
   -- Uncovering starts from the solid mosaic, so without a cover it would flash.
-  if dither.covered() then dither.uncover(warn) end
+  if not dither.covered() then return end
+  dither.uncover(function(interrupted)
+    if not interrupted then warn() end -- or it would be gone before it was seen
+  end)
 end
 
 -- What needs the user in avi, which they cannot see now ------------------------------
@@ -200,7 +203,7 @@ function AviIde.arrive(json)
   if #vim.api.nvim_list_uis() > 0 then return "shown" end
   AviIde.state = decode(json)
   vim.env.AVI_IDE_STATE = json
-  escaped = false
+  leaving, escaped = false, false
   unseen.watch(AviIde.state.tui, screen_lost)
   dither.enabled = AviIde.state.animations
   -- Not now: avi waits for the answer, and opening a file can take long or fail.
@@ -220,6 +223,7 @@ function AviIde.leave()
   leaving = true
   unseen.hold()
   dither.cover(function()
+    if not leaving then return end -- another screen came meanwhile
     local ok, err = pcall(function()
       vim.cmd("detach!") -- or connecting would stop this Neovim
       vim.cmd.connect(avi)

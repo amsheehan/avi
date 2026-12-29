@@ -269,6 +269,7 @@ local function switch(directory, options)
   tell_ide() -- if that changed while the IDE started
   unseen.hold()
   dither.cover(function()
+    if not hidden then return end -- another screen came meanwhile
     local ok, connect_err = pcall(vim.cmd.connect, address)
     if ok then return end
     hidden, shown = false, nil
