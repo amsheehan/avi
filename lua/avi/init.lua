@@ -756,8 +756,10 @@ local function archive(delete)
     focus_sidebar()
   end
   local directories = {}
-  -- An archived one has let go of its directory, which others may be using.
-  if workspace.dir and not workspace.archived_at then directories[workspace.dir] = ide.address(workspace.dir) end
+  -- The main checkout's IDE is not the workspace's, and an archived one has none.
+  if workspace.managed and workspace.dir and not workspace.archived_at then
+    directories[workspace.dir] = ide.address(workspace.dir)
+  end
   picker.confirm(verb .. " " .. name .. explain, function()
     review(directories, verb .. " " .. name, false, function(unanswered)
       local params = { workspace = workspace.id, abandon_ide = unanswered }

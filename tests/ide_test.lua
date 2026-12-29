@@ -2291,6 +2291,39 @@ function T.a_workspace_whose_ide_does_not_answer_can_be_archived()
   t.ok(not ended(editor))
 end
 
+-- That is the main checkout's.
+function T.archiving_or_deleting_a_workspace_without_a_worktree_leaves_the_ide_alone()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local editor = pid(server)
+  to_avi(ui)
+  local function remove(key, question)
+    local one = workspace(ui, { text = "hello", worktree = false })
+    t.eq(ui.repo, one.dir)
+    point_at(ui, one.id)
+    ui.keys(key)
+    on_screen(ui, question)
+    ui.keys("y")
+    t.wait(function()
+      return ui.lua([[
+        local client = require("avi.client")
+        client.poll()
+        local one = client.state.workspaces[...]
+        return one == nil or one.archived_at ~= nil
+      ]], one.id)
+    end, 5000, "it is still there\n" .. ui.screen())
+    t.eq(false, pane(ui))
+    t.ok(not vim.wait(1000, function() return ended(editor) end), "the IDE ended")
+  end
+  for _, unsaved in ipairs({ false, true }) do
+    if unsaved then change(server, "README.md", "edited") end
+    remove("A", "Archive ")
+    remove("D", "and its conversation?")
+  end
+  still_unsaved(server)
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+end
+
 -- Its directory can be the main checkout, which others still use.
 function T.deleting_an_archived_conversation_leaves_the_ide_alone()
   local ui = helpers.avi()

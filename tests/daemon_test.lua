@@ -764,6 +764,28 @@ function T.archiving_stops_the_workspaces_ide()
   end
 end
 
+-- That is the main checkout's, which others may be using.
+function T.archiving_a_workspace_without_a_worktree_leaves_the_ide_alone()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local repo = t.repo()
+  local address, server = start_ide(repo, "changed")
+  for _, hidden in ipairs({ false, true }) do
+    if hidden then server.lua("vim.api.nvim_list_uis = function() return {} end") end
+    for _, method in ipairs({ "archive", "delete" }) do
+      local started = call("start", { directory = repo, text = "hello", worktree = false })
+      idle(started.session)
+      t.eq(repo, workspace(started.workspace).dir)
+      call(method, { workspace = started.workspace })
+    end
+  end
+  server.lua("vim.cmd('edit!')") -- one with nothing unsaved would be stopped
+  local started = call("start", { directory = repo, text = "hello", worktree = false })
+  idle(started.session)
+  call("archive", { workspace = started.workspace })
+  t.eq(true, require("avi.ide").running(address))
+end
+
 -- A configuration can write files as its Neovim quits.
 function T.what_the_ide_writes_as_it_stops_counts_as_uncommitted()
   if vim.fn.executable("tmux") ~= 1 then return end

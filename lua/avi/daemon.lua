@@ -1141,7 +1141,8 @@ local function teardown(workspace, params)
   refuse_changes()
   -- While the directory exists, as the address comes from its real path. The UI has
   -- asked about unsaved files by now; what turned up since then is not dropped.
-  local address = workspace.dir and ide.address(workspace.dir)
+  -- Without a worktree of its own, the IDE there is the main checkout's.
+  local address = workspace.managed and workspace.dir and ide.address(workspace.dir)
   if address and vim.uv.fs_stat(address) then
     local gone, stays = ide.stop(address, {})
     if stays == "shown" then fail("The workspace's IDE is on another screen.") end
