@@ -1,6 +1,6 @@
 # A browser the agent and you both see
 
-Status: proposed 2026-12-28.
+Status: approved 2026-12-28. The cloud test (step 2 of the order of work) has the go-ahead.
 
 ## Why
 
