@@ -865,6 +865,74 @@ local function open_theirs(repo, sha)
   return client.state.workspaces[started.workspace], started.session, said
 end
 
+local theirs_question = "This file is from someone else's pull request. Your editor's language tools may run code from it. Open it?"
+
+-- The title of the list that has the cursor, if one does.
+local function asking()
+  if not vim.w.avi_picker then return nil end
+  return vim.trim(vim.api.nvim_win_get_config(0).title[1][1])
+end
+local function shows(path) return vim.api.nvim_buf_get_name(0) == vim.uv.fs_realpath(path) end
+local function loaded(path) return vim.fn.bufexists(vim.uv.fs_realpath(path)) == 1 end
+
+function T.a_file_of_someone_elses_code_is_opened_only_after_asking_once()
+  local repo = setup()
+  local workspace = open_theirs(repo, t.sh(repo, "git rev-parse HEAD"))
+  local file, readme = workspace.dir .. "/src/app.lua", workspace.dir .. "/README.md"
+  avi.edit(file)
+  t.eq(theirs_question, asking())
+  keys("n")
+  vim.wait(100)
+  t.ok(not loaded(file), "no opens nothing")
+
+  -- Explore and both keys of the changes pane ask as well.
+  local pane = avi.explore("files")
+  t.match("src/app.lua", buffer_text(pane.list))
+  keys("<CR>")
+  t.wait(function() return asking() == theirs_question end, 2000, "Explore did not ask")
+  keys("n")
+  vim.wait(100)
+  t.write(file, "local a = 2\nreturn a\n")
+  for _, key in ipairs({ "e", "<CR>" }) do
+    avi.changes()
+    diff_cursor(changes._views[workspace.id], "src/app.lua", "local a = 2")
+    keys(key)
+    t.wait(function() return asking() == theirs_question end, 2000, key .. " did not ask")
+    keys("n")
+    vim.wait(100)
+  end
+  t.ok(not loaded(file))
+
+  avi.edit(file, 2)
+  keys("y")
+  t.wait(function() return shows(file) end, 2000, "yes did not open it")
+  t.eq(2, vim.api.nvim_win_get_cursor(0)[1])
+  avi.edit(readme)
+  t.eq(nil, asking(), "this workspace was agreed to")
+  t.ok(shows(readme))
+
+  local other = open_theirs(repo, t.sh(repo, "git rev-parse HEAD"))
+  avi.edit(other.dir .. "/README.md")
+  t.eq(theirs_question, asking(), "another one was not")
+  keys("n")
+  vim.wait(100)
+  t.ok(not loaded(other.dir .. "/README.md"))
+end
+
+function T.a_file_of_an_ordinary_workspace_opens_without_a_question()
+  local repo = setup()
+  open_theirs(repo, t.sh(repo, "git rev-parse HEAD"))
+  avi.new_session()
+  send("ECHO go")
+  local id = active_id()
+  settled(id)
+  for _, file in ipairs({ client.state.workspaces[session(id).workspace].dir .. "/README.md", repo .. "/README.md" }) do
+    avi.edit(file)
+    t.eq(nil, asking())
+    t.ok(shows(file))
+  end
+end
+
 function T.changes_view_commits_and_pushes_an_ordinary_workspace()
   local repo = setup()
   local origin = t.tmp()

@@ -34,6 +34,7 @@ end
 local dashboard, home, sidebar_window, main
 local welcome_entries = {} -- { key, label, action } shown on the welcome screen
 local terminals, dev_logs = {}, {}
+local agreed = {} -- directories of someone else's code whose files the user agreed to open
 local previous = {}
 local focused = true
 
@@ -1112,9 +1113,28 @@ function M.explore(mode)
   })
 end
 
+-- The directory of the workspace with someone else's code that a file is in, if it is in one.
+local function untrusted_directory(path)
+  for _, workspace in pairs(client.state.workspaces) do
+    local directory = workspace.untrusted and workspace.dir
+    if directory and (vim.startswith(path, directory .. "/")
+        or vim.startswith(util.realpath(path), util.realpath(directory) .. "/")) then
+      return directory
+    end
+  end
+end
+
 -- Edit a workspace file in the main window. Ctrl-] returns to the sidebar.
 function M.edit(path, line)
   if not valid(main) then return end
+  local directory = untrusted_directory(path)
+  if directory and not agreed[directory] then
+    return picker.confirm("This file is from someone else's pull request. Your editor's language tools may run code from it. Open it?",
+      function()
+        agreed[directory] = true
+        M.edit(path, line)
+      end)
+  end
   vim.api.nvim_set_current_win(main)
   vim.cmd.edit(vim.fn.fnameescape(path))
   pcall(vim.api.nvim_win_set_cursor, main, { line or 1, 0 })
