@@ -92,17 +92,71 @@ function T.a_sprite_with_no_limit_blocks_new_ones()
 end
 
 function T.only_subscriptions_count_as_signed_in()
-  local function status(codex, claude)
-    return cloud.parse_status("@codex\n" .. codex .. "\n@claude\n" .. claude .. "\n@github\nyes\n@version\n12\n@cloned\n")
+  local function status(codex, claude, gemini)
+    return cloud.parse_status("@codex\n" .. codex .. "\n@claude\n" .. claude .. "\n@gemini\n" .. gemini
+      .. "\n@github\nyes\n@version\n12\n@cloned\n@tools\nyes\n")
   end
-  local plan = status("Logged in using ChatGPT", '{ "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty" }')
-  t.eq({ codex = "plan", claude = "plan", github = "plan", version = "12", cloned = false }, plan)
-  local key = status("Logged in using an API key - sk-***", '{ "loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty" }')
+  local plan = status("Logged in using ChatGPT", '{ "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty" }',
+    "Signed in as me@example.com (Google OAuth).")
+  t.eq({ codex = "plan", claude = "plan", gemini = "plan", github = "plan", version = "12", cloned = false, tools = true }, plan)
+  local key = status("Logged in using an API key - sk-***", '{ "loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty" }',
+    "Signed in via Gemini API key (GEMINI_API_KEY).")
   t.eq("key", key.codex)
   t.eq("key", key.claude)
-  local out = status("Not logged in", '{ "loggedIn": false }')
+  t.eq("key", key.gemini)
+  local out = status("Not logged in", '{ "loggedIn": false }', "Error: not signed in; run 'agy login' to sign in")
   t.eq(nil, out.codex)
   t.eq(nil, out.claude)
+  t.eq(nil, out.gemini)
+end
+
+-- A server that is set up and cloned, with stand-ins for its programs: each is
+-- signed in once `<name>.in` exists. Returns a function that runs `avi cloud`.
+local function server()
+  setup()
+  local home = vim.env.FAKE_REMOTE_HOME
+  local bin = home .. "/.avi-cloud/cloud-bin/"
+  local function program(name, status, yes, login)
+    t.write(bin .. name, ("#!/bin/sh\ncase \"$*\" in\n  %s) [ -e ~/%s.in ] && echo '%s' ;;\n  %s) [ -e ~/refuse ] || touch ~/%s.in ;;\nesac\n")
+      :format(vim.inspect(status), name, yes, vim.inspect(login), name))
+  end
+  program("codex", "login status", "Logged in using ChatGPT", "login --device-auth")
+  program("claude", "auth status --json", '{ "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty" }', "auth login --claudeai")
+  program("agy", "login --status", "Signed in as me@example.com (Google OAuth).", "login --no-browser")
+  program("gh", "auth status", "yes", "none")
+  t.write(bin .. "timeout", '#!/bin/sh\nshift\nexec "$@"\n')
+  t.sh(home, "chmod +x .avi-cloud/cloud-bin/* && touch gh.in codex.in && mkdir -p avi-projects/me/app/.git")
+  t.write(home .. "/.avi-cloud/version", require("avi.daemon").version() .. "\n")
+  t.write(vim.env.AVI_CONFIG, '{ "cloud": { "ssh": "me@box" } }')
+  local repo = t.repo()
+  t.sh(repo, "git remote add origin git@github.com:me/app.git")
+  return function(args, answers)
+    return vim.system(vim.list_extend({ vim.env.AVI_ROOT .. "/avi", "cloud" }, args),
+      { cwd = repo, env = { AVI_WORKSPACE = repo }, stdin = answers or "", text = true }):wait(30000)
+  end, home
+end
+
+function T.setup_offers_the_agents_that_were_skipped_every_time()
+  local run, home = server()
+  local first = run({}, "n\ny\n")
+  t.eq(0, first.code, first.stdout .. first.stderr)
+  t.ok(not first.stdout:find("Sign in to ChatGPT", 1, true), "it is signed in")
+  t.match("Sign in to Claude with.*Sign in to Gemini with.*Signed in to Gemini", first.stdout)
+  t.eq({ nil, 1 }, { vim.uv.fs_stat(home .. "/claude.in") and 1, vim.uv.fs_stat(home .. "/agy.in") and 1 })
+  local second = run({}, "y\n")
+  t.eq(0, second.code, second.stdout .. second.stderr)
+  t.match("Signed in to Claude", second.stdout)
+  t.ok(not second.stdout:find("Sign in to Gemini", 1, true))
+end
+
+function T.a_failed_login_is_an_error()
+  local run, home = server()
+  t.write(home .. "/refuse", "")
+  local result = run({ "login", "gemini" })
+  t.eq(1, result.code)
+  t.match("Not signed in to Gemini", result.stdout .. result.stderr)
+  os.remove(home .. "/refuse")
+  t.eq(0, run({ "login", "gemini" }).code)
 end
 
 function T.nothing_on_the_machine_sees_an_api_key()

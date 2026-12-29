@@ -8,13 +8,14 @@ local git = require("avi.git")
 local util = require("avi.util")
 local M = {}
 
-M.agents = { "codex", "claude" }
+M.agents = { "codex", "claude", "gemini" }
 local neovim = { version = "v0.13.0", sha256 = "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0" }
 local storage_reserve = 1 -- dollars a month per machine: sleeping disks are outside Fly's limit
 -- API keys would be billed by use, and win over a subscription.
 local api_keys = {
   "OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+  "GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH",
 }
 
 local function fly() return vim.env.AVI_FLY or "fly" end
@@ -238,7 +239,10 @@ ln -sfn $nvim/bin/nvim ~/.avi-tools/bin/nvim
 command -v bwrap >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap; } >/dev/null 2>&1 # for Codex's sandbox
 npm install --silent --no-fund --no-audit -g --prefix ~/.avi-tools @openai/codex@latest >&2 &
 codex=$!
+{ [ -x ~/.avi-tools/bin/agy ] || curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir ~/.avi-tools/bin >/dev/null; } & # it updates itself
+agy=$!
 claude install >/dev/null
+wait $agy || true
 wait $codex]]) or ""
   local result = M.run(machine, environment(machine) .. [[
 
@@ -248,7 +252,7 @@ rm -rf ~/.avi-cloud.new && mkdir ~/.avi-cloud.new && tar -xzf - -C ~/.avi-cloud.
 
 missing=
 for tool in nvim git tmux gh; do command -v $tool >/dev/null || missing="$missing $tool"; done
-command -v codex >/dev/null || command -v claude >/dev/null || missing="$missing codex-or-claude"
+command -v codex >/dev/null || command -v claude >/dev/null || command -v agy >/dev/null || missing="$missing codex-claude-or-agy"
 [ -z "$missing" ] || { echo "The machine is missing:$missing" >&2; exit 1; }
 rm -rf ~/.avi-cloud && mv ~/.avi-cloud.new ~/.avi-cloud
 echo ]] .. M.quote(version) .. [[ > ~/.avi-cloud/version
@@ -263,20 +267,23 @@ function M.parse_status(output)
   local codex = output:match("@codex\n(.-)@claude") or ""
   if codex:find("Logged in using ChatGPT", 1, true) then status.codex = "plan"
   elseif codex:find("Logged in", 1, true) then status.codex = "key" end
-  local ok, claude = pcall(vim.json.decode, output:match("@claude\n(.-)@github") or "")
+  local ok, claude = pcall(vim.json.decode, output:match("@claude\n(.-)@gemini") or "")
   if ok and type(claude) == "table" and claude.loggedIn == true then
     local plan = claude.authMethod == "claude.ai" and claude.apiProvider == "firstParty"
     status.claude = plan and "plan" or "key"
   end
+  local gemini = output:match("@gemini\n(.-)@github") or ""
+  if gemini:find("Signed in", 1, true) then status.gemini = gemini:find("(Google OAuth)", 1, true) and "plan" or "key" end
   if output:find("@github\nyes", 1, true) then status.github = "plan" end
   status.version = output:match("@version\n(%d+)")
   status.cloned = output:find("@cloned\nyes", 1, true) ~= nil
+  status.tools = output:find("@tools\nyes", 1, true) ~= nil
   return status
 end
 
 function M.status(machine)
   local result = M.run(machine, environment(machine) .. "echo @codex; codex login status 2>&1; echo @claude; claude auth status --json 2>/dev/null; "
-    .. "echo @github; gh auth status >/dev/null 2>&1 && echo yes; echo @version; cat ~/.avi-cloud/version 2>/dev/null; echo @cloned; [ -d " .. M.quote(machine.dir) .. "/.git ] && echo yes; true",
+    .. "echo @gemini; timeout 20 agy login --status </dev/null 2>&1; echo @github; gh auth status >/dev/null 2>&1 && echo yes; echo @version; cat ~/.avi-cloud/version 2>/dev/null; echo @cloned; [ -d " .. M.quote(machine.dir) .. "/.git ] && echo yes; echo @tools; [ -x ~/.avi-tools/bin/agy ] && echo yes; true",
     { timeout = 120000 })
   if not result.ok then return nil, "Could not reach the machine: " .. problem(result) end
   return M.parse_status(result.stdout)
@@ -287,6 +294,7 @@ end
 M.logins = {
   codex = "codex login --device-auth",
   claude = "claude auth login --claudeai",
+  gemini = "agy login --no-browser",
   github = "gh auth login --hostname github.com --git-protocol https --clipboard && gh auth setup-git",
 }
 

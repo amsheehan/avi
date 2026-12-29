@@ -26,7 +26,7 @@ Usage:
   avi ls                      List sessions
   avi stop                    Stop the background process and its dev servers
   avi cloud                   Set up this project's cloud machine (see the README)
-      login [codex|claude|github]
+      login [codex|claude|gemini|github]
                               Sign in on the machine
       ls                      List machines, their limits and spending
       limit <dollars>         Change this machine's monthly spending limit

@@ -237,7 +237,7 @@ function T.failures_end_the_turn_with_a_reason()
   env("FAKE_AGY_SIGNED_OUT", "1")
   id = start("ECHO")
   idle(id)
-  t.match("agy login", session(id).error)
+  t.match("/login", session(id).error)
 
   vim.env.AVI_GEMINI = "/nonexistent/agy"
   id = start("ECHO")

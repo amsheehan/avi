@@ -333,7 +333,7 @@ function M:ensure(callback)
       _meta = { antigravity = { systemPrompt = { append = session.instructions or common.title_instruction } } },
     }, function(result, err)
       if err and err.code == -32000 then
-        err.message = "The Antigravity CLI is not signed in. Run `agy login` in a terminal, then send again."
+        err.message = "The Antigravity CLI is not signed in. Send /login to sign in, then send again."
       elseif err and saved then
         -- The saved conversation is gone: let the daemon replay it in a new one.
         self.hooks.session({ tool_session_id = false })
