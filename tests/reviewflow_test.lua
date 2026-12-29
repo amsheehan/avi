@@ -267,7 +267,7 @@ function T.a_review_of_your_own_pull_request_is_posted_and_then_asks_what_next()
   t.eq("", reviewer.model)
   t.eq("Review #41", reviewer.name)
   t.eq("reviewing", ws.review.stage)
-  t.match("Review pull request #41 of me/app, \"Add the feature\"", items(reviewer.id, "user")[1].text)
+  t.match("Review pull request #41 of me/app, .*Title: Add the feature\n", items(reviewer.id, "user")[1].text)
   t.match("What it does", items(reviewer.id, "user")[1].text)
   t.eq(nil, posted(w))
 
