@@ -1108,6 +1108,12 @@ function T.a_file_opens_in_a_window_for_files()
   t.eq(2, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
   opens("with only a fixed window and a floating one", "_G.panel(true); vim.cmd.only(); _G.panel(false, true)")
   t.eq(3, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
+  opens("with only a sidebar and a preview of the file", [[
+    vim.o.switchbuf = "useopen"
+    _G.panel(false)
+    vim.cmd.only()
+    vim.api.nvim_open_win(vim.fn.bufadd("src/app.lua"), true, { relative = "editor", row = 1, col = 1, width = 20, height = 3 })
+  ]])
 end
 
 -- The file opens all the same.

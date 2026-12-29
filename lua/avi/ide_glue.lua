@@ -59,7 +59,8 @@ local function open_file(path, line)
   vim.bo[buffer].buflisted = true
   local ok, err = pcall(function()
     local window = file_window(buffer)
-    if not window then return vim.cmd("botright vertical sbuffer " .. buffer) end
+    -- Not :sbuffer, which can go to a floating window under 'switchbuf'.
+    if not window then return vim.api.nvim_open_win(buffer, true, { split = "right", win = -1 }) end
     vim.api.nvim_set_current_win(window)
     -- Not :edit, which refuses a file that is already open with unsaved edits;
     -- and :hide, as the file being left may have some too.
