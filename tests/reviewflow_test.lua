@@ -566,6 +566,67 @@ function T.a_message_queued_during_the_fix_does_not_commit_it()
   t.ok(before ~= head(ws), "the work of later turns is saved again")
 end
 
+-- A review whose fix is made and whose second round found the same again. While
+-- that round ran, a message was sent to the session that has the fix.
+local function second_round(w)
+  local ws, id = reviewed(w, "SAVEWORK")
+  local before = head(ws)
+  answer(id, "Fix the findings")
+  asked(id, "after_fix")
+  os.rename(w.fake .. "/reply", w.fake .. "/held-reply")
+  answer(id, "Review again")
+  call("send", { session = id, text = "SAVEWORK meanwhile" })
+  idle(id)
+  t.eq({ "reviewing", 2 }, { ws.review.stage, ws.review.round })
+  t.eq("work\nwork\n", t.read(ws.dir .. "/work.txt"))
+  t.eq(before, head(ws), "a message during the second round commits nothing")
+  os.rename(w.fake .. "/held-reply", w.fake .. "/reply")
+  asked(id, "next_mine")
+  return ws, id, before
+end
+
+function T.a_fix_stays_uncommitted_through_later_rounds_until_commit_and_push()
+  local w = world({ autosave = "commit" })
+  local ws, id, before = second_round(w)
+  daemon._reset()
+  daemon.load()
+  ws = workspace(ws.id)
+  answer(id, "Explain the issues")
+  asked(id, "after_explain")
+  t.eq("work\nwork\nwork\n", t.read(ws.dir .. "/work.txt"))
+  t.eq(before, head(ws), "explaining the second round commits nothing, also after a restart")
+  answer(id, "Fix the findings")
+  asked(id, "after_fix")
+  t.eq(before, head(ws))
+  answer(id, "Commit and push")
+  idle(id)
+  t.eq("over", ws.review.stage)
+  t.ok(before ~= head(ws))
+  t.eq("", t.sh(ws.dir, "git status --porcelain"))
+end
+
+function T.turns_commit_again_once_a_review_with_a_fix_is_over()
+  for _, leave in ipairs({ true, false }) do
+    local w = world({ autosave = "commit" })
+    local ws, id, before = second_round(w)
+    if leave then answer(id, "Leave it") end
+    t.eq(before, head(ws))
+    call("send", { session = id, text = "SAVEWORK" }) -- instead of an answer, if there was none
+    idle(id)
+    t.ok(before ~= head(ws), leave and "after Leave it" or "after a message instead of an answer")
+  end
+end
+
+function T.a_review_without_a_fix_holds_no_commits()
+  local w = world({ autosave = "commit" })
+  local ws, id = reviewed(w, "SAVEWORK")
+  local before = head(ws)
+  answer(id, "Explain the issues")
+  asked(id, "after_explain")
+  t.ok(before ~= head(ws))
+  t.eq("", t.sh(ws.dir, "git status --porcelain"))
+end
+
 function T.a_running_codex_is_told_not_to_commit_the_fix()
   local w = world()
   local ws = own_workspace(w, 41)

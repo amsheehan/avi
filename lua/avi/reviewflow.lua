@@ -359,11 +359,17 @@ function M.turn_done(session, status)
 end
 
 -- Whether a turn that starts in this session now must leave its work
--- uncommitted: from the start of a fix until the user is asked about it.
+-- uncommitted: from the start of a fix until the review is over, save for the
+-- turn that is to commit it.
 function M.holds_commits(session)
   local review = (host.state().workspaces[session.workspace] or {}).review
-  return review ~= nil and session.id == review.origin
-    and (review.stage == "fixing" or review.stage == "asking" and review.pending == "after_fix")
+  if not review or session.id ~= review.origin then return false end
+  local stage = review.stage
+  if stage == "over" or stage == "committing" then return false end
+  -- A turn that starts while a question waits is a message instead of an answer, which ends the review.
+  if stage == "asking" and not review.pending then return false end
+  -- Only a fix leads to another round.
+  return review.round > 1 or stage == "fixing" or review.pending == "after_fix"
 end
 
 -- Messages were taken out of a queue in this workspace.
