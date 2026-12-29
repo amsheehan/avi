@@ -283,7 +283,8 @@ local function terminal()
   end
   -- Nor may it load the plugins of whoever runs the tests.
   local env = "env -u VIMRUNTIME -u NVIM -u NVIM_LOG_FILE -u NVIM_APPNAME "
-  for _, name in ipairs({ "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" }) do
+  for _, name in ipairs({ "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_STATE_HOME",
+    "XDG_CACHE_HOME" }) do
     env = env .. name .. "=" .. vim.fn.shellescape(t.tmp()) .. " "
   end
   tmux("new-session", "-d", "-x", "80", "-y", "24", env
@@ -352,7 +353,8 @@ end
 
 function T.the_terminals_neovim_loads_nothing_of_whoever_runs_the_tests()
   if vim.fn.executable("tmux") ~= 1 then return end
-  for name, place in pairs({ XDG_CONFIG_HOME = "/nvim", XDG_CONFIG_DIRS = "/nvim", XDG_DATA_HOME = "/nvim/site" }) do
+  for name, place in pairs({ XDG_CONFIG_HOME = "/nvim", XDG_CONFIG_DIRS = "/nvim", XDG_DATA_HOME = "/nvim/site",
+    XDG_DATA_DIRS = "/nvim/site" }) do
     local home = t.tmp()
     set(vim.env, name, home)
     t.write(home .. place .. "/plugin/mine.lua", "vim.g.loaded_mine = " .. vim.inspect(name))

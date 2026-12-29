@@ -866,6 +866,28 @@ function T.a_conflict_in_the_file_that_opens_is_shown() warns(false, by_opening_
 function T.a_conflict_in_a_file_without_a_window_that_opens_is_shown()
   warns(false, by_opening_it, nil, "vim.cmd('hide enew')")
 end
+function T.a_conflict_is_shown_also_when_the_transition_fails()
+  warns(false, function(ui)
+    local server = ui.ide(ui.repo)
+    server.lua([[
+      vim.notify = function() end -- two messages at once would wait for Enter
+      local dither = AviIde.dither
+      local uncover = dither.uncover
+      dither.uncover = function(done)
+        dither.uncover = uncover
+        uncover(done)
+        vim.defer_fn(function()
+          local frame = dither.frame
+          dither.frame = function() error("broken") end
+          vim.cmd("doautocmd <nomodeline> VimResized")
+          dither.frame = frame
+        end, 50)
+      end
+    ]])
+    return to_ide(ui)
+  end)
+end
+
 function T.an_autocommand_for_other_files_does_not_stop_the_warning()
   warns(false, to_ide, "vim.g.mapleader = ' '\nvim.cmd('au FileChangedShell *.foo let v:fcs_choice = \"reload\"')")
 end
@@ -1280,6 +1302,24 @@ function T.a_new_ide_has_only_the_file_it_was_opened_for()
       return vim.tbl_map(function(buffer) return buffer.name end, vim.fn.getbufinfo({ buflisted = 1 }))
     ]]))
   end, 1000, "there are other buffers")
+end
+
+-- What opens a dashboard or the last session when Neovim is started without a file.
+function T.a_configuration_can_tell_that_a_new_ide_opens_a_file()
+  for _, name in ipairs({ "src/app.lua", [["%" # $HOME `x` [a]* \n|.txt]] }) do
+    local ui = helpers.avi({ repo = t.repo({ [name] = "one\ntwo\nthree\n" }), config = [[
+      vim.g.mapleader = " "
+      _G.early = vim.fn.argv()
+      vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+        if vim.fn.argc() == 0 then vim.schedule(function() vim.cmd.edit("README.md") end) end
+      end })
+    ]] })
+    local file = ui.repo .. "/" .. name
+    local server = edit_from_avi(ui, file, 2)
+    vim.wait(300)
+    t.eq({ file, 2 }, place(server))
+    t.eq({ file }, server.lua("return _G.early"))
+  end
 end
 
 function T.a_configuration_that_ignores_the_screens_arrival_still_shows_the_file()

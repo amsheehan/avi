@@ -24,6 +24,8 @@ local leaving = false
 -- A file is to be opened once the screen is here. Not after :restart, which restores
 -- the files that were open.
 local arriving = AviIde.state.file ~= nil and vim.v.startreason == "normal"
+-- What opens a dashboard or the last session looks here whether Neovim got a file.
+if arriving then vim.cmd("argadd " .. vim.fn.fnameescape(AviIde.state.file)) end
 local escaped = false -- since avi last showed this IDE
 
 -- avi's terminal is gone, and with it the only way to reach this IDE until avi
@@ -88,7 +90,8 @@ local function uncover()
   -- Uncovering starts from the solid mosaic, so without a cover it would flash.
   if not dither.covered() then return end
   dither.uncover(function(interrupted)
-    if not interrupted then warn() end -- or it would be gone before it was seen
+    -- Covered again, it would be gone before it was seen.
+    if not (interrupted and dither.covered()) then warn() end
   end)
 end
 
