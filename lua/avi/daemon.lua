@@ -310,6 +310,7 @@ local function refresh_git(workspace, with_pr)
           if pr and pr.state == "merged" and workspace.pr and workspace.pr.state == "open" then
             workspace.archive_when_idle = true
           end
+          if pr and not workspace.pr then reviewflow.pull_request_appeared(workspace, pr) end
           workspace.pr = pr
           touch()
         end
@@ -472,7 +473,7 @@ function M.set_title(session, title)
   if title == "" then return end
   if not session.renamed then session.name = title end
   local workspace = state.workspaces[session.workspace]
-  if not workspace or workspace.renamed then return end
+  if not workspace or workspace.renamed or session.review_role then return end
   if workspace.titled_by and workspace.titled_by ~= session.id then return end
   workspace.titled_by, workspace.name = session.id, title
   if workspace.managed and not workspace.branch_named and workspace.status == "ready" then
@@ -508,8 +509,19 @@ local function place(session, workspace)
   end
 end
 
+-- A message may carry a `mode` for its session, and `autosave = false` for a
+-- turn whose work must not be committed at its end.
 local function start_turn(session, message, is_retry)
   local workspace = state.workspaces[session.workspace]
+  local mode, unsaved = message.mode or session.mode, message.autosave == false or nil
+  if mode ~= session.mode or unsaved ~= session.unsaved then
+    session.mode, session.unsaved = mode, unsaved
+    if runtimes[session.id] then
+      -- A process that is already running may have been told these when it started.
+      runtimes[session.id]:close()
+      runtimes[session.id] = nil
+    end
+  end
   local runtime = runtime_for(session)
   withdraw_own_questions(session)
   local input = { text = message.text or "", parts = message.parts }
@@ -542,7 +554,8 @@ local function start_turn(session, message, is_retry)
   local loaded_settings = settings(workspace)
   session.suggestions = loaded_settings.suggestions
   if workspace.managed then
-    session.autosave = session.mode ~= "ask" and not workspace.untrusted and loaded_settings.autosave or nil
+    session.autosave = session.mode ~= "ask" and not session.unsaved and not workspace.untrusted
+      and loaded_settings.autosave or nil
     -- Codex may write there, and so plant a hook. avi makes no commits in someone else's code.
     session.git_dir = not workspace.untrusted and workspace.git_dir or nil
     session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
@@ -590,6 +603,8 @@ function M.turn_done(session, result)
   session.idle_since = vim.uv.now()
   local steering = session.steering
   session.steering = nil
+  -- The message that takes this turn over continues it, on the same terms.
+  if steering and session.unsaved and session.queue[1] then session.queue[1].autosave = false end
   if result.status == "done" then
     session.agent = "done"
   elseif result.status == "interrupted" then
@@ -615,6 +630,8 @@ function M.turn_done(session, result)
     refresh_git(workspace, true)
     spotlight_sync(workspace.id)
   end
+  -- Before the queue, so that a message waiting there does not hide what ended.
+  if not steering then reviewflow.turn_done(session, result.status) end
   if result.status == "done" or steering then drain(session) end
 end
 
@@ -754,6 +771,7 @@ local function stop_session(session)
   if session.kind == "terminal" then tmux.kill(session.id) end
   if session.agent == "active" then session.agent = "stopped" end
   stop_delegates(session)
+  withdraw_own_questions(session)
   session.requests, requests[session.id], replays[session.id] = {}, nil, nil
 end
 
@@ -1316,6 +1334,7 @@ function api.archive(params)
   teardown(workspace, params.force)
   if keep then
     workspace.archived_at = os.time()
+    reviewflow.archived(workspace)
   else
     delete_workspace(workspace)
   end
@@ -1390,6 +1409,7 @@ function api.session_delete(params)
     fail("This is the workspace's only session. Archive or delete the workspace instead.")
   end
   forget_session(session)
+  reviewflow.session_gone(session)
   touch()
   return true
 end
@@ -1423,11 +1443,19 @@ end
 
 local review_host = {
   state = function() return state end,
-  sessions_of = sessions_of, touch = touch,
+  sessions_of = sessions_of, new_session = new_session, transcript = transcript,
+  enqueue = function(session, message)
+    table.insert(session.queue, message)
+    touch()
+    drain(session)
+  end,
+  emit = emit, notice = notice, touch = touch,
+  start = api.start, unarchive = api.unarchive, ask = M.ask, on_answer = M.on_answer,
 }
 reviewflow.setup(review_host)
 
 function api.reviews(params) return reviewflow.list(params) end
+function api.review_start(params) return reviewflow.start(params) end
 
 local busy
 
@@ -1483,6 +1511,7 @@ function M.load()
     end
     if workspace.setup and workspace.setup.status == "running" then workspace.setup.status = "failed" end
   end
+  reviewflow.load()
   rev = rev + 1
 end
 
