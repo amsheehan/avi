@@ -303,3 +303,47 @@ Un-archiving from the sidebar; reviewing a pull request in a repository with
 no project; approving or requesting changes; replying to or resolving review
 threads on GitHub; posting later rounds; reviews started automatically when
 a pull request opens; a configuration key for any of this.
+
+## Decided during the build (2026-12-28 and 29)
+
+These were settled while building, by the builder, and are for the user to
+check. Where one differs from a section above, this one is what was built.
+
+- **Someone else's code is a boundary with more parts than first written.**
+  In a workspace avi makes for someone else's pull request: Claude Code is
+  started without the checkout's own settings; Codex asks before every
+  command and its questions go to the user; Gemini does not run there; an
+  agent's own terminal cannot be added (a plain shell can); full auto is off;
+  avi does not commit or push from it, nor send the "merge the base" or "open
+  the pull request" prompts; git hooks are off for avi's own git commands;
+  opening a file in the editor asks first, once per workspace.
+- **Limits that remain**, all named in the README: programs the user's own
+  git configuration names by a path inside the checkout; the user's own agent
+  allow rules; the user's editor tooling once they agree to open a file; text
+  in the pull request aimed at the agents, where approving a command is the
+  user's decision.
+- **A workspace of the user's own that already holds a colleague's pull
+  request is used as it is.** Findings are still held before posting, fix is
+  not offered, and the reviewer never runs at full auto.
+- **Posting again happens only when GitHub rejected the review (422) and it
+  had line comments.** Any other failure is reported once, so a review is
+  never posted twice.
+- **"Choose which" leaves the reviewer's summary out**, since it can name
+  findings the user left out.
+- **A later round that finds nothing still asks** review again, commit and
+  push, or leave it. A first round that finds nothing ends the review.
+- **Fixes stay uncommitted from the first fix until the review is over**, in
+  the session with the review. Another chat in the same workspace still
+  commits at the end of its own turns.
+- **Starting a review or un-archiving waits at most 15 seconds** for each
+  GitHub or git call.
+- **After a restart while posting**, the findings are shown as "could not be
+  posted" with a note to check the pull request first.
+- **Un-archiving** reuses an intact old worktree, returns a detached
+  workspace to the commit it was on, and does not re-archive for a merge
+  that happened while archived.
+- **Not done, and known:** confirmations default to yes; a typed "Other…"
+  answer to "Post to GitHub?" posts nothing; un-archiving sends messages that
+  were still queued; remotes using an SSH host alias or GitHub Enterprise are
+  not matched to a project; the team group rests on GitHub's documented
+  search behaviour and was not observed with a real team request.
