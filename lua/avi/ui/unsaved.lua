@@ -40,7 +40,7 @@ end
 -- What does not fit is cut from its start, and that is the key to save. A terminal of
 -- 80 columns has room for it without the spaces.
 local function footer(width)
-  local keys = " s save all · x quit without saving · q cancel "
+  local keys = " s save all · x " .. (view.options.quitting and "quit" or "go on") .. " without saving · q cancel "
   return vim.fn.strdisplaywidth(keys) <= width and keys or vim.trim(keys)
 end
 
@@ -178,8 +178,9 @@ local function map_keys()
   end
 end
 
--- options: title, groups = { { name, files (see ide.unsaved), or nil for an IDE that
--- does not answer } }, on_save(), on_discard(). Closing the pane calls neither.
+-- options: title, quitting (whether avi quits next), groups = { { name, files (see
+-- ide.unsaved), or nil for an IDE that does not answer } }, on_save(), on_discard().
+-- Closing the pane calls neither.
 function M.open(options)
   M.close()
   view = { options = options, origin = vim.api.nvim_get_current_win() }

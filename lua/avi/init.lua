@@ -333,7 +333,9 @@ local function review(directories, title, quitting, proceed)
     end
     local undecided = vim.tbl_filter(function(group) return not group.files or #group.files > 0 end, groups)
     if #undecided == 0 then return finish() end
-    if not opened then unsaved.open({ title = title, groups = undecided, on_save = save, on_discard = finish }) end
+    if not opened then
+      unsaved.open({ title = title, quitting = quitting, groups = undecided, on_save = save, on_discard = finish })
+    end
     opened = true
     if note then unsaved.set(undecided, note) end
   end
