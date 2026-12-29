@@ -1193,6 +1193,7 @@ end
 local function delete_workspace(workspace)
   for _, session in ipairs(sessions_of(workspace.id)) do forget_session(session) end
   state.workspaces[workspace.id] = nil
+  browser.forget(browser.name(workspace.id)) -- the id will be used again
 end
 
 -- Stop everything in a workspace and remove its worktree. The conversation is kept.

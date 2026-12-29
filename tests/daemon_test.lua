@@ -467,6 +467,24 @@ function T.sessions_are_told_about_the_shared_browser_when_kb_is_installed()
   t.ok(not prompt():find("save your work", 1, true))
 end
 
+function T.deleting_a_workspace_removes_its_browsers_logins()
+  setup({})
+  local home = vim.env.HOME
+  vim.env.HOME = t.tmp()
+  t.defer(function() vim.env.HOME = home end)
+  local started = call("start", { directory = t.repo(), text = "ECHO go" })
+  idle(started.session)
+  local id = session(started.session).workspace
+  local profile = vim.env.HOME .. "/.kittybrowser/profiles/avi-" .. id
+  vim.fn.mkdir(profile, "p")
+
+  call("archive", { workspace = id, force = true })
+  t.ok(workspace(id).archived_at, "it has a conversation, so it is kept")
+  t.ok(vim.uv.fs_stat(profile), "archiving keeps the logins: the workspace may come back")
+  call("delete", { workspace = id })
+  t.wait(function() return vim.uv.fs_stat(profile) == nil end, 2000, "the profile is still there")
+end
+
 function T.worktree_sessions_are_told_to_commit_and_allowed_to()
   local fake = setup({ permission = "ask" })
   local started = call("start", { directory = t.repo(), text = "ECHO go" })
