@@ -188,7 +188,8 @@ local function attach(session, waiting)
           if vim.api.nvim_get_current_buf() == buffer then vim.cmd.startinsert() end
         end)
       end)
-    elseif run(tmux.command({ "attach-session", "-t", "=" .. id })) <= 0 then
+    -- Unless told that Neovim can hold back a half-drawn frame, tmux passes them on and the cursor flickers.
+    elseif run(tmux.command({ "-T", "sync", "attach-session", "-t", "=" .. id })) <= 0 then
       return failed()
     end
     vim.keymap.set("t", "<C-]>", function() focus_sidebar() end, { buffer = buffer })
@@ -334,7 +335,6 @@ end
 
 -- Open a draft for a chat that belongs to no project.
 function M.new_chat(provider)
-  if client.stale then return report("Chats need avi's updated background process. Restart avi once its current work is done.") end
   local settings = config.load()
   local configured = settings.provider == provider -- the model is that agent's, and means nothing to another
   sidebar.selected = nil
@@ -370,7 +370,10 @@ end
 
 local function start_draft(draft, message)
   local result, err = client.call("start", start_params(draft, message))
-  if not result then return nil, err end
+  if not result then
+    if client.stale then err = err:gsub("%.?$", ".", 1) .. " The background process is an older avi; restart avi once no agent is working." end
+    return nil, err
+  end
   client.poll()
   vim.schedule(function() M.open(result.session) end)
   return true
@@ -852,6 +855,10 @@ function M.open_dot()
   if terminals[dot.id] then
     -- Codex would close Dot and leave its coding prompt here.
     vim.keymap.set({ "n", "t" }, "<C-c>", focus_sidebar, { buffer = terminals[dot.id] })
+    -- Dot is a conversation, so it is left like a composer rather than a shell.
+    vim.keymap.set("t", "<Esc>", [[<C-\><C-n>]], { buffer = terminals[dot.id] })
+    vim.keymap.set("t", "<C-w>", [[<C-\><C-n><C-w>]], { buffer = terminals[dot.id] })
+    vim.keymap.set("t", "<C-g><Esc>", "<Esc>", { buffer = terminals[dot.id] })
   end
   sidebar.draw(dot.id)
 end
