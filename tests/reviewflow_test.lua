@@ -1805,6 +1805,37 @@ function T.a_chat_that_begins_to_work_meanwhile_keeps_its_commit()
   idle(id)
 end
 
+function T.a_chat_that_begins_to_work_right_before_the_checkout_keeps_its_commit()
+  local w = world()
+  local ws, id = reviewed_theirs(w)
+  local old = head(ws)
+  t.sh(w.repo, "git switch -q --detach refs/avi/pr/50 && echo more > feature.txt && git commit -qam more"
+    .. " && git push -q origin HEAD:refs/pull/50/head && git switch -q main")
+  local before = counts()
+  -- Hold the last look at the workspace before the checkout.
+  local git, util = require("avi.git"), require("avi.util")
+  local is_dirty, holding, held = git.is_dirty, true, false
+  t.defer(function() git.is_dirty, holding = is_dirty, false end)
+  git.is_dirty = function(directory)
+    local dirty = is_dirty(directory)
+    held = true
+    while holding do util.sleep(20) end
+    return dirty
+  end
+  call("review_start", pick_theirs)
+  t.wait(function() return held end, 5000, "the start did not get to the checkout")
+  git.is_dirty = is_dirty
+  call("send", { session = id, text = "HOLD" })
+  t.eq("active", session(id).agent)
+  holding = false
+  t.match("still working, so avi cannot move it", ended(pick_theirs).error)
+  t.eq(old, head(ws))
+  t.eq({ detach = old }, ws.checkout)
+  t.eq(before, counts())
+  t.write(w.fake .. "/release", "1")
+  idle(id)
+end
+
 function T.a_review_that_began_in_the_workspace_meanwhile_is_left_alone()
   local w = world()
   local ws = reviewed_theirs(w)
