@@ -1370,4 +1370,29 @@ function T.a_working_agent_renews_the_cloud_machines_lease()
   t.eq("keep-awake --for 2m\n", t.wait(function() return t.read(dir .. "/log") end))
 end
 
+function T.archiving_deletes_the_sprite_services_that_run_from_the_worktree()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws, dir = workspace(started.workspace), t.tmp()
+  t.write(dir .. "/list.json", vim.json.encode({ services = {
+    http = { endpoint = { port = 8080 } },
+    shell = { process = { argv = { "/bin/bash", "-c", "cd '" .. ws.dir .. "' && exec pnpm dev" } } },
+    cwd = { process = { argv = { "pnpm", "dev" }, cwd = ws.dir .. "/apps/web" } },
+    neighbour = { process = { argv = { "pnpm", "dev" }, cwd = ws.dir .. "-2" } },
+    postgres = { process = { argv = { "postgres" }, env = { SEED = ws.dir .. "/seed.sql" } } },
+  } }))
+  -- Whether the worktree is still there is part of the log: services go first.
+  t.write(dir .. "/sprite-env", "#!/bin/sh\n[ \"$2\" = list ] && exec cat " .. dir .. "/list.json\n"
+    .. "[ -d '" .. ws.dir .. "' ] && echo \"$*\" >> " .. dir .. "/log\n")
+  t.sh(dir, "chmod +x sprite-env")
+  vim.env.AVI_SPRITE_ENV = dir .. "/sprite-env"
+  t.defer(function() vim.env.AVI_SPRITE_ENV = nil end)
+  call("archive", { workspace = ws.id })
+  t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 10000, "worktree should be removed")
+  local log = vim.split(t.read(dir .. "/log") or "", "\n", { trimempty = true })
+  table.sort(log)
+  t.eq({ "services delete cwd", "services delete shell" }, log)
+end
+
 return T

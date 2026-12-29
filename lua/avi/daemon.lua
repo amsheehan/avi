@@ -1186,8 +1186,9 @@ local function teardown(workspace, force)
     local repository, directory, branch = workspace.repository, workspace.dir, workspace.branch
     workspace.worktree_deleted = true
     util.async(function()
-      -- Give the agent and dev server a moment to let go of the directory.
-      util.sleep(300)
+      -- Give the agent and dev server a moment to let go of the directory, and
+      -- services longer: a dev server that is still stopping can recreate it.
+      util.sleep(cloud.delete_services(directory) and 3000 or 300)
       local removed, why = worktree.remove(repository, directory, { force = true, branch = branch })
       if not removed then
         workspace.worktree_deleted = nil

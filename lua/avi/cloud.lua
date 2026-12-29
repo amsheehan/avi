@@ -352,4 +352,24 @@ function M.keep_awake()
   if vim.fn.executable(tool) == 1 then util.exec({ tool, "keep-awake", "--for", "2m" }, {}, function() end) end
 end
 
+-- Delete the Sprite services that run from `directory`. Agents register dev
+-- servers as services, which the Sprite would restart forever once the worktree
+-- is gone. Returns whether there were any; they may take a moment to stop.
+function M.delete_services(directory)
+  local tool = vim.env.AVI_SPRITE_ENV or sprite_env
+  if vim.fn.executable(tool) ~= 1 then return false end
+  local list = decode(util.exec({ tool, "services", "list" }, { timeout = 30000 })) or {}
+  local inside = vim.pesc(directory) .. "%f[^%w_.-]" -- not a neighbour such as raven-2
+  local found = false
+  for name, service in pairs(list.services or {}) do
+    local process = service.process or {}
+    local text = table.concat(process.argv or {}, "\n") .. "\n" .. (process.cwd or "")
+    if text:find(inside) then
+      found = true
+      util.exec({ tool, "services", "delete", name }, { timeout = 30000 })
+    end
+  end
+  return found
+end
+
 return M
