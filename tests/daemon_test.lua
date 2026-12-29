@@ -469,13 +469,10 @@ end
 
 function T.deleting_a_workspace_removes_its_browsers_logins()
   setup({})
-  local home = vim.env.HOME
-  vim.env.HOME = t.tmp()
-  t.defer(function() vim.env.HOME = home end)
   local started = call("start", { directory = t.repo(), text = "ECHO go" })
   idle(started.session)
   local id = session(started.session).workspace
-  local profile = vim.env.HOME .. "/.kittybrowser/profiles/avi-" .. id
+  local profile = vim.env.AVI_KB_DIR .. "/profiles/avi-" .. id
   vim.fn.mkdir(profile, "p")
 
   call("archive", { workspace = id, force = true })

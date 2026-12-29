@@ -9,6 +9,6 @@ case "$4" in
     rm -f "$FAKE_KB_DIR/running-$3"
     # Like Chrome, which outlives kb's answer and writes its profile on the way out.
     [ -z "$FAKE_KB_SLOW_QUIT" ] || (/bin/sh -c 'sleep 0.5; mkdir -p "${0#*=}"; touch "${0#*=}/Cookies"' \
-      "--user-data-dir=$HOME/.kittybrowser/profiles/$3" </dev/null >/dev/null 2>&1 &)
+      "--user-data-dir=$AVI_KB_DIR/profiles/$3" </dev/null >/dev/null 2>&1 &)
     ;;
 esac

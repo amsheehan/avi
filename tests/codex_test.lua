@@ -38,6 +38,24 @@ local function last_text(id)
   return list[#list] and list[#list].text
 end
 
+function T.a_live_thread_is_reopened_when_the_instructions_change()
+  local fake = setup()
+  local id = call("start", { directory = t.repo(), text = "hi" }).session
+  idle(id)
+  call("send", { session = id, text = "ECHO same" })
+  idle(id)
+  t.eq(1, #vim.tbl_filter(function(entry) return entry["thread/start"] or entry["thread/resume"] end, log(fake)),
+    "unchanged instructions leave the thread alone")
+
+  -- kittybrowser is installed while the thread is open.
+  vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
+  call("send", { session = id, text = "ECHO again" })
+  idle(id)
+  local resumes = vim.tbl_filter(function(entry) return entry["thread/resume"] end, log(fake))
+  t.eq(1, #resumes)
+  t.match("kb ctl %-i avi%-", resumes[1]["thread/resume"].developerInstructions)
+end
+
 function T.a_turn_streams_text_tools_todos_and_usage()
   local fake = setup()
   local started = call("start", { directory = t.repo(), text = "hi" })

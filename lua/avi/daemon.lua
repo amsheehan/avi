@@ -485,10 +485,17 @@ local function start_turn(session, message, is_retry)
     session.autosave = session.mode ~= "ask" and loaded_settings.autosave or nil
     session.git_dir = workspace.git_dir
   end
+  local told = session.instructions
   session.instructions = common.instructions({
     autosave = workspace.managed and session.autosave or nil, base = workspace.managed and workspace.base or nil,
     browser = browser.available() and browser.instructions(browser.name(workspace.id)) or nil,
   })
+  if told and told ~= session.instructions then
+    -- An agent that stays open between turns (Codex) reads them only when it starts.
+    runtime:close()
+    runtimes[session.id] = nil
+    runtime = runtime_for(session)
+  end
   session.agent, session.started_at, session.error = "active", os.time(), nil
   session.interrupting, session.suggestion = nil, nil
   replays[session.id] = not is_retry and message or nil

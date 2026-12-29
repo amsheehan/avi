@@ -48,7 +48,7 @@ end
 -- A workspace is gone for good: stop its browser and remove its logins, so
 -- that a later workspace with the same name starts signed out.
 function M.forget(name)
-  local profile = vim.env.HOME .. "/.kittybrowser/profiles/" .. name
+  local profile = (vim.env.AVI_KB_DIR or (vim.env.HOME .. "/.kittybrowser")) .. "/profiles/" .. name
   if not vim.uv.fs_stat(profile) then return end
   -- Chrome outlives kb's answer by a moment and writes its profile on the way
   -- out, so the folder is removed only once no process uses it (or after 10 s).

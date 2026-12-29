@@ -4,11 +4,11 @@ local browser = require("avi.browser")
 local T = {}
 
 local function setup()
-  local dir, home = t.tmp(), vim.env.HOME
+  local dir = t.tmp()
   vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
   vim.env.AVI_OPEN = vim.env.AVI_ROOT .. "/tests/bin/open"
-  vim.env.FAKE_KB_DIR, vim.env.HOME = dir, t.tmp()
-  t.defer(function() vim.env.HOME, vim.env.FAKE_OPEN_EXIT = home, nil end)
+  vim.env.FAKE_KB_DIR = dir
+  t.defer(function() vim.env.FAKE_OPEN_EXIT = nil end)
   return dir
 end
 
@@ -60,7 +60,7 @@ end
 
 function T.forget_stops_the_browser_and_removes_its_logins()
   local dir = setup()
-  local profile = vim.env.HOME .. "/.kittybrowser/profiles/avi-finch"
+  local profile = vim.env.AVI_KB_DIR .. "/profiles/avi-finch"
   vim.fn.mkdir(profile, "p")
   t.write(dir .. "/running-avi-finch", "")
   browser.forget("avi-finch")
@@ -72,12 +72,20 @@ function T.forget_waits_for_the_browser_to_finish_writing()
   local dir = setup()
   vim.env.FAKE_KB_SLOW_QUIT = "1"
   t.defer(function() vim.env.FAKE_KB_SLOW_QUIT = nil end)
-  local profile = vim.env.HOME .. "/.kittybrowser/profiles/avi-finch"
+  local profile = vim.env.AVI_KB_DIR .. "/profiles/avi-finch"
   vim.fn.mkdir(profile, "p")
   t.write(dir .. "/running-avi-finch", "")
   browser.forget("avi-finch")
   vim.wait(2000)
   t.eq(nil, vim.uv.fs_stat(profile), "what the browser wrote while quitting is gone too")
+end
+
+function T.tests_keep_out_of_the_real_profiles()
+  t.ok(vim.env.AVI_KB_DIR and not vim.startswith(vim.env.AVI_KB_DIR, vim.env.HOME .. "/.kittybrowser"))
+  local profile = vim.env.AVI_KB_DIR .. "/profiles/avi-finch"
+  vim.fn.mkdir(profile, "p")
+  browser.forget("avi-finch")
+  t.wait(function() return vim.uv.fs_stat(profile) == nil end, 2000, "forget looked somewhere else")
 end
 
 function T.forget_does_nothing_without_a_profile()

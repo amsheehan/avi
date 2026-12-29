@@ -10,6 +10,8 @@ function M.reset()
   vim.env.AVI_WORKTREES_DIR = nil
   -- No test sees a kittybrowser unless it points these at the stand-ins.
   vim.env.AVI_KB, vim.env.AVI_OPEN = "/nonexistent/kb", nil
+  -- Deleting a test workspace must not remove a real browser's logins.
+  vim.env.AVI_KB_DIR = dir .. "/kittybrowser"
 end
 
 function M.defer(fn) table.insert(cleanups, 1, fn) end
