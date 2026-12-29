@@ -50,6 +50,12 @@ local function setup()
   vim.env.AVI_SSH = vim.env.AVI_ROOT .. "/tests/bin/ssh"
   vim.env.FAKE_FLY_DIR, vim.env.FAKE_REMOTE_HOME = fake, home
   vim.env.AVI_CLAUDE, vim.env.FAKE_CLAUDE_DIR = vim.env.AVI_ROOT .. "/tests/bin/claude", t.tmp()
+  local previous_path = vim.env.PATH
+  local machine_bin = home .. "/bin"
+  vim.fn.mkdir(machine_bin, "p")
+  t.ok(vim.uv.fs_symlink(vim.env.AVI_CLAUDE, machine_bin .. "/claude"))
+  vim.env.PATH = machine_bin .. ":" .. previous_path
+  t.defer(function() vim.env.PATH = previous_path end)
   vim.env.AVI_SOCKET = "avi-test-" .. vim.fn.getpid()
   t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false }))
   t.write(home .. "/.config/avi/config.json", vim.json.encode({ dev_autostart = false, notify = false }))
