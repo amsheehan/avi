@@ -8,6 +8,7 @@ local chat = require("avi.ui.chat")
 local chats = require("avi.ui.chats")
 local client = require("avi.client")
 local command_key = require("avi.command_key")
+local browser = require("avi.browser")
 local cloud = require("avi.cloud")
 local config = require("avi.config")
 local dot = require("avi.ui.dot")
@@ -510,6 +511,7 @@ local function dev_view(workspace)
     map("R", function() call("dev", { workspace = id, action = "restart" }) end)
     map("S", function() call("dev", { workspace = id, action = "stop" }) end)
     map("o", function() M.preview(id) end)
+    map("O", function() M.browser(id) end)
     map("q", function() chat.restore() end)
     map("gs", function() chat.restore() end)
     map("<C-]>", focus_sidebar)
@@ -538,6 +540,15 @@ function M.preview(workspace_id)
   local url = workspace and workspace.dev and workspace.dev.url
   if not url then return vim.notify("The dev server has no URL yet. Press s to see its log.") end
   vim.ui.open(url)
+end
+
+-- The workspace's shared browser, in a Ghostty window: the page the agent
+-- sees too. It starts on the dev server's URL when there is one.
+function M.browser(workspace_id)
+  local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
+  if not workspace then return vim.notify("Select a workspace first.") end
+  local ok, why = browser.open(browser.name(workspace.id), workspace.dev and workspace.dev.url)
+  if not ok then vim.notify(why) end
 end
 
 local spotlight
@@ -786,6 +797,7 @@ local help_lines = {
   "  p           pull request",
   "  s           dev server log",
   "  o           open the preview URL",
+  "  O           open the shared browser, which the agent sees too",
   "  S           spotlight: show the workspace's commits in your main checkout",
   "  A           archive",
   "  D           delete; on a project heading, the project (once it is empty)",
@@ -970,6 +982,7 @@ local function palette()
       if workspace then call("dev", { workspace = workspace.id, action = "stop" }) end
     end },
     { "Open preview in the browser", function() M.preview() end },
+    { "Open the shared browser", function() M.browser() end },
     { "Spotlight: show this workspace in the main checkout (toggle)", function() spotlight() end },
     { "Find a file in this workspace", function() M.explore("files") end },
     { "Find text in this workspace", function() M.explore("text") end },
@@ -1149,7 +1162,7 @@ function M.setup()
   local commands = {
     AviAgents = pick_agent,
     AviSessions = focus_sidebar, AviNew = function() M.new_session() end, AviAdd = function() M.new_tab() end,
-    AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviCommands = palette,
+    AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviBrowser = function() M.browser() end, AviCommands = palette,
     AviHelp = help, AviFiles = function() M.explore("files") end, AviGrep = function() M.explore("text") end,
     AviTerminal = function() M.terminal() end,
     AviStopDev = function()
@@ -1209,6 +1222,7 @@ function M.setup()
   map("s", M.dev)
   map("gs", M.dev)
   map("o", function() M.preview() end)
+  map("O", function() M.browser() end)
   map("S", function() spotlight() end)
   map("f", function() M.explore("files") end)
   map("/", function() M.explore("text") end)

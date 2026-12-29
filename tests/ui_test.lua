@@ -2252,4 +2252,42 @@ function T.the_cloud_opens_in_its_own_tab_and_gets_every_key()
   t.wait(function() return #vim.api.nvim_list_tabpages() == 1 end, 3000, "the tab closes with it")
 end
 
+-- A session, the sidebar cursor on it, and where the stand-ins log.
+local function browser_setup()
+  setup()
+  local dir = t.tmp()
+  vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
+  vim.env.AVI_OPEN = vim.env.AVI_ROOT .. "/tests/bin/open"
+  vim.env.FAKE_KB_DIR = dir
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("n")
+  send("hello")
+  local id = active_id()
+  settled(id)
+  vim.api.nvim_set_current_win(sidebar.window)
+  return client.state.workspaces[session(id).workspace], dir
+end
+
+function T.O_opens_the_workspaces_browser_on_the_dev_servers_url()
+  local workspace, dir = browser_setup()
+  workspace.dev = { status = "running", port = 4000, url = "http://localhost:4000" }
+  keys("O")
+  t.match("%-%-name avi%-" .. vim.pesc(workspace.id) .. " http://localhost:4000\n$", t.read(dir .. "/open.log"))
+end
+
+function T.O_works_without_a_dev_server_and_says_when_kb_is_missing()
+  local workspace, dir = browser_setup()
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  keys("O")
+  t.match("%-%-name avi%-" .. vim.pesc(workspace.id) .. "\n$", t.read(dir .. "/open.log"))
+  t.eq({}, messages)
+
+  vim.env.AVI_KB = "/nonexistent/kb"
+  keys("O")
+  t.match("brew install graiz/tap/kittybrowser", messages[1])
+  t.eq(1, #vim.split(vim.trim(t.read(dir .. "/open.log")), "\n"), "no window without kb")
+end
+
 return T
