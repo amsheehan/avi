@@ -634,4 +634,30 @@ function T.a_pull_request_is_asked_for_by_number_without_a_branch()
   t.eq("pr view --json " .. fields .. "pr view 7 --json " .. fields, t.read(bin .. "/args"))
 end
 
+function T.no_git_command_runs_hooks_in_a_worktree_made_without_them()
+  local repo = t.repo({ ["sub/a.txt"] = "a\n" })
+  local sha, marker = t.commit_with_hooks(repo)
+  local tree = assert(worktree.create({ repository = repo, slug = "crow", detach = sha, hooks = false }))
+  local link = t.tmp() .. "/link"
+  assert(vim.uv.fs_symlink(tree.path, link))
+  for index, directory in ipairs({ tree.path, tree.path .. "/sub", link, link .. "/sub" }) do
+    t.ok(git.run(directory, { "branch", "one-" .. index }).ok)
+    t.eq(nil, t.read(marker), directory)
+  end
+  t.write(tree.path .. "/sub/a.txt", "b\n")
+  t.ok(git.revert_file(tree.path, "sub/a.txt"))
+  t.eq("a\n", t.read(tree.path .. "/sub/a.txt"))
+  -- gh runs git itself.
+  fake_gh("git branch from-gh\necho '{\"url\":\"https://github.com/o/n/pull/7\"}'")
+  t.ok(git.pull_request(tree.path))
+  t.ok(git.ref_exists(repo, "from-gh"))
+  t.eq(nil, t.read(marker))
+
+  t.ok(worktree.remove(repo, tree.path, { force = true }))
+  local again = assert(worktree.create({ repository = repo, slug = "crow", detach = sha }))
+  os.remove(marker)
+  t.ok(git.run(again.path, { "branch", "two" }).ok)
+  t.match("reference%-transaction", t.read(marker), "an ordinary worktree of the same name keeps its hooks")
+end
+
 return T

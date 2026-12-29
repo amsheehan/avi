@@ -316,7 +316,7 @@ function M.unsaved(machine)
   local result = M.run(machine, "[ -d " .. M.quote(machine.dir) .. "/.git ] || exit 0; cd " .. M.quote(machine.dir) .. [[ || exit 1
 git log --branches --not --remotes --format='commit %h %s' | head -20
 git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r tree; do
-  [ -z "$(git -C "$tree" status --porcelain 2>/dev/null)" ] || echo "uncommitted changes in $tree"
+  [ -z "$(git -C "$tree" -c core.hooksPath=/dev/null status --porcelain 2>/dev/null)" ] || echo "uncommitted changes in $tree"
 done]], { timeout = 120000 })
   if not result.ok then return nil, problem(result) end
   return vim.split(result.stdout, "\n", { trimempty = true })

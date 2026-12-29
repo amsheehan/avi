@@ -82,6 +82,9 @@ function T.an_untrusted_checkout_is_marked_untrusted_for_codex()
   -- Codex takes trust from the main repository unless the worktree says otherwise.
   t.eq({ [vim.uv.fs_realpath(ws.dir)] = untrusted, [vim.uv.fs_realpath(ws.cwd)] = untrusted },
     log(fake)[1]["thread/start"].config.projects)
+  t.ok(ws.git_dir)
+  t.eq(nil, log(fake)[1]["thread/start"].config["sandbox_workspace_write.writable_roots"],
+    "code run in the sandbox could plant a hook in the main repository")
 
   idle(call("start", { directory = repo, text = "ECHO go" }).session)
   local plain = vim.tbl_filter(function(entry) return entry["thread/start"] end, log(fake))[2]["thread/start"]
