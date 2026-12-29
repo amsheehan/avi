@@ -3003,14 +3003,15 @@ function T.a_stuck_ide_gets_one_message_at_a_time_and_then_the_last_state()
   t.eq(1, ui.lua("return _G.most"), "messages at a time")
 end
 
--- Which programs avi would run on macOS to notify the user, instead of running them.
+-- What avi would tell the user on macOS, the message or the sound's file, instead of
+-- telling them. Its messages go through a script that lockf runs (see notifier.lua).
 local function notifications(ui)
   ui.lua([[
     local has, system = vim.fn.has, vim.system
     vim.fn.has = function(feature) return feature == "mac" and 1 or has(feature) end
     _G.ran = {}
     vim.system = function(command, ...)
-      if command[1] ~= "osascript" and command[1] ~= "afplay" then return system(command, ...) end
+      if command[1] ~= "lockf" and command[1] ~= "afplay" then return system(command, ...) end
       table.insert(_G.ran, command[#command])
     end
   ]])
@@ -3029,15 +3030,33 @@ function T.the_open_session_stays_unread_and_notifies_while_hidden()
   vim.wait(300)
   t.eq(true, get(ui, id).unread)
   t.match("HOLD finished", ui.lua("return vim.fn.execute('messages')"))
-  local expected = { 'display notification "HOLD finished" with title "avi"' }
+  local expected = { "HOLD finished" }
   t.eq(expected, ran())
   ui.lua("assert(require('avi.client').call('send', { session = ..., text = 'ASK' }))", id)
   asks(ui, id)
   vim.wait(300)
-  vim.list_extend(expected, { 'display notification "HOLD has a question" with title "avi"', "/System/Library/Sounds/Glass.aiff" })
+  vim.list_extend(expected, { "HOLD has a question", "/System/Library/Sounds/Glass.aiff" })
   t.eq(expected, ran())
   to_avi(ui)
   t.wait(function() return not get(ui, id).unread end, 3000, "it is on screen again, and still unread")
+end
+
+-- Holding Cmd numbers the sessions in the sidebar, which nobody sees meanwhile.
+function T.nothing_watches_the_command_key_while_hidden()
+  local ui = helpers.avi()
+  local watching = "return require('avi.command_key').watching"
+  ui.lua([[
+    local command_key = require("avi.command_key")
+    command_key.start = function() command_key.watching = true end
+    command_key.stop = function() command_key.watching = false end
+    vim.cmd.AviSessions()
+    vim.api.nvim_exec_autocmds("FocusGained", {})
+  ]])
+  t.eq(true, ui.lua(watching))
+  to_ide(ui)
+  t.eq(false, ui.lua(watching))
+  to_avi(ui)
+  t.eq(true, ui.lua(watching))
 end
 
 -- Without a Neovim configuration --------------------------------------------------

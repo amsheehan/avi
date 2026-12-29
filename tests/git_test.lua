@@ -121,6 +121,21 @@ function T.worktree_starts_from_fetched_base_and_copies_env()
   t.match("already exists", err)
 end
 
+function T.worktree_remove_deletes_a_branch_that_origin_has_although_local_main_is_behind()
+  local origin = t.repo()
+  local clone = t.tmp() .. "/clone"
+  t.sh(origin, "git clone -q . " .. clone)
+  t.sh(origin, "git commit -q --allow-empty -m later")
+  local tree = assert(worktree.create({ repository = clone, slug = "robin" }))
+  t.ok(worktree.remove(clone, tree.path, { branch = tree.branch }))
+  t.eq("", t.sh(clone, "git branch --list 'avi/*'"))
+  -- The same, but with a commit that only this branch has.
+  local work = assert(worktree.create({ repository = clone, slug = "owl" }))
+  t.sh(work.path, "git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m work")
+  t.ok(worktree.remove(clone, work.path, { branch = work.branch }))
+  t.match("avi/owl", t.sh(clone, "git branch --list 'avi/*'"), "unpushed work is kept")
+end
+
 function T.worktree_remove_keeps_dirty_work_and_unmerged_branches()
   local repo = t.repo()
   local tree = assert(worktree.create({ repository = repo, slug = "crow" }))
@@ -143,6 +158,18 @@ function T.worktree_remove_keeps_dirty_work_and_unmerged_branches()
   t.eq(false, refused)
   t.match("Not an avi%-managed", why)
   t.ok(vim.uv.fs_stat(repo .. "/README.md"))
+end
+
+function T.worktree_list_finds_every_managed_worktree_on_disk()
+  t.eq({}, worktree.list())
+  local one, two = t.repo(), t.repo()
+  local crow = assert(worktree.create({ repository = one, slug = "crow" }))
+  local wren = assert(worktree.create({ repository = two, slug = "wren" }))
+  t.sh(one, "git worktree add -q -b elsewhere " .. t.tmp() .. "/elsewhere")
+  vim.fn.mkdir(worktree.root(one) .. "/.trash", "p")
+  local found = {}
+  for _, tree in ipairs(worktree.list()) do found[tree.slug] = { tree.path, tree.repository } end
+  t.eq({ crow = { crow.path, one }, wren = { wren.path, two } }, found)
 end
 
 function T.worktree_force_remove_discards_changes()
@@ -325,6 +352,30 @@ function T.failed_checks_are_reported_as_failing()
   t.eq("failing", pr({ { status = "COMPLETED", conclusion = "ACTION_REQUIRED" } }).checks)
   t.eq("passing", pr({ { status = "COMPLETED", conclusion = "SUCCESS" }, { state = "SUCCESS" } }).checks)
   t.eq("pending", pr({ { status = "IN_PROGRESS", conclusion = "" } }).checks)
+end
+
+function T.a_github_sign_in_problem_is_told_apart_from_having_no_pull_request()
+  local bin = t.tmp()
+  t.write(bin .. "/gh", "#!/bin/sh\ncat \"$FAKE_GH\" >&2\nexit \"$FAKE_GH_CODE\"\n")
+  t.sh(bin, "chmod +x gh")
+  local path = vim.env.PATH
+  vim.env.PATH = bin .. ":" .. path
+  vim.env.FAKE_GH = bin .. "/stderr"
+  t.defer(function() vim.env.PATH, vim.env.FAKE_GH, vim.env.FAKE_GH_CODE = path, nil, nil end)
+  local function problem(code, stderr)
+    t.write(vim.env.FAKE_GH, stderr)
+    vim.env.FAKE_GH_CODE = tostring(code)
+    local pr, err = git.pull_request(bin)
+    t.eq(nil, pr)
+    return err
+  end
+  t.eq("GitHub sign-in needed", problem(4, "To get started with GitHub CLI, please run:  gh auth login\n"))
+  t.eq("GitHub sign-in needed", problem(1, "HTTP 401: Bad credentials (https://api.github.com/graphql)\n"))
+  t.eq("GitHub SSO approval needed", problem(1, "GraphQL: Resource protected by organization SAML enforcement. "
+    .. "You must grant your OAuth token access to this organization. (repository)\n"))
+  t.eq(nil, problem(1, 'no pull requests found for branch "main"\n'))
+  t.eq(nil, problem(1, "none of the git remotes configured for this repository point to a known GitHub host. "
+    .. "To tell gh about a new GitHub host, please use `gh auth login`\n"), "a repository hosted elsewhere")
 end
 
 return T

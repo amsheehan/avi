@@ -17,13 +17,20 @@ local usage = [[
 Usage:
   avi                         Open the UI in the current directory
   avi new [options] <prompt>  Start a session in the background
-      --codex | --claude      Agent (default: from config)
+      --codex | --claude | --gemini
+                              Agent (default: from config)
       --model <id>            Model
       --plan | --ask          Start in plan or ask mode
       --no-worktree           Work in this checkout instead of a new worktree
       --base <branch>         Base branch for the worktree
   avi ls                      List sessions
   avi stop                    Stop the background process and its dev servers
+  avi cloud                   Set up this project's cloud machine (see the README)
+      login [codex|claude|gemini|github]
+                              Sign in on the machine
+      ls                      List machines, their limits and spending
+      limit <dollars>         Change this machine's monthly spending limit
+      rm                      Delete this project's machine
 ]]
 
 local command = arg[1]
@@ -31,15 +38,24 @@ if command == "help" or command == "--help" or command == "-h" then
   io.stdout:write(usage)
   os.exit(0)
 end
+if command == "cloud" then
+  require("avi.cloud_cli").run(vim.list_slice(arg, 2), say, die)
+  os.exit(0)
+end
 local ok, err = client.connect()
 if not ok then die(err) end
+
+if command == "bridge" then -- on a cloud machine, for the UI
+  require("avi.bridge").run()
+  os.exit(0)
+end
 
 if command == "new" then
   local params = { directory = vim.env.AVI_WORKSPACE or vim.fn.getcwd() }
   local words, index = {}, 2
   while arg[index] do
     local word = arg[index]
-    if word == "--codex" or word == "--claude" then
+    if word == "--codex" or word == "--claude" or word == "--gemini" then
       params.provider = word:sub(3)
     elseif word == "--plan" or word == "--ask" then
       params.mode = word:sub(3)

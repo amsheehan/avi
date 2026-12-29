@@ -303,13 +303,21 @@ local function checks(rollup)
   return pending and "pending" or "passing"
 end
 
--- The pull request for the checked-out branch, or nil.
+-- Why gh was refused, when signing in again would help. Other failures, such
+-- as having no pull request or a remote that is not on GitHub, are nil.
+local function sign_in_problem(result)
+  if result.stderr:find("SAML enforcement", 1, true) then return "GitHub SSO approval needed" end
+  -- gh exits with 4 when it has no credentials at all.
+  if result.code == 4 or result.stderr:find("HTTP 401", 1, true) then return "GitHub sign-in needed" end
+end
+
+-- The pull request for the checked-out branch, or nil and any sign-in problem.
 function M.pull_request(directory)
   if vim.fn.executable("gh") ~= 1 then return nil end
   local result = util.exec({
     "gh", "pr", "view", "--json", "url,state,number,title,reviewDecision,statusCheckRollup,headRefName",
   }, { cwd = directory, env = { GH_PROMPT_DISABLED = "1", GIT_TERMINAL_PROMPT = "0" }, timeout = 15000 })
-  if not result.ok then return nil end
+  if not result.ok then return nil, sign_in_problem(result) end
   local ok, pr = pcall(vim.json.decode, result.stdout, { luanil = { object = true, array = true } })
   if not ok or type(pr) ~= "table" or not pr.url then return nil end
   return {
@@ -318,6 +326,16 @@ function M.pull_request(directory)
     review = pr.reviewDecision and pr.reviewDecision ~= "" and pr.reviewDecision:lower() or nil,
     checks = checks(pr.statusCheckRollup),
   }
+end
+
+-- In a folder on a cloud machine, the same function runs over there.
+for name, run in pairs(M) do
+  if type(run) == "function" and name ~= "error" then
+    M[name] = function(directory, ...)
+      if vim.startswith(directory or "", "cloud://") then return require("avi.remote").git(name, directory, ...) end
+      return run(directory, ...)
+    end
+  end
 end
 
 return M

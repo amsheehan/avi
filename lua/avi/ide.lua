@@ -68,10 +68,11 @@ function M.alive(address)
 end
 
 local function wait(timeout, done)
+  local co, is_main = coroutine.running() -- as in util.exec
   local deadline = vim.uv.hrtime() + timeout * 1e6
   while not done() do
     if vim.uv.hrtime() > deadline then return false end
-    if coroutine.running() then util.sleep(50) else vim.wait(50) end
+    if co and not is_main then util.sleep(50) else vim.wait(50) end
   end
   return true
 end

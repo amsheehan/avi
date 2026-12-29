@@ -5,9 +5,27 @@ local names = require("avi.names")
 local util = require("avi.util")
 local M = {}
 
+local function base_dir()
+  return vim.env.AVI_WORKTREES_DIR or (util.state_dir() .. "/worktrees")
+end
+
 function M.root(repository)
-  local base = vim.env.AVI_WORKTREES_DIR or (util.state_dir() .. "/worktrees")
-  return base .. "/" .. vim.fn.sha256(util.realpath(repository)):sub(1, 12)
+  return base_dir() .. "/" .. vim.fn.sha256(util.realpath(repository)):sub(1, 12)
+end
+
+-- Every managed worktree on disk, of all repositories, as { path, slug,
+-- repository }. The repository is nil when git no longer knows the worktree.
+function M.list()
+  local list = {}
+  for root in vim.fs.dir(base_dir()) do
+    for slug, kind in vim.fs.dir(base_dir() .. "/" .. root) do
+      if kind == "directory" and slug ~= ".trash" then
+        local path = base_dir() .. "/" .. root .. "/" .. slug
+        list[#list + 1] = { path = path, slug = slug, repository = git.main_repository(path) }
+      end
+    end
+  end
+  return list
 end
 
 function M.is_managed(repository, path)
@@ -137,7 +155,11 @@ function M.remove(repository, path, options)
     if not removed.ok then util.exec({ "rm", "-rf", trash }, {}, function() end) end
   end
   git.run(repository, { "worktree", "prune" })
-  if branch then git.run(repository, { "branch", "-d", branch }) end
+  if branch then
+    -- Not `branch -d`: it only compares with the main checkout, which may be behind origin.
+    local unique = git.run(repository, { "rev-list", "--count", "refs/heads/" .. branch, "--not", "HEAD", "--remotes" })
+    if unique.ok and vim.trim(unique.stdout) == "0" then git.run(repository, { "branch", "-D", branch }) end
+  end
   return true
 end
 

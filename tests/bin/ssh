@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for ssh: runs the command here, with $FAKE_REMOTE_HOME as home and
+# an avi of its own. $FAKE_FLY_DIR/unreachable makes it fail, and the seconds in
+# $FAKE_FLY_DIR/slow pass before it connects.
+for last; do :; done
+printf '%s\n' "$*" >> "$FAKE_FLY_DIR/ssh.log"
+if [ -e "$FAKE_FLY_DIR/unreachable" ]; then echo "ssh: no route to host" >&2; exit 255; fi
+if [ -e "$FAKE_FLY_DIR/slow" ]; then sleep "$(cat "$FAKE_FLY_DIR/slow")"; fi
+export HOME="$FAKE_REMOTE_HOME" AVI_SOCKET="${AVI_SOCKET:-avi-test}-machine"
+unset AVI_STATE_DIR AVI_CONFIG AVI_INPROCESS AVI_WORKSPACE AVI_WORKTREES_DIR AVI_ROOT XDG_STATE_HOME XDG_CONFIG_HOME
+cd "$HOME" && exec /bin/sh -c "$last"

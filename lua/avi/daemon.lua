@@ -2,9 +2,11 @@
 -- message queues, worktree preparation, dev servers and pull request tracking
 -- all keep going while no UI is attached. UIs talk to it through M.call.
 local agents = require("avi.agents")
+local cloud = require("avi.cloud")
 local common = require("avi.provider.common")
 local config = require("avi.config")
 local devserver = require("avi.devserver")
+local floats = require("avi.floats")
 local git = require("avi.git")
 local ide = require("avi.ide")
 local names = require("avi.names")
@@ -15,7 +17,8 @@ local worktree = require("avi.worktree")
 
 local M = {}
 local api = {}
-local providers = { claude = require("avi.provider.claude"), codex = require("avi.provider.codex") }
+local providers = { claude = require("avi.provider.claude"), codex = require("avi.provider.codex"),
+  gemini = require("avi.provider.gemini") }
 
 local state = { workspaces = {}, sessions = {}, projects = {} }
 local rev = 1
@@ -23,6 +26,8 @@ local runtimes = {}    -- session id -> provider adapter
 local transcripts = {} -- session id -> { items, index, ops, first }
 local requests = {}    -- session id -> { request id -> full request }
 local replays = {}     -- session id -> input to resend if resuming fails
+local floating = {}    -- project id -> its floating terminals that run something; never saved
+local run = vim.fn.getpid() .. "-" .. vim.uv.hrtime() -- transcript cursors mean nothing to another process
 local idle_ticks = 0 -- seconds of running time since a UI last polled
 local save_scheduled, loaded = false, false
 local op_limit = 4000
@@ -184,7 +189,8 @@ end
 -- A project is a named place to start sessions: one directory (a repository's
 -- main checkout, or a plain directory), an optional base branch, and the
 -- permission level last chosen in it. Several projects may share a
--- directory; every workspace belongs to one project.
+-- directory; every workspace belongs to one project, except the chats: those
+-- belong to no project, and share one folder of their own.
 
 local function get_project(id)
   return state.projects[id] or fail("Unknown project: " .. tostring(id))
@@ -252,8 +258,13 @@ local function refresh_git(workspace, with_pr)
         workspace.git = summary
         touch()
       end
-      if with_pr and (summary.pushed or workspace.pr) then
-        local pr = git.pull_request(workspace.dir)
+      if with_pr and (summary.pushed or workspace.pr or workspace.pr_error) then
+        local pr, problem = git.pull_request(workspace.dir)
+        if problem then pr = workspace.pr end -- unknown for now, not gone
+        if problem ~= workspace.pr_error then
+          workspace.pr_error = problem
+          touch()
+        end
         if pr and pr.branch and pr.branch ~= workspace.branch then pr = nil end
         if pr and pr.state == "closed" then pr = nil end
         if not vim.deep_equal(pr, workspace.pr) then
@@ -434,6 +445,7 @@ function M.set_title(session, title)
         workspace.branch = worktree.rename_branch(workspace.dir, "avi/" .. workspace.slug .. "-" .. slug)
           or workspace.branch
         touch()
+        refresh_git(workspace) -- one that is running may have read the old name
       end)
     end
   end
@@ -596,6 +608,9 @@ local function prepare(workspace, options)
       if vim.fn.isdirectory(workspace.cwd) ~= 1 then workspace.cwd = tree.path end
       if not options.ref then workspace.base, workspace.base_ref = tree.base, tree.base_ref end
       workspace.warning = tree.warning
+      for _, session in ipairs(tree.warning and sessions_of(workspace.id) or {}) do
+        if session.kind == "chat" then notice(session.id, tree.warning) end
+      end
     elseif workspace.repository and not workspace.base_ref then
       workspace.branch = git.current_branch(workspace.dir)
       workspace.base_ref, workspace.base = git.resolve_base(workspace.repository, workspace.base or loaded_settings.base)
@@ -625,10 +640,13 @@ local function new_session(workspace, params)
   local number = (workspace.session_count or 0) + 1
   workspace.session_count = number
   local kind = params.kind or "chat"
+  local provider = params.provider or loaded_settings.provider
+  local configured = provider == loaded_settings.provider -- the model is that agent's, and means nothing to another
   local session = {
     id = workspace.id .. "-s" .. number, workspace = workspace.id, kind = kind,
-    provider = params.provider or loaded_settings.provider,
-    model = params.model or loaded_settings.model or "", effort = params.effort or loaded_settings.effort or "",
+    provider = provider,
+    model = params.model or configured and loaded_settings.model or "",
+    effort = params.effort or configured and loaded_settings.effort or "",
     mode = params.mode or "code",
     permission = params.permission or (state.projects[workspace.project] or {}).permission or loaded_settings.permission,
     name = params.name or (kind == "terminal" and "Terminal" or "New session"), renamed = params.name ~= nil or nil,
@@ -640,12 +658,12 @@ local function new_session(workspace, params)
 end
 
 local function terminal_argv(session, command)
-  if session.provider == "claude" or session.provider == "codex" then
-    local argv = { vim.fn.exepath(session.provider) }
-    if argv[1] == "" then fail("Executable is unavailable: " .. session.provider) end
+  if providers[session.provider] then
+    local argv = { vim.fn.exepath(common.command(session.provider)) }
+    if argv[1] == "" then fail("Executable is unavailable: " .. common.command(session.provider)) end
     if session.model ~= "" then vim.list_extend(argv, { "--model", session.model }) end
     if session.effort ~= "" then
-      if session.provider == "claude" then
+      if session.provider ~= "codex" then
         vim.list_extend(argv, { "--effort", session.effort })
       elseif session.effort:match("^[%w_]+$") then
         vim.list_extend(argv, { "-c", 'model_reasoning_effort="' .. session.effort .. '"' })
@@ -688,8 +706,9 @@ end
 -- Changed state and new transcript operations since the client's cursors.
 function api.poll(params)
   idle_ticks = 0
-  local result = { rev = rev }
+  local result = { rev = rev, run = run }
   if params.rev ~= rev then
+    result.terminals = next(floating) and floating or nil
     result.state = state
     if not next(state.workspaces) then
       result.state = { workspaces = vim.empty_dict(), sessions = vim.empty_dict(), projects = state.projects }
@@ -716,16 +735,19 @@ end
 -- Create a workspace with its first session, optionally with a first prompt.
 function api.start(params)
   local project = params.project and get_project(params.project)
-  local directory = resolve_directory(params.directory or (project and project.dir) or ".")
-  local toplevel = git.repository(directory)
+  local directory = params.chat and util.chats_dir()
+    or resolve_directory(params.directory or (project and project.dir) or ".")
+  local toplevel = not params.chat and git.repository(directory) or nil
   local repository = toplevel and git.main_repository(directory) or nil
   if project and project.dir ~= (repository or directory) then
     fail(directory .. " is not in the project " .. project.name .. ".")
   end
-  project = project or project_for(repository or directory) or new_project(repository or directory)
+  if not params.chat then
+    project = project or project_for(repository or directory) or new_project(repository or directory)
+  end
   local loaded_settings = config.load(repository or directory)
   -- A permission level chosen for a new session becomes the project's.
-  if params.permission and not params.forked_from
+  if project and params.permission and not params.forked_from
       and params.permission ~= (project.permission or loaded_settings.permission) then
     project.permission = params.permission
   end
@@ -735,8 +757,8 @@ function api.start(params)
   local slug = repository and worktree.new_slug(repository, used) or names.pick(used)
   local workspace = {
     id = slug, slug = slug, name = params.name or slug, renamed = params.name ~= nil or nil,
-    project = project.id, repository = repository, managed = managed or nil,
-    base = params.base or project.base, base_ref = params.base_ref,
+    project = project and project.id, chat = params.chat and true or nil, repository = repository, managed = managed or nil,
+    base = params.base or (project and project.base), base_ref = params.base_ref,
     forked_from = params.forked_from, status = "preparing", created_at = os.time(), opened_at = os.time(),
   }
   if managed then
@@ -941,8 +963,10 @@ function api.plan_new_session(params)
   local plan = request.plan or ""
   local runtime = runtimes[session.id]
   if runtime then runtime:interrupt() end
-  return api.session_create({
-    workspace = session.workspace, provider = session.provider, model = session.model, effort = session.effort,
+  -- Each chat has a workspace of its own, so that it can be deleted alone.
+  local chat = get_workspace(session.workspace).chat
+  return (chat and api.start or api.session_create)({
+    chat = chat, workspace = session.workspace, provider = session.provider, model = session.model, effort = session.effort,
     permission = session.permission, mode = "code", text = "Implement the following plan:\n\n" .. plan,
   })
 end
@@ -981,7 +1005,20 @@ function api.session_update(params)
     runtimes[session.id] = nil
   end
   if fields.unread ~= nil then session.unread = fields.unread or nil end
+  if fields.pinned ~= nil then session.pinned_at = fields.pinned and (session.pinned_at or os.time()) or nil end
   touch()
+  return true
+end
+
+-- The user signed in to an agent. Its running processes still know the old
+-- sign-in, so the next message starts them again.
+function api.signed_in(params)
+  for id, session in pairs(state.sessions) do
+    if runtimes[id] and session.provider == params.provider and session.agent ~= "active" then
+      runtimes[id]:close()
+      runtimes[id] = nil
+    end
+  end
   return true
 end
 
@@ -1038,6 +1075,8 @@ function api.project_delete(params)
   end
   for _, id in ipairs(archived) do api.delete({ workspace = id }) end
   state.projects[project.id] = nil
+  -- Another project may have the same folder, and so the same terminals.
+  if tmux.available() and not project_for(project.dir) then floats.kill(floats.name(project.dir)) end
   touch()
   return true
 end
@@ -1159,10 +1198,7 @@ local function teardown(workspace, params)
     local restored, why = spotlight_stop(workspace.repository)
     if not restored then fail("Spotlight could not restore your main checkout: " .. why) end
   end
-  local float = "float-" .. workspace.id -- its floating terminals: this, and this .. "_2" and so on
-  for name in pairs(tmux.sessions()) do
-    if name == float or vim.startswith(name, float .. "_") then tmux.kill(name) end
-  end
+  floats.kill("float-" .. workspace.id) -- from before terminals belonged to projects
   for _, session in ipairs(sessions_of(workspace.id)) do
     -- A terminal has nothing to keep once its process is gone.
     if session.kind == "terminal" then forget_session(session) else stop_session(session) end
@@ -1175,6 +1211,7 @@ local function teardown(workspace, params)
     util.async(function()
       -- Give the agent and dev server a moment to let go of the directory.
       util.sleep(300)
+      cloud.clear(directory)
       local removed, why = worktree.remove(repository, directory, { force = true, branch = branch })
       if not removed then
         workspace.worktree_deleted = nil
@@ -1236,10 +1273,14 @@ function api.fork(params)
   local result = api.start({
     directory = workspace.cwd or workspace.repository, provider = source.provider, model = source.model,
     effort = source.effort, permission = source.permission, worktree = workspace.repository ~= nil,
-    project = workspace.project, name = params.name, forked_from = workspace.id,
+    project = workspace.project, chat = workspace.chat, name = params.name, forked_from = workspace.id,
     base = workspace.base, base_ref = workspace.base_ref,
     ref = workspace.repository and git.head(workspace.dir) or nil,
   })
+  if workspace.chat then
+    -- Nothing else tells it apart in the list until its first message.
+    state.sessions[result.session].name, state.workspaces[result.workspace].name = source.name, source.name
+  end
   for index = 1, last do
     local item = data.items[index]
     if item.type == "user" or item.type == "assistant" then emit(result.session, vim.deepcopy(item)) end
@@ -1289,7 +1330,7 @@ function M.load()
   state.projects = type(state.projects) == "table" and state.projects or {}
   for _, workspace in pairs(state.workspaces) do
     -- Workspaces from before projects existed join one for their directory.
-    if not state.projects[workspace.project or ""] then
+    if not workspace.chat and not state.projects[workspace.project or ""] then
       local dir = workspace.repository or workspace.dir or "?"
       workspace.project = (project_for(dir) or new_project(dir)).id
     end
@@ -1325,6 +1366,16 @@ busy = function()
   return false
 end
 
+local function refresh_floating()
+  util.async(function()
+    local running, found = floats.running(), {}
+    for id, project in pairs(state.projects) do found[id] = running[floats.name(project.dir)] end
+    if vim.deep_equal(found, floating) then return end
+    floating = found
+    rev = rev + 1
+  end)
+end
+
 local ticks = 0
 function M.tick()
   ticks = ticks + 1
@@ -1334,7 +1385,7 @@ function M.tick()
     if session.kind == "chat" and session.agent == "active" and workspace and ticks % 10 == 0 then
       refresh_git(workspace)
     end
-    -- Idle Codex app-servers are closed; the thread resumes on the next message.
+    -- Idle Codex and Gemini servers are closed; the conversation resumes on the next message.
     local runtime = runtimes[id]
     if runtime and not runtime:busy() and session.agent ~= "active"
         and now - (session.idle_since or now) > 5 * 60 * 1000 then
@@ -1343,6 +1394,7 @@ function M.tick()
     end
   end
   if ticks % 5 == 0 and tmux.available() then
+    refresh_floating()
     local terminals = false
     for _, session in pairs(state.sessions) do terminals = terminals or session.kind == "terminal" end
     if terminals then
@@ -1362,6 +1414,7 @@ function M.tick()
     for _, workspace in pairs(state.workspaces) do refresh_git(workspace, true) end
   end
   if ticks % 5 == 0 then spotlight_sync() end
+  if ticks % 10 == 0 and cloud.working(state) then cloud.keep_awake() end
   local any_dev = false
   for key in pairs(devserver.all()) do any_dev = any_dev or devserver.is_live(key) end
   -- Counted in ticks, so time the machine spent asleep is not idle time.
@@ -1387,12 +1440,19 @@ end
 function M.run()
   -- The code this process loaded; a UI started from newer files replaces it.
   running_version = M.version()
+  local socket = vim.v.servername
+  util.write_file(socket .. ".pid", tostring(vim.fn.getpid()))
   M.load()
   idle_ticks = 0
   local timer = vim.uv.new_timer()
   timer:start(1000, 1000, vim.schedule_wrap(function()
     local ok, err = pcall(M.tick)
     if not ok then vim.notify("avi tick: " .. tostring(err)) end
+    if not vim.uv.fs_stat(socket) then
+      -- Deleted from outside: without it no UI finds this process.
+      pcall(vim.fn.serverstop, socket)
+      pcall(vim.fn.serverstart, socket)
+    end
   end))
   vim.api.nvim_create_autocmd("VimLeavePre", { callback = M.shutdown })
 end
@@ -1402,6 +1462,7 @@ function M._reset()
   M.shutdown()
   state, rev, loaded, idle_ticks = { workspaces = {}, sessions = {}, projects = {} }, 1, false, 0
   runtimes, transcripts, requests, replays, refreshing, syncing = {}, {}, {}, {}, {}, {}
+  floating = {}
 end
 M._state = function() return state end
 M._spotlight_sync = spotlight_sync

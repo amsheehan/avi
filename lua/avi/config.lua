@@ -4,7 +4,7 @@ local util = require("avi.util")
 local M = {}
 
 M.defaults = {
-  provider = "claude",      -- claude | codex
+  provider = "claude",      -- claude | codex | gemini
   model = "",               -- empty: the CLI's default
   effort = "",
   permission = "edits",     -- ask | edits | auto

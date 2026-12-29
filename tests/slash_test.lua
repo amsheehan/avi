@@ -5,13 +5,15 @@ local T = {}
 
 local function start()
   local repo = t.repo()
+  vim.env.AVI_SOCKET = "avi-slash-test-" .. vim.fn.getpid()
+  t.defer(function() require("avi.tmux").run({ "kill-server" }) end)
   t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false }))
   local job = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-u", "NONE" }, {
     rpc = true,
     env = {
       AVI_INPROCESS = "1", AVI_WORKSPACE = repo, FAKE_CLAUDE_DIR = t.tmp(),
       AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude", AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex",
-      AVI_SOCKET = "avi-slash-test-" .. vim.fn.getpid(),
+      AVI_GEMINI = vim.env.AVI_ROOT .. "/tests/bin/agy",
     },
   })
   t.defer(function() vim.fn.jobstop(job) end)
@@ -114,6 +116,20 @@ function T.model_switches_to_another_agents_model_from_the_keyboard()
   child.hides("claude +opus")
   child.type("<CR>")
   child.shows("codex gpt%-fake")
+end
+
+function T.the_palette_signs_in_to_any_agent()
+  local child = start()
+  child.lua([[vim.fn.termopen = function(command) _G.ran = command return 1 end]])
+  child.type("<Esc><C-p>")
+  child.type("Sign in to")
+  child.shows("Sign in to an agent")
+  child.type("<CR>")
+  child.shows("Gemini")
+  t.ok(not child.screen():find("GitHub", 1, true), "GitHub is for cloud machines")
+  child.type("<CR>")
+  t.wait(function() return child.lua("return _G.ran ~= nil") end, 3000)
+  t.eq({ vim.env.AVI_ROOT .. "/tests/bin/claude", "auth", "login" }, child.lua("return _G.ran"))
 end
 
 function T.clear_is_offered_once_the_session_exists()

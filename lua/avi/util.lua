@@ -16,6 +16,11 @@ function M.socket_dir()
   return directory
 end
 
+-- Where the chats that belong to no project run.
+function M.chats_dir()
+  return M.mkdir(M.state_dir() .. "/pinned-chats")
+end
+
 function M.mkdir(path)
   vim.fn.mkdir(path, "p", 448)
   return path
@@ -80,6 +85,8 @@ local function step(co, ...)
   end
 end
 
+M.resume = step
+
 -- Run a function as a coroutine. Inside it, M.exec without a callback yields
 -- instead of blocking, so long git and shell work never stalls the event loop.
 function M.async(fn, ...)
@@ -92,7 +99,8 @@ end
 -- options.env adds to the environment, or replaces it with options.clear_env.
 function M.exec(argv, options, callback)
   options = options or {}
-  local co = not callback and coroutine.running()
+  local co, is_main = coroutine.running()
+  if callback or is_main then co = nil end -- some builds of Neovim return the main thread too
   if co then
     callback = function(result) step(co, result) end
   end

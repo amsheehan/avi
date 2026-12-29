@@ -14,6 +14,7 @@ local function setup(settings)
   local fake = t.tmp()
   vim.env.AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude"
   vim.env.AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex"
+  vim.env.AVI_GEMINI, vim.env.AVI_GEMINI_DIR = vim.env.AVI_ROOT .. "/tests/bin/agy", t.tmp()
   vim.env.FAKE_CLAUDE_DIR = fake
   vim.env.AVI_SOCKET = "avi-test-" .. vim.fn.getpid()
   t.write(vim.env.AVI_CONFIG, vim.json.encode(vim.tbl_extend("force", { dev_autostart = false }, settings or {})))
@@ -440,6 +441,15 @@ function T.modes_and_permissions_become_cli_flags_and_prefixes()
   t.match("PROMPT%[ECHO again%]", last_text(started.session))
 end
 
+function T.the_configured_model_is_not_given_to_another_agent()
+  setup({ provider = "codex", model = "gpt-fake", effort = "medium" })
+  local started = call("start", { directory = t.repo(), text = "ECHO q", provider = "claude" })
+  idle(started.session)
+  t.eq({ "", "" }, { session(started.session).model, session(started.session).effort })
+  local tab = session(call("session_create", { workspace = started.workspace }).session)
+  t.eq({ "codex", "gpt-fake", "medium" }, { tab.provider, tab.model, tab.effort })
+end
+
 function T.worktree_sessions_are_told_to_commit_and_allowed_to()
   local fake = setup({ permission = "ask" })
   local started = call("start", { directory = t.repo(), text = "ECHO go" })
@@ -712,27 +722,128 @@ function T.terminal_sessions_run_in_tmux()
   t.ok(session(started.session), "the conversation is kept")
 end
 
-function T.archiving_or_deleting_a_workspace_ends_its_floating_terminals()
+-- Floating terminals: shells of a project, with what they run.
+local function floating(directory, number)
+  local tmux, floats = require("avi.tmux"), require("avi.floats")
+  local name = floats.session(floats.name(directory), number)
+  t.ok(tmux.create(name, directory, { "/bin/sh" }))
+  return {
+    name = name,
+    type = function(...) tmux.run({ "send-keys", "-t", "=" .. name .. ":", ... }) end,
+    live = function() return tmux.sessions()[name] ~= nil end,
+  }
+end
+
+-- What a UI is told once the daemon has looked again.
+local function terminals(project)
+  for _ = 1, 5 do daemon.tick() end
+  vim.wait(300)
+  return (call("poll", {}).terminals or {})[project]
+end
+
+local function shows(project, expected)
+  local found
+  t.wait(function()
+    found = terminals(project)
+    return vim.deep_equal(found, expected)
+  end, 6000, "expected " .. vim.inspect(expected))
+end
+
+local function floating_setup()
   if vim.fn.executable("tmux") ~= 1 then return end
   setup()
-  local tmux = require("avi.tmux")
-  t.defer(function() tmux.run({ "kill-server" }) end)
+  t.defer(function() require("avi.tmux").run({ "kill-server" }) end)
+  return true
+end
+
+function T.the_ui_is_told_which_floating_terminals_run_something()
+  if not floating_setup() then return end
   local repo = t.repo()
-  t.ok(tmux.create("float-main", repo, { "sleep", "300" }))
+  local id = call("project_create", { directory = repo }).project
+  local one, two, ten = floating(repo, 1), floating(repo, 2), floating(repo, 10)
+  one.type("sleep 301", "Enter")
+  ten.type("/bin/sleep 302 &", "Enter")
+  shows(id, { { number = 1, command = "sleep 301" }, { number = 10, command = "sleep 302" } })
+  local rev = call("poll", {}).rev
+  terminals(id)
+  t.eq(rev, call("poll", {}).rev, "nothing changed, so there is nothing to redraw")
+  two.type("sleep 303", "Enter")
+  one.type("C-c")
+  shows(id, { { number = 2, command = "sleep 303" }, { number = 10, command = "sleep 302" } })
+  daemon.shutdown()
+  t.ok(not (t.read(vim.env.AVI_STATE_DIR .. "/state.json") or ""):find("sleep 30", 1, true), "commands are not written to disk")
+  two.type("C-c")
+  ten.type("kill %1", "Enter")
+  shows(id, nil)
+end
+
+function T.a_floating_terminal_starts_in_a_folder_with_a_hash_in_its_name()
+  if not floating_setup() then return end
+  local directory = t.tmp() .. "/C#Projects"
+  vim.fn.mkdir(directory, "p")
+  local one = floating(directory, 1)
+  local pane = require("avi.tmux").run({ "display-message", "-p", "-t", "=" .. one.name .. ":", "#{pane_current_path}" })
+  t.match("/C#Projects$", vim.trim(pane.stdout))
+end
+
+function T.commands_are_shortened_without_changing_what_they_say()
+  if not floating_setup() then return end
+  local repo = t.repo()
+  local id = call("project_create", { directory = repo }).project
+  local script = t.tmp() .. "/serve"
+  t.write(script, "read line\n")
+  local one, two, three = floating(repo, 1), floating(repo, 2), floating(repo, 3)
+  one.type("/bin/sh " .. script .. " -v /host/data:/srv/data", "Enter")
+  two.type("sleep 301 " .. ("0"):rep(400), "Enter")
+  three.type("sh -c 'read line' /a/b/", "Enter")
+  local found
+  t.wait(function()
+    found = terminals(id)
+    return found and #found == 3
+  end, 6000)
+  t.eq("sh serve -v /host/data:/srv/data", found[1].command)
+  t.eq(200, #found[2].command, "nobody reads the rest")
+  t.eq("sh -c read line /a/b/", found[3].command)
+end
+
+function T.the_command_in_front_is_shown_before_one_in_the_background()
+  if not floating_setup() then return end
+  local repo = t.repo()
+  local id = call("project_create", { directory = repo }).project
+  local one = floating(repo, 1)
+  one.type("sleep 301 &", "Enter")
+  one.type("sleep 302", "Enter")
+  shows(id, { { number = 1, command = "sleep 302" } })
+end
+
+function T.deleting_a_project_ends_its_floating_terminals_and_no_others()
+  if not floating_setup() then return end
+  local repo, other = t.repo(), t.repo()
+  local id = call("project_create", { directory = repo }).project
+  local twin = call("project_create", { directory = repo, name = "Twin" }).project
+  call("project_create", { directory = other })
+  local one, twelve, foreign = floating(repo, 1), floating(repo, 12), floating(other, 1)
+  call("project_delete", { project = twin })
+  t.ok(one.live() and twelve.live(), "another project in the same folder still has them")
+  call("project_delete", { project = id })
+  t.eq({ false, false, true }, { one.live(), twelve.live(), foreign.live() })
+end
+
+function T.archiving_or_deleting_a_workspace_leaves_the_projects_terminals_alone()
+  if not floating_setup() then return end
+  local repo = t.repo()
+  local one = floating(repo, 1)
   for _, method in ipairs({ "archive", "delete" }) do
     local started = call("start", { directory = repo, text = "hello" })
     idle(started.session)
-    local name = "float-" .. started.workspace
-    local other = "float-" .. started.workspace .. "-2" -- a workspace may be called that
-    for _, session_name in ipairs({ name, name .. "_2", name .. "_10", other }) do
-      t.ok(tmux.create(session_name, repo, { "sleep", "300" }))
-    end
+    -- Before terminals belonged to projects, each workspace had its own.
+    local tmux, old = require("avi.tmux"), "float-" .. started.workspace
+    for _, name in ipairs({ old, old .. "_2", old .. "-2" }) do t.ok(tmux.create(name, repo, { "sleep", "300" })) end
     call(method, { workspace = started.workspace })
+    t.ok(one.live(), method)
     local live = tmux.sessions()
-    t.eq({}, { live[name], live[name .. "_2"], live[name .. "_10"] }, method)
-    t.ok(live[other], "another workspace's terminal is left alone")
+    t.eq({ nil, nil, true }, { live[old], live[old .. "_2"], live[old .. "-2"] }, "only an older version's terminals end")
   end
-  t.ok(tmux.sessions()["float-main"], "the main checkout's shell is left alone")
 end
 
 -- An IDE for a workspace, stopped when the test ends. Shown on a screen only when
@@ -886,7 +997,7 @@ function T.title_filter_only_hides_a_leading_tag()
 end
 
 function T.a_turn_in_a_deleted_directory_fails_cleanly()
-  for _, provider in ipairs({ "claude", "codex" }) do
+  for _, provider in ipairs({ "claude", "codex", "gemini" }) do
     setup({ provider = provider })
     local dir = t.tmp()
     local started = call("start", { directory = dir, text = "ECHO one", worktree = false })
@@ -1021,6 +1132,38 @@ function T.a_merged_workspace_with_unsaved_ide_files_is_not_archived_automatical
   call("refresh", { workspace = ws.id })
   t.wait(function() return ws.archived_at ~= nil end, 5000, "with nothing unsaved it is archived")
   t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 5000, "worktree should be removed")
+end
+
+function T.a_github_sign_in_problem_keeps_the_known_pull_request_until_it_is_solved()
+  setup()
+  local _, open = fake_gh()
+  local repo = t.repo()
+  t.sh(repo, "git switch -q -c feature && git update-ref refs/remotes/origin/feature HEAD")
+  t.write(open, "1")
+  local ws = workspace(call("start", { directory = repo, worktree = false }).workspace)
+  t.wait(function() return ws.pr end, 5000, "the pull request should be noticed")
+  local gh = vim.fs.dirname(open) .. "/gh"
+  local working = t.read(gh)
+  t.write(gh, "#!/bin/sh\nexit 4\n")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr_error end, 5000, "the sign-in problem should be noticed")
+  t.eq("GitHub sign-in needed", ws.pr_error)
+  t.eq(1, ws.pr and ws.pr.number, "the pull request is still there")
+  t.write(gh, working)
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return not ws.pr_error end, 5000, "signing in clears the problem")
+  t.eq(1, ws.pr.number)
+end
+
+function T.a_failed_fetch_is_mentioned_in_the_new_session()
+  setup()
+  local repo = t.repo()
+  t.sh(repo, "git remote add origin " .. t.tmp() .. "/missing")
+  local started = call("start", { directory = repo, text = "hello" })
+  idle(started.session)
+  local notices = items(started.session, "notice")
+  t.eq(1, #notices)
+  t.match("^Could not fetch origin, so the worktree starts from local refs%.", notices[1].text)
 end
 
 function T.opening_a_workspace_restarts_the_dev_server_that_was_stopped_to_make_room()
@@ -1282,6 +1425,25 @@ function T.a_project_remembers_the_permission_level_chosen_in_it()
   idle(third.session)
 end
 
+function T.a_pinned_session_stays_pinned_until_unpinned()
+  setup()
+  local id = call("start", { directory = t.repo(), text = "ECHO one" }).session
+  idle(id)
+  t.eq(nil, session(id).pinned_at)
+  call("session_update", { session = id, fields = { pinned = true } })
+  local pinned_at = session(id).pinned_at
+  t.ok(pinned_at)
+  call("session_update", { session = id, fields = { name = "Other" } })
+  t.eq(pinned_at, session(id).pinned_at, "other updates leave the pin alone")
+  -- It survives a restart.
+  vim.wait(300)
+  daemon._reset()
+  call("hello")
+  t.eq(pinned_at, session(id).pinned_at)
+  call("session_update", { session = id, fields = { pinned = false } })
+  t.eq(nil, session(id).pinned_at)
+end
+
 function T.a_permission_level_chosen_mid_turn_applies_when_the_turn_ends()
   local fake = setup()
   local started = call("start", { directory = t.repo(), text = "SLOW" })
@@ -1304,6 +1466,156 @@ function T.a_permission_level_chosen_mid_turn_applies_when_the_turn_ends()
   local runs = invocations(fake)
   local args = table.concat(runs[#runs].args, " ")
   t.match("%-%-permission%-mode default", args, "the next turn runs with the new level")
+end
+
+function T.a_chat_belongs_to_no_project_and_runs_in_its_own_folder()
+  setup({ setup = "touch ran-setup" })
+  local started = call("start", { chat = true, provider = "claude", text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.eq(true, ws.chat)
+  t.eq(nil, ws.project)
+  t.eq(nil, ws.repository)
+  t.eq(nil, ws.managed)
+  t.eq(vim.env.AVI_STATE_DIR .. "/pinned-chats", ws.cwd)
+  t.eq({}, daemon._state().projects, "no project is made for it")
+  t.eq("Friendly greeting", session(started.session).name)
+  t.eq({}, vim.fn.readdir(ws.cwd), "no setup command runs")
+end
+
+function T.a_saved_chat_is_loaded_without_a_project()
+  setup()
+  local started = call("start", { chat = true, provider = "claude", text = "hello" })
+  idle(started.session)
+  daemon._reset()
+  t.eq(nil, workspace(started.workspace))
+  call("hello")
+  t.eq(true, workspace(started.workspace).chat)
+  t.eq(nil, workspace(started.workspace).project)
+  t.eq({}, daemon._state().projects)
+end
+
+function T.forking_a_chat_makes_another_chat()
+  setup()
+  local started = call("start", { chat = true, provider = "claude", text = "hello" })
+  idle(started.session)
+  local forked = call("fork", { session = started.session })
+  t.wait(function() return workspace(forked.workspace).status == "ready" end)
+  t.eq(true, workspace(forked.workspace).chat)
+  t.eq({}, daemon._state().projects)
+  t.eq("Hello there", last_text(forked.session))
+  t.eq("Friendly greeting", session(forked.session).name, "it is listed under the same name until it gets its own")
+  t.eq(nil, session(forked.session).renamed)
+end
+
+function T.implementing_a_chats_plan_in_a_new_session_makes_a_chat_of_its_own()
+  setup()
+  local started = call("start", { chat = true, provider = "claude", text = "PLAN", mode = "plan" })
+  t.wait(function() return session(started.session).requests[1] end)
+  local new = call("plan_new_session", { session = started.session, request = session(started.session).requests[1].id })
+  t.ok(session(new.session).workspace ~= started.workspace, "deleting one must not delete the other")
+  t.eq(true, workspace(session(new.session).workspace).chat)
+  idle(new.session)
+end
+
+function T.a_working_agent_renews_the_cloud_machines_lease()
+  setup()
+  local dir = t.tmp()
+  t.write(dir .. "/sprite-env", "#!/bin/sh\necho \"$*\" >> " .. dir .. "/log\n")
+  t.sh(dir, "chmod +x sprite-env")
+  vim.env.AVI_SPRITE_ENV = dir .. "/sprite-env"
+  t.defer(function() vim.env.AVI_SPRITE_ENV = nil end)
+  for _ = 1, 10 do daemon.tick() end
+  vim.wait(200)
+  t.eq(nil, t.read(dir .. "/log"), "nothing to keep it awake for")
+  daemon._state().sessions.busy = { id = "busy", kind = "chat", agent = "active", requests = {}, queue = {}, created_at = 0 }
+  for _ = 1, 10 do daemon.tick() end
+  t.eq("keep-awake --for 2m\n", t.wait(function() return t.read(dir .. "/log") end))
+end
+
+function T.archiving_deletes_the_sprite_services_that_run_from_the_worktree()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws, dir = workspace(started.workspace), t.tmp()
+  t.write(dir .. "/list.json", vim.json.encode({ services = {
+    http = { endpoint = { port = 8080 } },
+    shell = { process = { argv = { "/bin/bash", "-c", "cd '" .. ws.dir .. "' && exec pnpm dev" } } },
+    cwd = { process = { argv = { "pnpm", "dev" }, cwd = ws.dir .. "/apps/web" } },
+    neighbour = { process = { argv = { "pnpm", "dev" }, cwd = ws.dir .. "-2" } },
+    postgres = { process = { argv = { "postgres" }, env = { SEED = ws.dir .. "/seed.sql" } } },
+  } }))
+  -- Whether the worktree is still there is part of the log: services go first.
+  t.write(dir .. "/sprite-env", "#!/bin/sh\n[ \"$2\" = list ] && exec cat " .. dir .. "/list.json\n"
+    .. "[ -d '" .. ws.dir .. "' ] && echo \"$*\" >> " .. dir .. "/log\n")
+  t.sh(dir, "chmod +x sprite-env")
+  vim.env.AVI_SPRITE_ENV, vim.env.AVI_CLOUD = dir .. "/sprite-env", "1"
+  t.defer(function() vim.env.AVI_SPRITE_ENV, vim.env.AVI_CLOUD = nil, nil end)
+  call("archive", { workspace = ws.id })
+  t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 10000, "worktree should be removed")
+  local log = vim.split(t.read(dir .. "/log") or "", "\n", { trimempty = true })
+  table.sort(log)
+  t.eq({ "services delete cwd", "services delete shell" }, log)
+end
+
+-- A root directory with the parts of a Linux machine that clearing a worktree looks at.
+local function machine()
+  local root = t.tmp()
+  local path, home = vim.env.PATH, vim.env.HOME
+  vim.env.AVI_SYSROOT, vim.env.AVI_CLOUD, vim.env.HOME = root, "1", root .. "/home"
+  vim.env.PATH = root .. "/bin:" .. path
+  t.defer(function() vim.env.AVI_SYSROOT, vim.env.AVI_CLOUD, vim.env.PATH, vim.env.HOME = nil, nil, path, home end)
+  t.write(root .. "/bin/sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nSUDO=sudo. exec \"$@\"\n")
+  t.write(root .. "/bin/systemctl", "#!/bin/sh\necho \"$SUDO$*\" >> " .. root .. "/log\n")
+  t.sh(root, "chmod +x bin/*; mkdir -p proc home")
+  return root
+end
+
+function T.clearing_a_worktree_removes_the_systemd_units_that_run_from_it()
+  local root = machine()
+  local system, user = root .. "/etc/systemd/system/", root .. "/home/.config/systemd/user/"
+  local transient = root .. "/run/systemd/transient/"
+  t.write(system .. "web.service", "[Service]\nWorkingDirectory=/w/owl/apps/web\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "shell.service", "[Service]\nExecStart=/bin/sh -c \\\n  'cd /w/owl && exec pnpm dev'\n")
+  t.write(transient .. "api.service", '[Service]\nExecStart="/w/owl/node_modules/.bin/tsx" "watch"\n')
+  t.write(user .. "mine.service", "[Service]\nWorkingDirectory=/w/owl\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "neighbour.service", "[Service]\nWorkingDirectory=/w/owl-2\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "db.service", "[Service]\nEnvironment=SEED=/w/owl/seed.sql\nExecStart=/usr/bin/postgres\n")
+  t.async(function() require("avi.cloud").clear("/w/owl") return true end)
+  t.eq({ "db.service", "neighbour.service" }, vim.split(t.sh(system, "ls"), "\n"))
+  t.eq("", t.sh(root, "ls run/systemd/transient home/.config/systemd/user | grep service || true"))
+  local log = t.read(root .. "/log")
+  for _, name in ipairs({ "web", "shell", "api" }) do t.match("sudo%.stop " .. name .. "%.service\n", log) end
+  t.match("sudo%.disable web%.service\n", log)
+  t.match("\n%-%-user stop mine%.service\n", "\n" .. log)
+  t.eq(nil, log:find("neighbour") or log:find("db"))
+end
+
+function T.clearing_a_worktree_stops_what_still_runs_in_it_but_not_in_a_terminal()
+  local root, cloud = machine(), require("avi.cloud")
+  local grace = cloud.stop_timeout
+  cloud.stop_timeout = 300
+  t.defer(function() cloud.stop_timeout = grace end)
+  local tree = root .. "/w/owl"
+  t.sh(root, "mkdir -p w/owl/apps w/owl-2")
+  -- Each child lists itself in the machine's /proc, and is gone from it when it ends.
+  local function child(cwd, tty, on_term)
+    local handle = vim.system({ "/bin/sh", "-c", ([[
+      p=%s/proc/$$; mkdir $p; echo "$$ (a) b) S 1 1 1 %d -1" > $p/stat; trap '%s' TERM
+      ln -s %s $p/cwd; while :; do sleep 0.05; done]]):format(root, tty, on_term or "rm -r $p; exit", cwd) })
+    t.defer(function() handle:kill(9) end)
+    t.wait(function() return vim.uv.fs_readlink(root .. "/proc/" .. handle.pid .. "/cwd") end)
+    return function() return not handle:is_closing() end
+  end
+  local server, stubborn = child(tree .. "/apps", 0), child(tree, 0, ":")
+  local shell, neighbour = child(tree, 34816), child(tree .. "-2", 0)
+  vim.env.AVI_CLOUD = nil
+  t.async(function() cloud.clear(tree) return true end)
+  t.eq({ true, true }, { server(), stubborn() }, "only on a cloud machine")
+  vim.env.AVI_CLOUD = "1"
+  t.async(function() cloud.clear(tree) return true end)
+  t.wait(function() return not server() and not stubborn() end, 3000, "both should have ended")
+  t.eq({ true, true }, { shell(), neighbour() })
 end
 
 return T
