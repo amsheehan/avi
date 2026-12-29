@@ -99,21 +99,25 @@ function T.dot_is_ready_before_it_is_opened()
   t.eq(before, child.log(), "nothing more is started or typed")
 end
 
-function T.dot_search_reads_the_loaded_transcript_without_typing_into_codex()
+function T.dot_search_opens_the_codex_history_finder()
   local child = start({ name = "Gunt" })
   child.open()
   child.shows("DOT ROOM")
   t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 3000)
   t.eq("Gunt", child.lua([[return require("avi.ui.dot").name]]))
   local before = child.log()
-  child.lua([[vim.ui.input = function(_, callback) callback("the LIGHTHOUSE") end]])
+  child.type("<Esc>")
   child.type("<C-f>")
-  t.match("How do I find the lighthouse", child.lua([[return vim.api.nvim_get_current_line()]]))
-  child.type("<CR>")
-  t.match("Gunt transcript", child.lua([[return vim.inspect(vim.api.nvim_win_get_config(0).title)]]))
-  t.match("12:05 you", child.lua([[return vim.api.nvim_get_current_line()]]))
-  child.type("q")
-  t.eq(before, child.log(), "search never types into Dot")
+  child.shows("Find in transcript")
+  t.ok(not child.log():sub(#before + 1):find("\\r", 1, true), "the search shortcut does not submit the draft")
+  t.eq("t", child.lua([[return vim.fn.mode()]]))
+end
+
+function T.search_from_the_sidebar_waits_for_dot()
+  local child = start({ screen = "slow" })
+  child.type("<C-]>")
+  child.type("gg/")
+  child.shows("Find in transcript")
 end
 
 function T.dot_uses_the_name_reported_by_codex()

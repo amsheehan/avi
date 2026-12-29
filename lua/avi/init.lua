@@ -857,11 +857,14 @@ local function refresh_dot_name()
   sidebar.draw()
 end
 
-function M.open_dot()
+function M.open_dot(search_history)
   local progress, why = dot.start(function()
     refresh_dot_name()
     -- Unless the user went elsewhere meanwhile.
-    if terminals[dot.id] and vim.api.nvim_get_current_buf() == terminals[dot.id] then vim.cmd.startinsert() end
+    if terminals[dot.id] and vim.api.nvim_get_current_buf() == terminals[dot.id] then
+      vim.cmd.startinsert()
+      if search_history then dot.search() end
+    end
   end)
   if not progress then return report(why) end
   sidebar.selected = dot.id
@@ -876,10 +879,16 @@ function M.open_dot()
     vim.keymap.set("t", "<Esc>", [[<C-\><C-n>]], { buffer = terminals[dot.id] })
     vim.keymap.set("t", "<C-w>", [[<C-\><C-n><C-w>]], { buffer = terminals[dot.id] })
     vim.keymap.set("t", "<C-g><Esc>", "<Esc>", { buffer = terminals[dot.id] })
-    vim.keymap.set({ "n", "t" }, "<C-f>", dot.search, { buffer = terminals[dot.id] })
+    vim.keymap.set({ "n", "t" }, "<C-f>", function()
+      if vim.fn.mode() ~= "t" then vim.cmd.startinsert() end
+      dot.search()
+    end, { buffer = terminals[dot.id] })
   end
   sidebar.draw(dot.id)
-  if progress == "open" then refresh_dot_name() end
+  if progress == "open" then
+    refresh_dot_name()
+    if search_history then dot.search() end
+  end
 end
 
 open_chats = function(name)
@@ -1392,7 +1401,7 @@ function M.setup()
   map("/", function()
     local row = sidebar.current()
     local provider = row and row.chats
-    if provider == dot.id then return dot.search() end
+    if provider == dot.id then return M.open_dot(true) end
     if sidebar.agent_names[provider] then return search_chats(provider) end
     M.explore("text")
   end)

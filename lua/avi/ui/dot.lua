@@ -2,8 +2,6 @@
 -- server so that it stays connected while something else is shown.
 local tmux = require("avi.tmux")
 local util = require("avi.util")
-local picker = require("avi.ui.picker")
-local search = require("avi.search")
 local M = {}
 
 M.id = "dot" -- also the tmux session's name
@@ -55,68 +53,10 @@ function M.refresh_name()
   end
 end
 
-local function show_snapshot(lines, row)
-  local buffer = vim.api.nvim_create_buf(false, true)
-  vim.bo[buffer].bufhidden = "wipe"
-  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
-  vim.bo[buffer].modifiable = false
-  local width, height = math.min(110, vim.o.columns - 4), math.min(#lines, vim.o.lines - 5)
-  local window = vim.api.nvim_open_win(buffer, true, {
-    relative = "editor", style = "minimal", border = "rounded",
-    row = math.floor((vim.o.lines - height) / 2) - 1, col = math.floor((vim.o.columns - width) / 2),
-    width = width, height = height, title = " " .. M.name .. " transcript ", footer = " q close ",
-  })
-  vim.wo[window].cursorline = true
-  vim.api.nvim_win_set_cursor(window, { row, 0 })
-  vim.cmd("normal! zz")
-  for _, key in ipairs({ "q", "<Esc>", "<C-c>" }) do
-    vim.keymap.set("n", key, function() vim.api.nvim_win_close(window, true) end, { buffer = buffer })
-  end
-  vim.api.nvim_create_autocmd("WinLeave", { buffer = buffer, once = true, callback = function()
-    vim.schedule(function() if vim.api.nvim_win_is_valid(window) then vim.api.nvim_win_close(window, true) end end)
-  end })
-end
-
--- Codex draws Dot in place. Search the captured transcript without typing into
--- the live room or changing its scroll position.
+-- Codex's transcript finder can load older Dot messages as it searches.
 function M.search()
-  vim.cmd.stopinsert()
-  picker.input({ prompt = "Search " .. M.name .. ": " }, function(query)
-    if vim.trim(query) == "" then return end
-    local captured = tmux.run({ "capture-pane", "-p", "-J", "-t", "=" .. M.id .. ":" })
-    if not captured.ok or not in_dot(captured.stdout) then return vim.notify("Open Dot before searching its transcript.") end
-    local match, lines, messages = search.matcher(query), {}, {}
-    local current
-    for _, line in ipairs(vim.split(captured.stdout, "\n", { plain = true })) do
-      local header, text = line:match("^%s*(%d%d:%d%d.-)│%s*(.*)$")
-      local continuation = line:match("^%s*│%s*(.*)$")
-      if header then
-        current = { header = vim.trim(header), row = #lines + 1, text = { text } }
-        messages[#messages + 1] = current
-        lines[#lines + 1] = vim.trim(line)
-      elseif continuation then
-        if not current then
-          current = { header = "Earlier message", row = #lines + 1, text = {} }
-          messages[#messages + 1] = current
-        end
-        current.text[#current.text + 1] = continuation
-        lines[#lines + 1] = "  " .. continuation
-      elseif line:match("^%s*›") or line:find("⌃c to close", 1, true) then
-        break
-      end
-    end
-    local results = {}
-    for index = #messages, 1, -1 do
-      local message = messages[index]
-      local preview = match(table.concat(message.text, "\n"))
-      if preview then results[#results + 1] = { row = message.row, label = message.header .. "  ·  " .. preview } end
-    end
-    picker.open({
-      title = "Search " .. M.name, items = results, filter = false,
-      format = function(hit) return hit.label end,
-      on_choice = function(hit) show_snapshot(lines, hit.row) end,
-    })
-  end)
+  local captured = screen()
+  if captured.ok and in_dot(captured.stdout) then press("F3") end
 end
 
 -- Whether Dot was reached in this Codex. Kept in tmux, which outlives avi.

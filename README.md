@@ -124,10 +124,10 @@ signed in with ChatGPT. avi starts it in the background when avi itself starts,
 so that it is ready when you open it; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
 
 Press `/` on the Dot row or `Ctrl-F` in the open conversation to search the
-messages in the current terminal view. Use `PageUp` in Dot to bring earlier
-messages into view. Avi uses the name shown by Codex when it provides one. Set
-`dot_name` in `~/.config/avi/config.json` to give the row a name when Codex
-shows the generic “Dot” label.
+conversation with Codex's finder, which loads older messages as it searches.
+Use `Ctrl-G Esc` to send Escape to the finder. Avi uses the name shown by Codex
+when it provides one. Set `dot_name` in `~/.config/avi/config.json` to give the
+row a name when Codex shows the generic “Dot” label.
 
 ## The sidebar
 
