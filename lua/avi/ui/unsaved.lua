@@ -105,9 +105,16 @@ local function select_file(index)
   end
   local entry, buffer, window = view.entries[index], view.diff_buffer, view.diff_window
   unified.clear(buffer, window)
-  local lines, rows = unified.lines({ entry.parsed }, entry)
-  set_lines(buffer, lines)
-  unified.decorate(buffer, window, rows, entry.path ~= "" and entry.path or nil)
+  vim.wo[window].linebreak = not entry.diff
+  if entry.diff then
+    local lines, rows = unified.lines({ entry.parsed }, entry)
+    set_lines(buffer, lines)
+    unified.decorate(buffer, window, rows, entry.path ~= "" and entry.path or nil)
+  else
+    vim.bo[buffer].syntax = ""
+    vim.wo[window].wrap = true
+    set_lines(buffer, { entry.note })
+  end
   local title = { { " " .. entry.name:gsub("%c", " ") .. " ", "AviTitle" } }
   if entry.diff then
     vim.list_extend(title, { { " +" .. entry.parsed.added, "AviAdd" }, { " −" .. entry.parsed.deleted .. " ", "AviDel" } })
@@ -128,7 +135,9 @@ function M.set(groups, note)
         entry.diff = M.diff(file)
         entry.parsed = sidebyside.parse(entry.diff)[1]
       else
-        entry.parsed = { hunks = {}, note = "Files may be unsaved in this IDE. It is left running." }
+        entry.note = view.options.quitting and "Files may be unsaved in this IDE. It is left running."
+          or "This IDE is not answering, so its unsaved edits cannot be shown."
+            .. " Going on without saving removes its directory."
       end
       view.entries[#view.entries + 1] = entry
       if selected and selected.group.name == one.name and selected.name == file.name then view.index = #view.entries end
