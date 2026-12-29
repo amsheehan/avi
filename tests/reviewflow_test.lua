@@ -993,6 +993,18 @@ function T.a_message_to_the_reviewer_does_not_end_the_review()
   t.eq("asking", ws.review.stage)
 end
 
+function T.a_message_waiting_for_the_reviewer_is_answered_before_its_findings_are_read()
+  local w = world()
+  local _, id, reviewer = reviewing(w)
+  call("send", { session = reviewer, text = "ECHO which files did you read?" })
+  reply(w, two)
+  asked(id, "next_mine")
+  -- That answer has no findings in it, so they are asked for again.
+  t.eq(3, #items(reviewer, "user"))
+  t.match("^Your findings could not be read", last_prompt(reviewer))
+  t.eq(2, #review_of(id)[1].findings)
+end
+
 function T.a_step_after_the_review_that_fails_ends_it_without_a_question()
   for _, choice in ipairs({ "Explain the issues", "Fix the findings" }) do
     local w = world()
@@ -1010,7 +1022,8 @@ function T.a_restart_during_the_review_stops_it()
   daemon._reset()
   daemon.load()
   ws = workspace(ws.id)
-  over(ws, id)
+  -- Checked without waiting: here, unlike after a real restart, the end of the old process is still noticed.
+  t.eq("over", ws.review.stage)
   t.match(vim.pesc(stopped), notices(id))
   reply(w, two)
   local started = call("review_start", pick)
@@ -1031,7 +1044,7 @@ function T.a_restart_while_the_workspace_is_prepared_leaves_no_reviewer_behind()
   daemon._reset()
   daemon.load()
   local ws = workspace(started.workspace)
-  over(ws, ws.review.origin)
+  t.eq("over", ws.review.stage)
   t.eq({}, session(started.session).queue)
   t.match("Retry it from the sidebar", daemon.call("review_start", pick).error)
 end
@@ -1059,7 +1072,7 @@ function T.a_question_that_waited_for_a_turn_is_asked_after_a_restart()
   t.eq({}, session(id).requests)
   daemon._reset()
   daemon.load()
-  asked(id, "next_mine")
+  t.eq("next_mine", session(id).requests[1].own)
   answer(id, "Leave it")
   over(workspace(ws.id), id)
 end
