@@ -14,19 +14,31 @@ tmux is needed only for terminals and Dot, and `gh` for pull request status.
 
 ## Install
 
-On macOS with [Homebrew](https://brew.sh), paste this into a terminal:
+Download a version from [GitHub Releases](https://github.com/amsheehan/avi/releases).
+The repository is private, so sign in to the GitHub CLI with an account that
+has access. On macOS, [Homebrew](https://brew.sh) can install the prerequisites
+with `brew install neovim git gh`. On Linux, install Neovim 0.10 or newer,
+Git, and the GitHub CLI through your package manager or their upstream releases.
 
 ```sh
-brew install neovim git tmux gh &&
-{ command -v claude || command -v codex || brew install --cask claude-code; } &&
-{ gh auth status || gh auth login; } &&
-gh repo clone amsheehan/avi ~/.avi &&
-ln -sf ~/.avi/avi "$(brew --prefix)/bin/avi"
+tag=v0.1.0-beta.1
+(
+  set -e
+  gh auth status || gh auth login
+  download=$(mktemp -d)
+  trap 'rm -rf "$download"' EXIT
+  gh release download "$tag" --repo amsheehan/avi --dir "$download"
+  sh "$download/install.sh" "$tag"
+)
 ```
 
-It installs everything avi needs, adds Claude Code if you have neither agent,
-and puts `avi` on your `PATH`. The repository is private, so your GitHub
-account needs access to it. Run `claude` (or `codex`, or `agy login`) once to sign in, then:
+The installer verifies the tarball and links `avi` into `~/.local/bin`. Add
+that directory to your shell's `PATH` if needed. To upgrade or switch back to
+an earlier version, repeat the command with that release's tag. If you used
+the old clone-based install, remove its launcher symlink from your Homebrew
+`bin` directory so your shell picks up the new one.
+
+Install and sign in to one of `claude`, `codex`, or `agy`. Then:
 
 ```sh
 cd your/project
