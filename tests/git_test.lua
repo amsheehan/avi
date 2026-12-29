@@ -175,6 +175,28 @@ function T.a_worktree_can_check_out_a_branch_that_only_origin_has()
   t.eq("The branch nowhere no longer exists.", err)
 end
 
+function T.a_worktree_whose_directory_was_deleted_by_hand_can_be_created_again()
+  local repo = t.repo()
+  local tree = assert(worktree.create({ repository = repo, slug = "crow" }))
+  t.sh(repo, "rm -rf " .. tree.path)
+  local again = assert(worktree.create({ repository = repo, slug = "crow", branch = tree.branch }))
+  t.eq(tree.branch, git.current_branch(again.path))
+end
+
+function T.a_removal_cut_short_after_the_move_to_the_trash_does_not_block_the_branch()
+  local repo = t.repo()
+  local tree = assert(worktree.create({ repository = repo, slug = "crow" }))
+  local trash = worktree.root(repo) .. "/.trash"
+  vim.fn.mkdir(trash, "p")
+  t.sh(repo, "git worktree move " .. tree.path .. " " .. trash .. "/crow-123")
+  -- Another slug's trash, which starts the same way.
+  vim.fn.mkdir(trash .. "/crow-2-123", "p")
+  local again = assert(worktree.create({ repository = repo, slug = "crow", branch = tree.branch }))
+  t.eq(tree.branch, git.current_branch(again.path))
+  t.eq(nil, vim.uv.fs_stat(trash .. "/crow-123"))
+  t.ok(vim.uv.fs_stat(trash .. "/crow-2-123"))
+end
+
 -- A repository with a pull request's commit that only refs/avi/pr/1 holds.
 local function repo_with_pull_request(files)
   local repo = t.repo()

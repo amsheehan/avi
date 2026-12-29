@@ -101,6 +101,19 @@ function M.find_branch(repository, branch)
   if git.ref_exists(repository, "refs/remotes/origin/" .. branch) then return "origin" end
 end
 
+-- Clear what a removal that was cut short, or a directory deleted by hand, left
+-- behind: git still counts the path and the branch as taken.
+local function forget_leftovers(repository, slug)
+  local trash = M.root(repository) .. "/.trash"
+  for name in vim.fs.dir(trash) do
+    -- The number can read like 1.2e+14. Without the check, "crow" would match "crow-2-<number>".
+    if vim.startswith(name, slug .. "-") and name:sub(#slug + 2):match("^[%d.e+]+$") then
+      util.exec({ "rm", "-rf", trash .. "/" .. name })
+    end
+  end
+  git.run(repository, { "worktree", "prune" })
+end
+
 -- Create a worktree for `slug` on branch avi/<slug>, started from the newest
 -- version of the base branch; or on the existing `branch`, or detached at the
 -- commit `detach`. `hooks = false` skips git hooks: the user's own post-checkout
@@ -134,6 +147,7 @@ function M.create(options)
   else
     vim.list_extend(args, { "--no-track", "-b", branch, path, base_ref })
   end
+  forget_leftovers(repository, options.slug)
   local result = git.run(repository, args, { timeout = 600000 })
   if not result.ok then return nil, git.error(result) end
   local copied = M.copy_ignored(repository, path, options.copy)
