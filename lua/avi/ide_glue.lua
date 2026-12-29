@@ -239,19 +239,46 @@ function AviIde.leave()
   end)
 end
 
--- The screen is here. Not to be called during an event, in which plugins would not
--- notice that a file opens.
-local function arrived()
-  if arriving then
-    arriving = false
-    -- Before it is open if that is late: a question about it is under the cover.
-    local slow = vim.defer_fn(uncover, 500)
-    open_file(AviIde.state.file, AviIde.state.line)
-    if not slow:is_closing() then slow:close() end
+-- Whether an autocommand is running, also when it waits and this is called meanwhile.
+-- Neovim has no function for that, but <amatch> stands for something only then.
+local function in_event()
+  local ok, err = pcall(vim.fn.expandcmd, "<amatch>", { errmsg = true })
+  return ok or not err:find("E497", 1, true)
+end
+
+local first -- the empty buffer that a new IDE begins with
+
+-- As if Neovim had been started with the file: without that buffer, unless it is
+-- still in use.
+local function drop_first()
+  if first and vim.api.nvim_buf_is_valid(first) and vim.api.nvim_buf_get_name(first) == "" and vim.bo[first].buftype == ""
+    and not vim.bo[first].modified and vim.deep_equal(vim.api.nvim_buf_get_lines(first, 0, -1, false), { "" })
+    and #vim.fn.win_findbuf(first) == 0 then
+    pcall(vim.api.nvim_buf_delete, first, {})
   end
-  uncover()
-  check() -- the agent may have changed files meanwhile
-  if not dither.covered() then warn() end
+  first = nil
+end
+
+-- The screen is here.
+local function arrived()
+  -- Before the file is open if that is late: a question about it is under the cover,
+  -- and so is a message that an autocommand of the user's waits with.
+  local slow = arriving and vim.defer_fn(uncover, 500)
+  local function go()
+    if arriving then
+      -- During an event Neovim would run no autocommands for the file, and plugins
+      -- would not notice it.
+      if in_event() then return vim.defer_fn(go, 10) end
+      arriving = false
+      open_file(AviIde.state.file, AviIde.state.line)
+      drop_first()
+    end
+    if slow and not slow:is_closing() then slow:close() end
+    uncover()
+    check() -- the agent may have changed files meanwhile
+    if not dither.covered() then warn() end
+  end
+  vim.schedule(go)
 end
 
 -- A bare "autocmd!" in the user's configuration would delete those in no group.
@@ -265,23 +292,14 @@ vim.api.nvim_create_autocmd("VimEnter", { group = group, callback = function()
   vim.keymap.set("n", "<Leader>;", AviIde.leave, { desc = "avi: agent view" })
   if not late:is_closing() then late:close() end
   if not arriving then return uncover() end
-  local empty = vim.api.nvim_get_current_buf()
-  vim.schedule(function()
-    arrived()
-    -- As if Neovim had been started with the file: without the empty buffer it began
-    -- with, unless that is still in use.
-    if vim.api.nvim_buf_is_valid(empty) and vim.api.nvim_buf_get_name(empty) == "" and vim.bo[empty].buftype == ""
-      and not vim.bo[empty].modified and vim.deep_equal(vim.api.nvim_buf_get_lines(empty, 0, -1, false), { "" })
-      and #vim.fn.win_findbuf(empty) == 0 then
-      pcall(vim.api.nvim_buf_delete, empty, {})
-    end
-  end)
+  first = vim.api.nvim_get_current_buf()
+  arrived()
 end })
 
 vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
   leaving = false
   vim.schedule(draw_badge) -- by itself, so that nothing in it can keep the cover up
-  vim.schedule(arrived)
+  arrived()
 end })
 
 vim.api.nvim_create_autocmd({ "VimResized", "TabEnter" }, { group = group, callback = draw_badge })

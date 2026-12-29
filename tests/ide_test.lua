@@ -1328,6 +1328,54 @@ function T.a_configuration_that_ignores_the_screens_arrival_still_shows_the_file
   opens_at(edit_from_avi(ui, file, 2), file, 2)
 end
 
+-- Neovim runs no autocommands for a file that opens during another one, and runs what
+-- is scheduled while that one waits. Plugins would miss the file.
+local events_config = [[
+  vim.g.mapleader = " "
+  _G.events = {}
+  vim.api.nvim_create_autocmd({ "BufReadPre", "BufReadPost", "FileType" }, { callback = function(args)
+    if vim.api.nvim_buf_get_name(args.buf):find("app.lua", 1, true) then table.insert(_G.events, args.event) end
+  end })
+]]
+local function busy_during(event, busy)
+  return ("vim.api.nvim_create_autocmd('%s', { callback = function() %s end })"):format(event, busy)
+end
+local three_lines = [[vim.api.nvim_echo({ { "one\ntwo\nthree" } }, true, {})]]
+
+-- Open a file from avi, and press Enter if there is a prompt to answer first.
+local function opens_with_its_events(ui, where, prompt)
+  local file = ui.repo .. "/src/app.lua"
+  ui.lua("local file, directory = ...; vim.schedule(function() require('avi').edit(file, 2, directory) end)", file, ui.repo)
+  if prompt then
+    t.wait(function() return ui.screen():find("Press ENTER", 1, true) end, 5000, where .. ": no prompt\n" .. ui.screen())
+    ui.keys("Enter")
+  end
+  local server = ide_shown(ui)
+  opens_at(server, file, 2)
+  t.eq({ "BufReadPre", "BufReadPost", "FileType" }, server.lua("return _G.events"), where)
+end
+
+local function a_new_ide_gives_the_events(busy, prompt)
+  for _, event in ipairs({ "VimEnter", "UIEnter" }) do
+    local ui = helpers.avi({ repo = app_repo(), config = events_config .. busy_during(event, busy) })
+    opens_with_its_events(ui, event, prompt)
+  end
+end
+
+function T.plugins_notice_the_first_file_after_a_message_of_several_lines() a_new_ide_gives_the_events(three_lines, true) end
+function T.plugins_notice_the_first_file_after_a_wait() a_new_ide_gives_the_events("vim.wait(200)") end
+function T.plugins_notice_the_first_file_after_a_sleep() a_new_ide_gives_the_events("vim.cmd('sleep 200m')") end
+
+function T.plugins_notice_a_file_that_opens_in_a_running_ide_that_is_busy()
+  for _, busy in ipairs({ three_lines, "vim.wait(200)", "vim.cmd('sleep 200m')" }) do
+    local ui = helpers.avi({ repo = app_repo(), config = events_config })
+    local server = to_ide(ui)
+    to_avi(ui)
+    server.lua(busy_during("UIEnter", busy))
+    opens_with_its_events(ui, busy, busy == three_lines)
+  end
+end
+
 function T.a_file_opens_in_an_ide_that_is_already_running()
   local ui = helpers.avi({ repo = app_repo() })
   local process = to_ide(ui).lua("return vim.fn.getpid()")
