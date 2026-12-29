@@ -327,8 +327,7 @@ function M.draw(prefer)
   local function agent_rows(session, indent)
     local list = session.delegates
     if not list or #list == 0 then return end
-    local open = expanded[session.id]
-    if open == nil then open = session.id == M.selected or session.agent == "active" end
+    local open = expanded[session.id] == true
     local owner = rows[#lines]
     local title = indent .. (open and "▾ " or "▸ ") .. agents.summary(list, columns - #indent - 3)
     lines[#lines + 1] = truncate(title, columns - 1)

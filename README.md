@@ -230,9 +230,10 @@ start, unless you had scrolled elsewhere. The colours are the highlight groups
 
 ### Delegated work
 
-When Claude or Codex delegates work, the sidebar shows a tree under the
-session. Each agent has its own task and status. The count shows how many
-are running or failed. Press `Enter` on an agent to follow its assignment,
+When Claude or Codex delegates work, the sidebar shows a count under the
+session, with how many are running or failed. Press `Enter` on it to unfold
+the tree, where each agent has its own task and status; going to an agent
+unfolds it too. Press `Enter` on an agent to follow its assignment,
 tool calls, replies and result. The detail available depends on what the
 provider reports.
 
