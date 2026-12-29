@@ -299,8 +299,8 @@ you type a capital letter. Files ignored by Git are left out of both.
 | `Esc` | Close. |
 
 With no workspace selected the pane looks at the repository itself. Files
-open in your own Neovim, the IDE of the workspace, so you can edit alongside
-the agent.
+open in your own Neovim, the IDE of the workspace or checkout the pane looked
+at, so you can edit alongside the agent.
 
 ## IDE mode
 

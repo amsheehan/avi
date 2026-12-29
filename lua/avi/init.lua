@@ -937,7 +937,10 @@ function M.explore(mode)
   local directory = workspace and workspace.dir or current_repository()
   return explore.open({
     dir = directory, name = workspace and (workspace.name or workspace.id) or vim.fn.fnamemodify(directory, ":t"),
-    mode = mode, on_open = function(path, line) M.edit(path, line, workspace and workspace.dir) end,
+    mode = mode, on_open = function(path, line)
+      -- Not the main checkout, as for the switch key: the file is in this one.
+      M.edit(path, line, workspace and workspace.dir or git.repository(directory) or directory)
+    end,
   })
 end
 

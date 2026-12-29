@@ -1022,6 +1022,24 @@ function T.a_file_found_in_a_workspace_opens_in_the_ide_of_that_workspace()
   t.eq({ one.dir .. "/src/app.lua", 1 }, place(ide_shown(ui, one.dir)))
 end
 
+-- Unlike the key, which opens the main checkout's: the file is in the checkout
+-- that was searched.
+function T.a_file_found_in_a_linked_worktree_opens_in_the_ide_of_that_worktree()
+  local linked = t.tmp() .. "/linked"
+  local repo = app_repo()
+  local result = vim.system({ "git", "-C", repo, "worktree", "add", "-q", "--detach", linked }, { text = true }):wait()
+  t.eq(0, result.code, result.stderr)
+  for _, directory in ipairs({ linked, linked .. "/src" }) do
+    local ui = helpers.avi({ repo = directory })
+    find(ui, "app", " 1 file ")
+    ui.keys("Enter")
+    local server = ide_shown(ui, linked)
+    t.eq({ linked .. "/src/app.lua", 1 }, place(server))
+    t.eq(linked, server.lua("return vim.uv.cwd()"))
+    to_avi(ui)
+  end
+end
+
 -- There is no switching from a popup, and Ctrl-F returns to the one it was opened over.
 function T.a_file_found_from_the_changes_pane_opens_too()
   local ui = helpers.avi({ repo = app_repo() })

@@ -594,7 +594,7 @@ function T.explore_pane_finds_files_and_text_and_opens_the_match()
   local opened = opened_in_ide()
   keys("<CR>")
   t.wait(function() return #opened > 0 end, 3000, "Enter opens the file")
-  t.eq({ { file = repo .. "/src/other.lua", line = 3 } }, opened, "at the matching line")
+  t.eq({ { directory = repo, file = repo .. "/src/other.lua", line = 3 } }, opened, "at the matching line")
 end
 
 function T.cancelling_the_command_palette_returns_to_where_you_were()
