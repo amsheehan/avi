@@ -13,6 +13,7 @@ local function start()
     env = {
       AVI_INPROCESS = "1", AVI_WORKSPACE = repo, FAKE_CLAUDE_DIR = t.tmp(),
       AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude", AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex",
+      AVI_GEMINI = vim.env.AVI_ROOT .. "/tests/bin/agy",
     },
   })
   t.defer(function() vim.fn.jobstop(job) end)

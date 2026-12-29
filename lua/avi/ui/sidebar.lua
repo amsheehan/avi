@@ -27,7 +27,7 @@ local looks = {
   done = { "✓", "AviOk" }, stopped = { "■", "AviDim" }, idle = { "○", "AviDim" }, archived = { "▫", "AviDim" },
 }
 
-M.agent_names = { codex = "ChatGPT", claude = "Claude" }
+M.agent_names = { codex = "ChatGPT", claude = "Claude", gemini = "Gemini" }
 
 -- A status's mark and its colour.
 function M.icon(status)
@@ -374,7 +374,7 @@ function M.draw(prefer)
   end
   local open_session = state.sessions[M.selected or ""]
   local open_chat = open_session and (state.workspaces[open_session.workspace] or {}).chat and open_session.provider
-  for _, name in ipairs({ "dot", "codex", "claude" }) do
+  for _, name in ipairs({ "dot", "codex", "claude", "gemini" }) do
     local row
     if name == "dot" then
       row = titled_row("◇", "AviAccent", "Dot", false, "")

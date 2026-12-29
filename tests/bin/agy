@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""A scripted stand-in for Antigravity's `agy`: `agy models`, and `agy acp` (JSON-RPC over stdio)."""
+import json, os, sys, threading, uuid
+
+store = os.environ.get("FAKE_CLAUDE_DIR", "/tmp")
+os.makedirs(store, exist_ok=True)
+
+def log(entry):
+    with open(os.path.join(store, "agy.jsonl"), "a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+if sys.argv[1:] == ["models"]:
+    print("Fetching available models...", file=sys.stderr)
+    for effort in ("high", "xhigh", "low"):
+        print("gemini-fake-%s\tGemini Fake (%s)" % (effort, effort.title()))
+    print("gemini-4-other-low\tGemini Other (Low)")
+    sys.exit()
+if "acp" not in sys.argv:
+    sys.exit("only `models` and `acp` are scripted")
+
+directory = sys.argv[sys.argv.index("--cli_dir_name") + 1]
+settings = json.load(open(os.path.join(os.environ["AVI_GEMINI_DIR"], directory, "settings.json")))
+log({"start": sys.argv[1:], "settings": settings})
+state = {"session": None, "prompt": None, "pending": None, "count": 0}
+
+def out(message):
+    message["jsonrpc"] = "2.0"
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+def update(event, **fields):
+    out({"method": "session/update", "params": {"sessionId": state["session"], "update": dict(fields, sessionUpdate=event)}})
+
+def say(text):
+    state["count"] += 1
+    open(os.path.join(store, state["session"]), "w").write(str(state["count"]))
+    half = len(text) // 2
+    for part in (text[:half], text[half:]):
+        update("agent_message_chunk", messageId="step-%d" % state["count"], content={"type": "text", "text": part})
+
+def tool(id, name, kind, args, status="in_progress", **fields):
+    update("tool_call" if status == "in_progress" else "tool_call_update", toolCallId=id, name=name, kind=kind,
+           args=args, rawInput=args, status=status, title=name, **fields)
+
+def complete(reason="end_turn"):
+    update("usage_update", used=1200, size=1048576)
+    out({"id": state["prompt"], "result": {"stopReason": reason, "usage": {
+        "inputTokens": 100, "outputTokens": 20, "cachedReadTokens": 50, "cachedWriteTokens": 0}}})
+    state["prompt"] = state["pending"] = None
+
+def ask(kind, method, **params):
+    state["count"] += 1
+    state["pending"] = (kind, str(state["count"]))
+    out({"id": str(state["count"]), "method": method, "params": dict(params, sessionId=state["session"])})
+
+touch = {"CommandLine": "touch made.txt", "WaitMsBeforeAsync": 5000}
+options = [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+
+def settle():
+    state["settling"] = False
+    tool(state["call"], "run_command", "execute", touch, "failed")
+
+def request_command():
+    state["call"] = "cmd-%d" % state["count"]
+    tool("cmd-%d" % state["count"], "run_command", "execute", touch)
+    ask("cmd", "session/request_permission", options=options, toolCall=dict(
+        toolCallId="cmd-%d" % state["count"], name="run_command", kind="execute", status="pending", rawInput=touch))
+
+def prompt(text):
+    if "ECHO" in text:
+        say("PROMPT[" + text + "]")
+        complete()
+    elif "FAIL" in text:
+        out({"id": state["prompt"], "error": {"code": -32603, "message": "quota exhausted"}})
+        state["prompt"] = None
+    elif "CRASH" in text:
+        sys.exit("agy crashed")
+    elif "SLOW" in text:
+        tool("slow", "run_command", "execute", {"CommandLine": "sleep 40"})
+        say("Working on it")
+    elif "CMD" in text:
+        request_command()
+    elif "PLAN" in text:
+        path = os.path.join(os.environ["AVI_GEMINI_DIR"], "brain", "x", os.environ.get("FAKE_AGY_PLAN", "plan.md"))
+        args = {"ArtifactMetadata": {"RequestFeedback": True}, "Content": "1. Do it", "Path": path}
+        tool("plan", "write_file", "edit", args)
+        ask("plan", "session/request_permission", options=options, toolCall=dict(
+            toolCallId="plan", name="write_file", kind="edit", status="pending", rawInput=args))
+    elif "ASK" in text:
+        tool("ask", "ask_question", "other", {"questions": [
+            {"is_multi_select": True, "options": ["Apple", "Pear", "Fig"], "question": "Which fruit?"},
+            {"is_multi_select": False, "options": ["Red", "Blue"], "question": "Which color?"}]})
+        ask("ask", "elicitation/create", toolCallId="ask", mode="form", message="The agent has 2 questions.", requestedSchema={
+            "type": "object", "properties": {
+                "q1": {"type": "array", "title": "Which fruit?", "items": {"anyOf": [
+                    {"const": "1", "title": "Apple"}, {"const": "2", "title": "Pear"}, {"const": "3", "title": "Fig"}]}},
+                "q1_other": {"type": "string", "title": "Other"},
+                "q2": {"type": "string", "title": "Which color?", "oneOf": [
+                    {"const": "1", "title": "Red"}, {"const": "2", "title": "Blue"}]},
+                "q2_other": {"type": "string", "title": "Other"}}})
+    else:
+        cwd = os.getcwd()
+        tool("steps", "update_steps", "other", {"steps": [
+            {"status": "done", "title": "Look"}, {"status": "in_progress", "title": "Fix"}]}, "completed")
+        read = {"Path": cwd + "/a.txt"}
+        tool("read", "read_file", "read", read)
+        tool("read", "read_file", "read", read, "completed", content=[
+            {"type": "content", "content": {"type": "text", "text": "hello"}}])
+        edit = {"Path": cwd + "/a.txt", "Target": "hello", "Replacement": "goodbye"}
+        tool("edit", "edit_file", "edit", edit, "completed", rawOutput={}, content=[
+            {"type": "diff", "path": cwd + "/a.txt", "oldText": "hello\n", "newText": "goodbye\n"}])
+        text = "Command exited with code 0.\n\nCommand output:\none\r\n"
+        tool("run", "run_command", "execute", {"CommandLine": "echo one"}, "completed",
+             rawOutput={"output": text, "exit_code": 0}, content=[{"type": "content", "content": {"type": "text", "text": text}}])
+        update("agent_thought_chunk", messageId="step-0", content={"type": "text", "text": "Pondering"})
+        say("<avi-title>Gemini says hi</avi-title>\n\nHello from Gemini")
+        say("\n\nBye")
+        complete()
+
+for line in sys.stdin:
+    message = json.loads(line)
+    method, mid, params = message.get("method"), message.get("id"), message.get("params") or {}
+    log({method or "reply": params if method else message.get("result")})
+    if method == "initialize":
+        out({"id": mid, "result": {"protocolVersion": 1}})
+    elif method in ("session/new", "session/resume"):
+        if os.environ.get("FAKE_AGY_SIGNED_OUT"):
+            out({"id": mid, "error": {"code": -32000, "message": "Authentication required"}})
+            continue
+        if method == "session/resume" and not os.path.exists(os.path.join(store, params["sessionId"])):
+            out({"id": mid, "error": {"code": -32002, "message": "Session not found"}})
+            continue
+        state["session"] = params.get("sessionId") or str(uuid.uuid4())
+        saved = os.path.join(store, state["session"])
+        if method == "session/resume": # steps are numbered on from the last one
+            state["count"] = int(open(saved).read())
+        else:
+            open(saved, "w").write("0")
+        out({"id": mid, "result": {"sessionId": state["session"]}})
+    elif method == "session/set_config_option":
+        if params["value"] == "nope":
+            out({"id": mid, "error": {"code": -32602, "message": "Unknown model ID: nope"}})
+        else:
+            out({"id": mid, "result": {"configOptions": []}})
+    elif method == "session/prompt":
+        steered = state["prompt"] is not None
+        if state["pending"] or state.get("settling"):
+            out({"id": mid, "error": {"code": -32600, "message": "the running prompt is waiting for a permission"}})
+            continue
+        if steered: # a second prompt takes the running turn over
+            complete()
+        state["prompt"] = mid
+        text = "".join(part.get("text", "") for part in params["prompt"])
+        if steered:
+            say("STEERED[" + text + "]")
+            complete()
+        else:
+            prompt(text)
+    elif method == "session/cancel":
+        complete("cancelled")
+    elif method is None and state["pending"] and state["pending"][1] == mid:
+        kind, result = state["pending"][0], message.get("result") or {}
+        state["pending"] = None
+        if kind == "ask":
+            say("You chose " + json.dumps(result, sort_keys=True))
+            complete()
+        elif result["outcome"].get("optionId") == "allow":
+            if kind == "plan":
+                say("Reply to approve")
+                complete()
+            elif state.get("again"):
+                state["again"] = False
+                say("Ran it twice")
+                complete()
+            else:
+                open("made.txt", "w").write("")
+                say("Ran it")
+                if os.environ.get("FAKE_AGY_TWICE"):
+                    state["again"] = True
+                    request_command()
+                else:
+                    complete()
+        elif result["outcome"]["outcome"] == "selected":
+            if os.environ.get("FAKE_AGY_WAIT_AFTER_DECLINE"):
+                # Nothing more is taken until the declined call has ended.
+                state["settling"] = True
+                threading.Timer(0.3, settle).start()
+            else:
+                tool(state["call"], "run_command", "execute", touch, "failed")
+                say("Declined")
+                complete()

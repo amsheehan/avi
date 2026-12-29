@@ -348,6 +348,7 @@ function M.new_tab(workspace_id)
       { "Shell", function() create({ kind = "terminal", provider = "shell", name = "Shell" }) end },
       { "Claude Code terminal", function() create({ kind = "terminal", provider = "claude", name = "Claude Code" }) end },
       { "Codex terminal", function() create({ kind = "terminal", provider = "codex", name = "Codex" }) end },
+      { "Gemini terminal", function() create({ kind = "terminal", provider = "gemini", name = "Gemini" }) end },
       { "Custom command…", function()
         picker.input({ prompt = "Shell command: " }, function(command)
           if vim.trim(command) ~= "" then
@@ -773,11 +774,11 @@ local help_lines = {
   "Sidebar",
   "  j  k        move",
   "  Enter       open; on a project heading, start a session in it",
-  "  Enter       on ChatGPT or Claude, list its chats; on Dot, open it",
+  "  Enter       on ChatGPT, Claude or Gemini, list its chats; on Dot, open it",
   "  Enter       on an agent count, fold or unfold delegated work",
   "  Cmd         hold to number the sessions; with a number, open that one",
   "  gA          jump to a delegated agent",
-  "  n           new session; on ChatGPT or Claude, a new chat",
+  "  n           new session; on ChatGPT, Claude or Gemini, a new chat",
   "  a           add a chat or terminal to the workspace",
   "  N           new project",
   "  b           the project's base branch",
@@ -981,6 +982,7 @@ local function palette()
     { "Dot", M.open_dot },
     { "ChatGPT chats", function() show_chats("codex") end },
     { "Claude chats", function() show_chats("claude") end },
+    { "Gemini chats", function() show_chats("gemini") end },
     { "Delegated work: jump to agent", pick_agent },
     { "New project…", new_project },
     { "Rename project", function() rename_project() end },

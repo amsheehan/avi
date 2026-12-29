@@ -1,11 +1,16 @@
+local common = require("avi.provider.common")
 local M = {}
 
-function M.start(directory, on_event, on_exit)
+-- Start a server that speaks JSON-RPC over stdio: { name, argv, jsonrpc },
+-- by default Codex's, which leaves the protocol version out.
+function M.start(directory, on_event, on_exit, server)
+  server = server or { name = "codex app-server", argv = { common.command("codex"), "app-server", "--listen", "stdio://" } }
   local client = { pending = {}, next_id = 0 }
   local partial = ""
   local stderr = {}
 
   function client:send(message)
+    message.jsonrpc = server.jsonrpc
     return vim.fn.chansend(self.job, vim.json.encode(message) .. "\n") > 0
   end
 
@@ -15,7 +20,7 @@ function M.start(directory, on_event, on_exit)
     self.pending[id] = callback
     if not self:send({ id = id, method = method, params = params }) then
       self.pending[id] = nil
-      callback(nil, { message = "Codex connection closed" })
+      callback(nil, { message = "The connection to " .. server.name .. " closed" })
     end
   end
 
@@ -33,7 +38,7 @@ function M.start(directory, on_event, on_exit)
     end
   end
 
-  local spawned, job = pcall(vim.fn.jobstart, { vim.env.AVI_CODEX or "codex", "app-server", "--listen", "stdio://" }, {
+  local spawned, job = pcall(vim.fn.jobstart, server.argv, {
     cwd = directory,
     on_stdout = function(_, data)
       data[1] = partial .. data[1]
@@ -58,7 +63,7 @@ function M.start(directory, on_event, on_exit)
     if vim.fn.isdirectory(directory or "") ~= 1 then
       return nil, "The session's directory no longer exists: " .. tostring(directory)
     end
-    return nil, "Unable to launch codex app-server"
+    return nil, "Unable to launch " .. server.name
   end
   client.job = job
   return client

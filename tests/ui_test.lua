@@ -24,6 +24,7 @@ local function setup(settings)
   local fake = t.tmp()
   vim.env.AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude"
   vim.env.AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex"
+  vim.env.AVI_GEMINI, vim.env.AVI_GEMINI_DIR = vim.env.AVI_ROOT .. "/tests/bin/agy", t.tmp()
   vim.env.FAKE_CLAUDE_DIR = fake
   vim.env.AVI_SOCKET = "avi-test-" .. vim.fn.getpid()
   t.defer(function() require("avi.tmux").run({ "kill-server" }) end)
@@ -1382,6 +1383,7 @@ function T.slash_model_lists_every_agents_models_and_can_switch_agents()
   end
   t.match("claude +opus", listed)
   t.match("codex +gpt%-fake", listed)
+  t.match("gemini +gemini%-fake\n", listed)
   pick("fake")
   t.wait(function() return draft.model == "gpt-fake" end, 3000, "the draft takes the model")
   t.eq("codex", draft.provider)
@@ -1425,6 +1427,21 @@ function T.an_older_model_can_still_be_typed_and_keeps_its_own_efforts()
   keys("G<CR>")
   t.wait(function() return model == "gpt-6.9-astra" end, 3000, "the typed model is taken")
   t.eq("low", details.supportedReasoningEfforts[1].reasoningEffort)
+end
+
+function T.gemini_models_are_listed_once_with_the_efforts_they_have()
+  setup()
+  local model, details
+  require("avi.ui.models").choose_model({ "gemini" }, vim.fn.getcwd(), function(_, chosen, found)
+    model, details = chosen, found
+  end)
+  wait_for_models()
+  t.eq({ "Use CLI default", "gemini-fake", "gemini-4-other", "Enter custom model…" },
+    vim.tbl_map(vim.trim, vim.split(vim.trim(buffer_text(0)), "\n")))
+  keys("j<CR>")
+  t.wait(function() return model == "gemini-fake" end, 3000, "the model is taken")
+  t.eq({ "low", "high", "xhigh" },
+    vim.tbl_map(function(effort) return effort.reasoningEffort end, details.supportedReasoningEfforts))
 end
 
 function T.slash_model_accepts_a_custom_model_of_another_agent()
@@ -2034,6 +2051,7 @@ function T.chats_come_before_the_projects()
   t.match("Dot", lines[1])
   t.match("ChatGPT", lines[2])
   t.match("Claude", lines[3])
+  t.match("Gemini", lines[4])
   t.match("No sessions yet", sidebar_text(), "the hint for a first session stays")
   client.call("start", { directory = repo, text = "ECHO task" })
   client.poll()
@@ -2041,6 +2059,16 @@ function T.chats_come_before_the_projects()
   local found = sidebar_text()
   t.ok(found:find("Claude", 1, true) < found:find("ECHO task", 1, true))
   t.ok(not found:find("No sessions yet", 1, true))
+end
+
+function T.a_gemini_chat_runs_from_its_own_row()
+  setup()
+  local id = start_chat("gemini", "ECHO from gemini")
+  t.eq("done", session(id).agent, session(id).error)
+  t.match("Gemini ●", sidebar_text())
+  to_chats("gemini")
+  keys("<CR>")
+  t.match("ECHO from gemini", float_text())
 end
 
 function T.an_agents_row_lists_only_its_own_agents_chats_and_opens_one()
@@ -2299,7 +2327,7 @@ end
 function T.workspace_keys_do_nothing_on_an_agents_row()
   setup()
   local id = start_chat("claude", "ECHO one")
-  for _, name in ipairs({ "dot", "codex", "claude" }) do
+  for _, name in ipairs({ "dot", "codex", "claude", "gemini" }) do
     for _, key in ipairs({ "a", "d", "s", "p", "A", "D", "R", "u", "x", "r", "b" }) do
       to_chats(name)
       keys(key)

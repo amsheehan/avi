@@ -14,6 +14,7 @@ local function setup(settings)
   local fake = t.tmp()
   vim.env.AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude"
   vim.env.AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex"
+  vim.env.AVI_GEMINI, vim.env.AVI_GEMINI_DIR = vim.env.AVI_ROOT .. "/tests/bin/agy", t.tmp()
   vim.env.FAKE_CLAUDE_DIR = fake
   vim.env.AVI_SOCKET = "avi-test-" .. vim.fn.getpid()
   t.write(vim.env.AVI_CONFIG, vim.json.encode(vim.tbl_extend("force", { dev_autostart = false }, settings or {})))
@@ -867,7 +868,7 @@ function T.title_filter_only_hides_a_leading_tag()
 end
 
 function T.a_turn_in_a_deleted_directory_fails_cleanly()
-  for _, provider in ipairs({ "claude", "codex" }) do
+  for _, provider in ipairs({ "claude", "codex", "gemini" }) do
     setup({ provider = provider })
     local dir = t.tmp()
     local started = call("start", { directory = dir, text = "ECHO one", worktree = false })

@@ -131,6 +131,7 @@ function M.meter(fraction, cells)
   return string.rep("▰", filled), string.rep("▱", cells - filled)
 end
 
+local agent_names = { codex = "Codex", gemini = "Gemini" }
 local status_icons = { running = "◌", done = "●", error = "✗", stopped = "■" }
 local status_groups = { running = "AviInfo", done = "AviDim", error = "AviError", stopped = "AviDim" }
 
@@ -379,7 +380,7 @@ function M.footer(context)
   elseif active then
     local elapsed = math.max(0, (context.now or os.time()) - (session.started_at or os.time()))
     local clock = elapsed >= 60 and (math.floor(elapsed / 60) .. "m " .. (elapsed % 60) .. "s") or (elapsed .. "s")
-    working("◐", (session.provider == "codex" and "Codex" or "Claude") .. " is working", "  · " .. clock)
+    working("◐", (agent_names[session.provider] or "Claude") .. " is working", "  · " .. clock)
   elseif context.workspace and context.workspace.status == "preparing" then
     local setup = context.workspace.setup
     working("◌", setup and setup.status == "running" and ("Running setup: " .. first_line(setup.command))
