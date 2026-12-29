@@ -64,15 +64,19 @@ function M.format_prompt()
 end
 
 local function finding_from(raw)
-  if type(raw) ~= "table" or type(raw.title) ~= "string" or type(raw.body) ~= "string" then return nil end
+  if type(raw) ~= "table" then return nil end
+  local title = type(raw.title) == "string" and vim.trim(raw.title) or ""
+  local body = type(raw.body) == "string" and raw.body or ""
+  if title == "" then title = vim.trim(body):match("^[^\n]*") end
+  if title == "" then return nil end
   local line = raw.line
   return {
     severity = SEVERITIES[raw.severity] and raw.severity or "major",
     file = type(raw.file) == "string" and raw.file ~= "" and raw.file or nil,
     line = type(line) == "number" and line >= 1 and line % 1 == 0 and line or nil,
     -- A title is one line: it becomes a choice in a list.
-    title = vim.trim((raw.title:gsub("%s+", " "))),
-    body = raw.body,
+    title = vim.trim((title:gsub("%s+", " "))),
+    body = body,
   }
 end
 
@@ -89,6 +93,8 @@ local function decode(json)
       findings[finding.id] = finding
     end
   end
+  -- Findings that were all unreadable must not pass for "nothing found".
+  if #findings == 0 and #value.findings > 0 then return nil end
   return { summary = type(value.summary) == "string" and value.summary or "", findings = findings }
 end
 
@@ -113,7 +119,8 @@ end
 
 function M.github(result, options)
   local body = { "_Review by an AI reviewer, run from avi._" }
-  if result.summary ~= "" then body[#body + 1] = result.summary end
+  -- The summary may name findings the user chose not to post.
+  if result.summary ~= "" and not options.only then body[#body + 1] = result.summary end
   local comments = {}
   for _, finding in ipairs(result.findings) do
     if not options.only or vim.tbl_contains(options.only, finding.id) then

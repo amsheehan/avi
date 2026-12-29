@@ -72,8 +72,8 @@ function T.parse_cleans_up_a_finding()
   local result = review().parse(block([[{ "summary": null, "findings": [
     null,
     { "severity": "blocker", "file": "a.lua", "line": "12", "title": "One", "body": "b" },
-    { "title": "No body" },
-    { "body": "No title" },
+    { "severity": "minor" },
+    { "title": "  ", "body": "" },
     { "file": null, "line": 0, "title": "Two\nlines", "body": "b" },
     { "line": 2.5, "title": "Three", "body": "b" }
   ] }]]))
@@ -85,6 +85,28 @@ function T.parse_cleans_up_a_finding()
       { id = 3, severity = "major", title = "Three", body = "b" },
     },
   }, result)
+end
+
+function T.parse_keeps_a_finding_with_only_a_title()
+  local result = review().parse(block({ findings = { { title = "No body" } } }))
+  t.eq({ { id = 1, severity = "major", title = "No body", body = "" } }, result.findings)
+end
+
+function T.parse_titles_a_finding_with_only_a_body_after_its_first_line()
+  local body = "\nThe key  collides.\nTenants see each other."
+  local result = review().parse(block({ findings = { { body = body } } }))
+  t.eq({ { id = 1, severity = "major", title = "The key collides.", body = body } }, result.findings)
+end
+
+function T.parse_skips_a_block_with_no_usable_finding()
+  local unusable = block({ summary = "bad", findings = { { description = "Broken." } } })
+  t.eq(nil, review().parse(unusable))
+  local good = block({ summary = "good", findings = { { title = "One", body = "b" } } })
+  t.eq("good", review().parse(good .. "\n" .. unusable).summary)
+end
+
+function T.parse_reads_an_empty_list_as_nothing_found()
+  t.eq({ summary = "", findings = {} }, review().parse(block('{ "findings": [] }')))
 end
 
 function T.fallback_makes_the_whole_reply_one_finding()
@@ -119,6 +141,14 @@ function T.github_posts_only_the_chosen_findings()
   t.match("Weak test", posted.body)
   t.ok(not posted.body:find("Stale cache", 1, true))
   t.ok(not posted.body:find("Wrong key", 1, true))
+end
+
+function T.github_includes_the_summary_only_when_posting_everything()
+  local all = review().github(sample(), { inline = true })
+  t.match("Two problems%.", all.body)
+  local some = review().github(sample(), { inline = true, only = { 2 } })
+  t.ok(not some.body:find("Two problems.", 1, true), "the summary is left out")
+  t.eq("_Review by an AI reviewer, run from avi._", vim.split(some.body, "\n")[1])
 end
 
 function T.item_describes_the_review_for_the_session()
