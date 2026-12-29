@@ -25,7 +25,8 @@ end
 -- What `gh` answers comes from files beside it: `mine`, `review` and `requested`
 -- for the searches, `pr-<number>` for a pull request, `branch-<name>` for the
 -- one of a checked-out branch. Every call is a line in `calls`; what was posted
--- is in `posted-<n>`, and refused with the text in `refuse-<n>` if there is one.
+-- is in `posted-<n>`, and refused with the text in `refuse-<n>` if there is one,
+-- or accepted with the reply in `reply-<n>`.
 -- Posting takes as long as there is a file `hold`.
 local function fake_gh()
   local bin = t.tmp()
@@ -45,6 +46,7 @@ case "$*" in
     cat > "$dir/posted-$n"
     while [ -f "$dir/hold" ]; do sleep 0.05; done
     if [ -f "$dir/refuse-$n" ]; then cat "$dir/refuse-$n" >&2; exit 1; fi
+    if [ -f "$dir/reply-$n" ]; then cat "$dir/reply-$n"; exit; fi
     echo '{"html_url":"https://github.com/me/app/pull/41#pullrequestreview-1"}' ;;
   *) exit 1 ;;
 esac
@@ -389,8 +391,14 @@ function T.a_branch_checked_out_elsewhere_stops_the_review_until_it_is_free()
   local refused = daemon.call("review_start", { repo = "me/app", number = 41 })
   t.match("could not be prepared.*" .. vim.pesc(w.repo) .. ".*Retry it from the sidebar", refused.error)
   t.sh(w.repo, "git switch -q main")
+  local first = ws.review.reviewer
   call("retry", { workspace = ws.id })
+  t.wait(function() return ws.status == "ready" end)
+  local started = call("review_start", { repo = "me/app", number = 41 })
+  t.eq(ws.id, started.workspace)
+  t.eq(nil, started.running)
   asked(ws.review.origin, "next_mine")
+  t.eq("not_started", session(first).agent, "the reviewer of the review that ended does not run")
 end
 
 function T.a_pull_request_in_a_repository_without_a_project_is_refused()
@@ -495,6 +503,37 @@ function T.fixing_is_not_committed_until_the_user_says_so()
   t.ok(before ~= head(ws), "turns after the fix save their work again")
 end
 
+function T.a_later_round_that_finds_nothing_still_offers_to_commit_the_fixes()
+  local w = world()
+  local ws, id = reviewed(w, "SAVEWORK")
+  local before = head(ws)
+  answer(id, "Fix the findings")
+  asked(id, "after_fix")
+  reply(w, block({}))
+  answer(id, "Review again")
+  asked(id, "after_fix")
+  t.eq({ "posted", "none" }, vim.tbl_map(function(item) return item.posted end, review_of(id)))
+  t.match("The review found nothing%.", notices(id))
+  t.eq({ "Review again", "Commit and push", "Leave it" }, labels(id))
+  t.eq({ session = id, workspace = ws.id, waiting = true }, call("review_start", { repo = "me/app", number = 41 }))
+
+  -- What was fixed is not forgotten, neither for another round nor for the commit.
+  answer(id, "Review again")
+  t.match("Stale cache, for good", items(ws.review.reviewer, "user")[1].text)
+  asked(id, "after_fix")
+  t.eq(3, ws.review.round)
+  t.eq(before, head(ws))
+  answer(id, "Commit and push")
+  t.eq("committing", ws.review.stage)
+  idle(id)
+  t.match("^Commit the fixes .* then push.*Stale cache, for good", last_prompt(id))
+  t.ok(before ~= head(ws))
+  t.eq("", t.sh(ws.dir, "git status --porcelain"))
+  t.eq("over", ws.review.stage)
+  t.eq({}, session(id).requests)
+  t.eq(1, gh_calls(w, "/reviews"))
+end
+
 function T.a_message_that_takes_over_the_fix_does_not_commit_either()
   local w = world()
   local ws, id = reviewed(w, "SLOW")
@@ -506,6 +545,25 @@ function T.a_message_that_takes_over_the_fix_does_not_commit_either()
   t.match("SAVEWORK", last_prompt(id))
   t.eq(before, head(ws))
   t.eq("?? work.txt", t.sh(ws.dir, "git status --porcelain"))
+end
+
+function T.a_message_queued_during_the_fix_does_not_commit_it()
+  local w = world({ autosave = "commit" })
+  local ws, id = reviewed(w, "HOLD")
+  local before = head(ws)
+  answer(id, "Fix the findings")
+  t.wait(function() return t.read(w.fake .. "/hold-started") end)
+  call("send", { session = id, text = "SAVEWORK and rename it" })
+  call("send", { session = id, text = "SAVEWORK once more" })
+  t.write(w.fake .. "/release", "1")
+  asked(id, "after_fix")
+  t.eq("SAVEWORK once more", last_prompt(id))
+  t.eq("work\nwork\n", t.read(ws.dir .. "/work.txt"))
+  t.eq(before, head(ws), "nothing is committed before the answer")
+  answer(id, "Leave it")
+  call("send", { session = id, text = "SAVEWORK" })
+  idle(id)
+  t.ok(before ~= head(ws), "the work of later turns is saved again")
 end
 
 function T.a_running_codex_is_told_not_to_commit_the_fix()
@@ -957,6 +1015,36 @@ function T.a_review_that_cannot_be_posted_is_still_shown_with_the_reason()
   t.match("could not be posted.*Resource not accessible", notices(id))
 end
 
+function T.a_review_that_github_may_have_taken_is_not_sent_again()
+  for name, text in pairs({
+    ["refuse-1"] = "gh: Bad Gateway (HTTP 502)\n", -- it may have been stored all the same
+    ["reply-1"] = "<html>not what gh prints</html>",
+  }) do
+    local w = world()
+    local ws, id = own_workspace(w, 41)
+    t.write(w.gh .. "/" .. name, text)
+    reply(w, two)
+    call("review_start", pick)
+    asked(id, "next_mine")
+    t.eq(1, gh_calls(w, "/reviews"), name)
+    t.eq("failed", review_of(id)[1].posted)
+    t.match(name == "refuse-1" and "could not be posted.*Bad Gateway" or "could not be posted.*could not be read", notices(id))
+    t.eq("asking", ws.review.stage)
+  end
+end
+
+function T.a_refused_review_that_had_no_comments_is_not_sent_again()
+  local w = world()
+  local _, id = own_workspace(w, 41)
+  t.write(w.gh .. "/refuse-1", "gh: Unprocessable Entity (HTTP 422)\n")
+  reply(w, block({ { severity = "minor", title = "Weak test", body = "It passes without the change." } }))
+  call("review_start", pick)
+  asked(id, "next_mine")
+  t.eq(1, gh_calls(w, "/reviews"))
+  t.eq("failed", review_of(id)[1].posted)
+  t.match("could not be posted.*Unprocessable Entity", notices(id))
+end
+
 function T.a_reviewer_that_fails_or_is_interrupted_stops_the_review()
   for _, way in ipairs({ "FAIL", "SLOW" }) do
     local w = world()
@@ -1047,6 +1135,96 @@ function T.a_restart_while_the_workspace_is_prepared_leaves_no_reviewer_behind()
   t.eq("over", ws.review.stage)
   t.eq({}, session(started.session).queue)
   t.match("Retry it from the sidebar", daemon.call("review_start", pick).error)
+end
+
+-- The user's own pull request on a branch no workspace has, in a project.
+local function made_elsewhere(w)
+  call("project_create", { directory = w.repo })
+  t.sh(w.repo, "git push -q origin main:feature && git fetch -q")
+  publish(w, { number = 41, title = "Add the feature", branch = "feature", sha = t.sh(w.repo, "git rev-parse main") })
+  t.write(w.gh .. "/mine", vim.json.encode({ listed("me/app", 41, "Add the feature") }))
+end
+
+function T.removing_the_reviewers_prompt_before_it_starts_stops_the_review()
+  local w = world({ setup = "sleep 1" })
+  made_elsewhere(w)
+  reply(w, two)
+  local first = call("review_start", pick)
+  local ws = workspace(first.workspace)
+  local origin = ws.review.origin
+  t.eq("preparing", ws.status)
+  call("queue_set", { session = first.session, queue = {} })
+  t.eq("over", ws.review.stage)
+  t.match(vim.pesc(stopped), notices(origin))
+  local second = call("review_start", pick)
+  t.eq(nil, second.running)
+  t.ok(second.session ~= first.session)
+  asked(origin, "next_mine")
+  t.eq("not_started", session(first.session).agent)
+end
+
+function T.a_workspace_that_cannot_be_prepared_ends_the_review()
+  local w = world()
+  made_elsewhere(w)
+  t.sh(w.repo, "git switch -q feature")
+  reply(w, two)
+  local first = call("review_start", pick)
+  local ws = workspace(first.workspace)
+  t.wait(function() return ws.status == "failed" end)
+  t.eq("over", ws.review.stage)
+  t.match("Could not prepare the workspace.*" .. vim.pesc(stopped), notices(ws.review.origin))
+  t.eq({}, session(first.session).queue)
+  local entry = reviews().groups.mine[1]
+  t.eq({}, { entry.stage, entry.session })
+  t.sh(w.repo, "git switch -q main")
+  local second = call("review_start", again({ fresh = true }))
+  t.ok(second.workspace ~= ws.id)
+  asked(workspace(second.workspace).review.origin, "next_mine")
+end
+
+function T.removing_the_message_that_was_to_take_over_a_turn_stops_the_review()
+  for _, step in ipairs({ "review", "fix" }) do
+    local w = world()
+    local ws, id, working
+    if step == "review" then
+      ws, id = own_workspace(w, 41, { provider = "codex", text = "ECHO" })
+      reply(w, "SLOW")
+      working = call("review_start", pick).session
+    else
+      ws, id = reviewed(w, "SLOW")
+      working = id
+      answer(id, "Fix the findings")
+    end
+    t.wait(function() return t.read(w.fake .. "/slow-started") end)
+    call("send", { session = working, text = "ECHO instead", steer = true })
+    t.eq(1, #session(working).queue)
+    call("queue_set", { session = working, queue = {} })
+    t.ok(ws.review.stage ~= "over", "the turn is still running")
+    idle(working)
+    over(ws, id)
+    t.eq("stopped", session(working).agent)
+    t.match("Interrupted", notices(working))
+    t.match(vim.pesc(stopped), notices(id))
+    reply(w, two)
+    local started = call("review_start", pick)
+    t.eq(nil, started.running)
+    t.eq(nil, started.waiting)
+    asked(id, "next_mine")
+  end
+end
+
+function T.a_review_whose_session_does_nothing_counts_as_over()
+  local w = world()
+  local ws, id = reviewed(w)
+  t.write(w.gh .. "/mine", vim.json.encode({ listed("me/app", 41, "Add the feature") }))
+  reviews()
+  for _, stage in ipairs({ "reviewing", "explaining", "fixing", "committing" }) do
+    session(id).requests, ws.review.stage = {}, stage
+    t.eq(nil, call("reviews").groups.mine[1].stage, stage)
+    local started = call("review_start", pick)
+    t.eq(nil, started.running, stage)
+    asked(id, "next_mine")
+  end
 end
 
 function T.a_question_still_works_after_a_restart()

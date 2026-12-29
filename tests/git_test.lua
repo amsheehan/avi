@@ -618,9 +618,14 @@ function T.a_rejected_review_returns_the_message_from_gh()
   fake_gh([[echo '{"message":"Unprocessable Entity"}'
 echo 'gh: Unprocessable Entity (HTTP 422)' >&2
 exit 1]])
-  local url, err = git.post_review("o/n", 7, { commit = "abc123", body = "b", comments = {} })
+  local review = { commit = "abc123", body = "b", comments = {} }
+  local url, err, unprocessable = git.post_review("o/n", 7, review)
   t.eq(nil, url)
   t.eq("gh: Unprocessable Entity (HTTP 422)", err)
+  t.eq(true, unprocessable)
+  fake_gh("echo 'gh: Resource not accessible (HTTP 403)' >&2\nexit 1")
+  url, err, unprocessable = git.post_review("o/n", 7, review)
+  t.eq({ nil, "gh: Resource not accessible (HTTP 403)", false }, { url, err, unprocessable })
 end
 
 function T.a_pull_request_is_asked_for_by_number_without_a_branch()

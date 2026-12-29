@@ -129,6 +129,7 @@ local function start_round(workspace, origin, pr, round, previous)
   workspace.review = {
     repo = pr.repo, number = pr.number, title = pr.title, url = pr.url, base = pr.base, body = pr.body, mine = pr.mine,
     head_sha = pr.head_sha, round = round, origin = origin.id, reviewer = reviewer.id, stage = "reviewing",
+    previous = previous,
   }
   host.enqueue(reviewer, { text = reviews.reviewer_prompt({ pr = workspace.review, round = round, previous = previous }) })
   return reviewer
@@ -151,6 +152,9 @@ end
 -- A step ended without doing what it was for.
 local function stop(review)
   finish(review)
+  local reviewer = host.state().sessions[review.reviewer]
+  -- Its prompt may still wait for a workspace that was being prepared.
+  if reviewer and reviewer.agent == "not_started" then reviewer.queue = {} end
   if origin_session(review) then
     tell(review, "The review stopped. Pick the pull request again to start over.")
   end
@@ -177,11 +181,19 @@ local function ask(workspace, review, step)
   host.touch()
 end
 
+-- Whether the review is at a step that a session works on, while that session
+-- does nothing and has nothing to do: no turn will end and take it further.
+local function stalled(review)
+  local worker = ({ reviewing = "reviewer", explaining = "origin", fixing = "origin", committing = "origin" })[review.stage]
+  local session = worker and host.state().sessions[review[worker]]
+  return worker ~= nil and not (session and (session.agent == "active" or #session.queue > 0))
+end
+
 -- The review of a workspace, unless it is over. It is also over when nothing is
 -- left to answer, as after a message that was sent instead of an answer.
 local function current(workspace)
   local review = workspace.review
-  if not review or review.stage == "over" or workspace.archived_at then return nil end
+  if not review or review.stage == "over" or workspace.archived_at or stalled(review) then return nil end
   if review.stage ~= "asking" or review.pending then return review end
   for _, request in ipairs((origin_session(review) or {}).requests or {}) do
     if request.own and request.data and request.data.reviewer == review.reviewer then return review end
@@ -209,15 +221,17 @@ local function post(workspace, review, only)
   review.stage = "posting"
   host.touch()
   util.async(function()
-    local url, problem
-    -- GitHub refuses a review whole for one comment on a line it cannot place,
-    -- so the second attempt has no comments.
-    for _, inline in ipairs({ true, false }) do
+    local function send(inline)
       local message = reviews.github(review.result, { inline = inline, only = only })
       message.commit = review.head_sha
-      url, problem = git.post_review(review.repo, review.number, message)
-      if url then break end
+      local url, problem, unprocessable = git.post_review(review.repo, review.number, message)
+      return url, problem, unprocessable and #message.comments > 0
     end
+    local url, problem, misplaced = send(true)
+    -- GitHub refuses a review whole for one comment on a line it cannot place,
+    -- so the second attempt has no comments. No other failure gets one: the
+    -- review may be on GitHub already.
+    if misplaced then url, problem = send(false) end
     if origin_session(review) ~= origin then return end -- deleted meanwhile
     show(review, url and "posted" or "failed", url)
     if not url then tell(review, "The review could not be posted to GitHub: " .. problem, "error") end
@@ -248,7 +262,8 @@ local function reviewed(workspace, review, reviewer)
   if #review.result.findings == 0 then
     show(review, "none")
     tell(review, "The review found nothing.")
-    finish(review)
+    -- After a fix there is still something to commit.
+    if review.round > 1 then ask(workspace, review, "after_fix") else finish(review) end
   elseif review.round > 1 then
     -- It judged fixes that are not on GitHub yet, so it stays here.
     show(review, "session")
@@ -268,19 +283,22 @@ local function work(review, stage, message)
   host.enqueue(origin_session(review), message)
 end
 
+-- The findings that were fixed last. A round that found nothing has none of its own.
+local function fixed(review) return #review.result.findings > 0 and review.result or review.previous end
+
 -- What each answer to "What next?" and its like leads to.
 local choices = {
   ["Explain the issues"] = function(_, review)
     work(review, "explaining", { text = reviews.explain_prompt(review.result) })
   end,
   ["Fix the findings"] = function(_, review)
-    work(review, "fixing", { text = reviews.fix_prompt(review.result), mode = "code", autosave = false })
+    work(review, "fixing", { text = reviews.fix_prompt(review.result), mode = "code" })
   end,
   ["Review again"] = function(workspace, review)
-    start_round(workspace, origin_session(review), review, review.round + 1, review.result)
+    start_round(workspace, origin_session(review), review, review.round + 1, fixed(review))
   end,
   ["Commit and push"] = function(_, review)
-    work(review, "committing", { text = reviews.commit_prompt(review.result) })
+    work(review, "committing", { text = reviews.commit_prompt(fixed(review)) })
   end,
   ["Leave it"] = function(_, review) finish(review) end,
 }
@@ -340,6 +358,23 @@ function M.turn_done(session, status)
   end
 end
 
+-- Whether a turn that starts in this session now must leave its work
+-- uncommitted: from the start of a fix until the user is asked about it.
+function M.holds_commits(session)
+  local review = (host.state().workspaces[session.workspace] or {}).review
+  return review ~= nil and session.id == review.origin
+    and (review.stage == "fixing" or review.stage == "asking" and review.pending == "after_fix")
+end
+
+-- Messages were taken out of a queue in this workspace.
+function M.queue_changed(workspace)
+  if workspace.review and stalled(workspace.review) then stop(workspace.review) end
+end
+
+function M.preparation_failed(workspace)
+  if workspace.review and workspace.review.stage ~= "over" then stop(workspace.review) end
+end
+
 -- A chat was deleted.
 function M.session_gone(session)
   local review = host.state().workspaces[session.workspace].review
@@ -363,9 +398,6 @@ function M.load()
     if review and review.pending then
       ask(workspace, review, review.pending)
     elseif review and review.stage ~= "asking" and review.stage ~= "over" then
-      local reviewer = host.state().sessions[review.reviewer]
-      -- Its prompt may still wait for a workspace that was being prepared.
-      if reviewer and reviewer.agent == "not_started" then reviewer.queue = {} end
       stop(review)
     end
   end
@@ -485,7 +517,6 @@ end
 function M.start(params)
   local workspace, review = current_for(params.repo, params.number)
   if review then
-    refuse_failed(workspace)
     if review.pending then ask(workspace, review, review.pending) end
     local running = review.stage ~= "asking"
     return {

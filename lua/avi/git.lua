@@ -477,6 +477,8 @@ end
 -- (GitHub's search documentation; the REST page for creating a review does not
 -- say). Seen on cli/cli on 2026-12-28: requested users who had only commented
 -- were no longer requested.
+-- On failure returns nil, why, and whether GitHub refused what the review says
+-- (HTTP 422). After any other failure it may have taken the review all the same.
 function M.post_review(repo, number, review)
   if vim.fn.executable("gh") ~= 1 then return nil, "gh is not installed" end
   local comments = vim.tbl_map(function(comment)
@@ -485,7 +487,7 @@ function M.post_review(repo, number, review)
   local result = gh({ "api", "repos/" .. repo .. "/pulls/" .. number .. "/reviews", "--method", "POST", "--input", "-" }, {
     stdin = vim.json.encode({ event = "COMMENT", commit_id = review.commit, body = review.body, comments = comments }),
   })
-  if not result.ok then return nil, gh_message(result) end
+  if not result.ok then return nil, gh_message(result), result.stderr:find("(HTTP 422)", 1, true) ~= nil end
   local reply = decode(result.stdout)
   if not reply or not reply.html_url then return nil, "gh sent a reply that could not be read." end
   return reply.html_url

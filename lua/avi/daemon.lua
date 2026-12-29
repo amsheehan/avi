@@ -509,11 +509,10 @@ local function place(session, workspace)
   end
 end
 
--- A message may carry a `mode` for its session, and `autosave = false` for a
--- turn whose work must not be committed at its end.
+-- A message may carry a `mode` for its session.
 local function start_turn(session, message, is_retry)
   local workspace = state.workspaces[session.workspace]
-  local mode, unsaved = message.mode or session.mode, message.autosave == false or nil
+  local mode, unsaved = message.mode or session.mode, reviewflow.holds_commits(session) or nil
   if mode ~= session.mode or unsaved ~= session.unsaved then
     session.mode, session.unsaved = mode, unsaved
     if runtimes[session.id] then
@@ -601,10 +600,9 @@ function M.turn_done(session, result)
   session.requests, requests[session.id] = {}, nil
   session.started_at, session.last_message_at = nil, os.time()
   session.idle_since = vim.uv.now()
-  local steering = session.steering
+  -- The message that was to take this turn over may have been removed since.
+  local steering = session.steering and #session.queue > 0
   session.steering = nil
-  -- The message that takes this turn over continues it, on the same terms.
-  if steering and session.unsaved and session.queue[1] then session.queue[1].autosave = false end
   if result.status == "done" then
     session.agent = "done"
   elseif result.status == "interrupted" then
@@ -714,7 +712,7 @@ local function prepare(workspace, options)
     end
   end
   touch()
-  if not ok then return end
+  if not ok then return reviewflow.preparation_failed(workspace) end
   refresh_git(workspace, true)
   dev_autostart(workspace)
   for _, session in ipairs(sessions_of(workspace.id)) do drain(session) end
@@ -1002,6 +1000,8 @@ function api.queue_set(params)
   end
   session.queue = queue
   touch()
+  local workspace = state.workspaces[session.workspace]
+  if workspace then reviewflow.queue_changed(workspace) end
   return true
 end
 
