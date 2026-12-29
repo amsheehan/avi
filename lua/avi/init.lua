@@ -19,6 +19,7 @@ local notifier = require("avi.notifier")
 local picker = require("avi.ui.picker")
 local remote = require("avi.remote")
 local render = require("avi.ui.render")
+local reviews = require("avi.ui.reviews")
 local sidebar = require("avi.ui.sidebar")
 local sidebyside = require("avi.ui.sidebyside")
 local terminal = require("avi.ui.terminal")
@@ -234,12 +235,13 @@ local function open_workspace(workspace_id)
   M.open(best.id)
 end
 
-local open_chats
+local open_chats, show_reviews
 
 local function open_row()
   local row = sidebar.current()
   if not row then return end
   if row.chats then return open_chats(row.chats) end
+  if row.reviews then return show_reviews() end
   if row.directory then return sidebar.toggle_agents(row) end
   if row.session then return M.open(row.session, row.agent) end
   if row.workspace then return open_workspace(row.workspace) end
@@ -799,6 +801,16 @@ open_chats = function(name)
   if name == dot.id then M.open_dot() else show_chats(name) end
 end
 
+show_reviews = function()
+  if client.stale then return report("Code reviews need avi's updated background process. Restart avi once its current work is done.") end
+  reviews.open({
+    open = function(id)
+      client.poll() -- it may be new
+      M.open(id)
+    end,
+  })
+end
+
 -- Help and the command palette --------------------------------------------------
 
 -- One key per line: the key, then what it does.
@@ -807,6 +819,7 @@ local help_lines = {
   "  j  k        move",
   "  Enter       open; on a project heading, start a session in it",
   "  Enter       on ChatGPT, Claude or Gemini, list its chats; on Dot, open it",
+  "  Enter       on Code Review, list the pull requests to review",
   "  Enter       on an agent count, fold or unfold delegated work",
   "  Cmd         hold to number the sessions; with a number, open that one",
   "  gA          jump to a delegated agent",
@@ -1041,6 +1054,7 @@ local function palette()
     { "ChatGPT chats", function() show_chats("codex") end },
     { "Claude chats", function() show_chats("claude") end },
     { "Gemini chats", function() show_chats("gemini") end },
+    { "Code review", show_reviews },
     { "Delegated work: jump to agent", pick_agent },
     { "New project…", new_project },
     { "Rename project", function() rename_project() end },
@@ -1170,6 +1184,7 @@ local function on_state()
   sidebar.draw()
   chat.on_state()
   changes.on_state()
+  reviews.on_state()
 end
 
 -- Setup ---------------------------------------------------------------------------
@@ -1260,6 +1275,9 @@ function M.setup()
         return vim.notify("Select the parent session to change it.")
       end
       if row and row.chats and key:match("^[ar]$") then return vim.notify("Chats have no workspace.") end
+      if row and row.reviews and (key:match("^[adsSopADRuPxr]$") or key == "gs") then
+        return vim.notify("Code Review has no workspace.")
+      end
       action()
     end, { buffer = dashboard, nowait = true })
   end
@@ -1368,6 +1386,7 @@ function M.setup()
   spinner:start(60, 60, vim.schedule_wrap(function()
     beat = beat + 1
     pcall(chat.tick)
+    pcall(reviews.tick)
     if beat % 2 == 0 then pcall(sidebar.tick) end -- it redraws the whole list, so half as often
   end))
   M._spinner = spinner

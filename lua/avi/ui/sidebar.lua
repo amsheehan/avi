@@ -1,6 +1,6 @@
--- The session list: Dot and each agent's chats, pinned sessions, then projects,
--- their workspaces, and each workspace's sessions, with live status, git, dev
--- server and pull request details.
+-- The session list: Dot, each agent's chats and Code Review, pinned sessions,
+-- then projects, their workspaces, and each workspace's sessions, with live
+-- status, git, dev server and pull request details.
 local agents = require("avi.agents")
 local client = require("avi.client")
 local floats = require("avi.floats")
@@ -222,7 +222,7 @@ end
 local function same(a, b)
   return a and b and a.workspace == b.workspace and a.session == b.session and a.project == b.project
     and a.agent == b.agent and a.directory == b.directory and a.pinned == b.pinned
-    and a.chats == b.chats
+    and a.chats == b.chats and a.reviews == b.reviews
 end
 
 -- The rows of the first nine sessions and agents on screen: the one at index 3
@@ -397,6 +397,7 @@ function M.draw(prefer)
       if prefer and prefer == M.selected then cursor_row = row end
     end
   end
+  rows[titled_row("◆", "AviAccent", "Code Review", false, "")] = { reviews = true }
   local pins = pinned_sessions()
   if #pins > 0 then
     vim.list_extend(lines, { "", "Pinned" })
