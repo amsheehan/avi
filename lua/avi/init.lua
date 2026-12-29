@@ -255,7 +255,7 @@ local function switch(directory, options)
   if not own then return report(err) end
   -- Connecting would stop this Neovim otherwise. Before the IDE starts, as from
   -- then on a closed terminal must leave this Neovim running to stop it.
-  vim.cmd("detach!")
+  vim.cmd("silent detach!")
   local attention = sidebar.attention()
   starting = true
   local prepared, address, why = pcall(prepare_ide, directory, {

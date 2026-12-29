@@ -225,7 +225,7 @@ function AviIde.leave()
   dither.cover(function()
     if not leaving then return end -- another screen came meanwhile
     local ok, err = pcall(function()
-      vim.cmd("detach!") -- or connecting would stop this Neovim
+      vim.cmd("silent detach!") -- or connecting would stop this Neovim
       vim.cmd.connect(avi)
     end)
     if ok then return end

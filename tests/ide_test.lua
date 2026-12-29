@@ -551,6 +551,18 @@ function T.the_key_switches_to_the_ide_and_back()
   t.ok(server.alive(), "the IDE keeps running while hidden")
 end
 
+-- Each side makes itself one that keeps running without a screen, which Neovim announces.
+function T.a_round_trip_leaves_no_messages()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  to_avi(ui)
+  to_ide(ui)
+  to_avi(ui)
+  for name, side in pairs({ avi = ui, ["the IDE"] = server }) do
+    t.eq("", side.lua("return vim.fn.execute('messages')"), name)
+  end
+end
+
 function T.an_unsaved_edit_survives_a_round_trip()
   local ui = helpers.avi()
   local server = to_ide(ui)
