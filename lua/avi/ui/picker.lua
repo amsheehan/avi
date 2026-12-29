@@ -226,12 +226,15 @@ function M.input(options, callback)
   end)
 end
 
-function M.confirm(question, on_yes)
-  M.open({
+-- options: default = "No" puts the cursor on "No", for a question that can
+-- appear while the user is typing.
+function M.confirm(question, on_yes, options)
+  local box = M.open({
     title = question, items = { "Yes", "No" }, filter = false,
     keys = { y = function() on_yes() end, n = function() end },
     on_choice = function(choice) if choice == "Yes" then on_yes() end end,
   })
+  if options and options.default == "No" then box.move(1) end
 end
 
 return M

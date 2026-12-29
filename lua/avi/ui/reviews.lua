@@ -166,7 +166,7 @@ local function ended(params, result, problem, why)
     if why and why[question[1]] then
       return picker.confirm(question[2]:format(why.name), function()
         start(vim.tbl_extend("force", params, { [question[3]] = true }))
-      end)
+      end, { default = "No" })
     end
   end
   vim.notify(problem or "avi no longer knows how the start of this review ended. Pick the pull request again.",

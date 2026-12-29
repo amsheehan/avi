@@ -2974,6 +2974,36 @@ function T.a_question_that_comes_after_the_start_leads_to_another_one()
   t.eq({ repo = "me/app", number = 41 }, calls.review_outcome[2])
 end
 
+function T.an_enter_meant_for_the_list_does_not_answer_a_question_that_just_appeared()
+  setup()
+  local ends, calls = slow_reviews({ mine = { pull_request(41, "Add the feature") } })
+  local function ask()
+    ends[1] = { nil, "It is still working.", { error = "It is still working.", busy = true } }
+    avi._on_state()
+    wait_for_title("A session in this workspace is still working. Review anyway?")
+  end
+  open_reviews()
+  keys("<CR>")
+  ask()
+  keys("<CR>")
+  vim.wait(50)
+  t.eq(1, #calls.review_start, "Enter starts nothing")
+  t.ok(title_has(" Code review "), "and leads back to the list")
+  keys("<CR>")
+  ask()
+  keys("y")
+  t.wait(function() return #calls.review_start == 3 end)
+  t.eq({ repo = "me/app", number = 41, anyway = true }, calls.review_start[3])
+end
+
+function T.enter_answers_yes_to_an_ordinary_question()
+  setup()
+  local agreed = 0
+  require("avi.ui.picker").confirm("Sure?", function() agreed = agreed + 1 end)
+  keys("<CR>")
+  t.wait(function() return agreed == 1 end)
+end
+
 function T.a_start_that_fails_later_says_why_and_leaves_the_list_open()
   setup()
   local ends = slow_reviews({ mine = { pull_request(41, "Add the feature") } })
