@@ -234,9 +234,10 @@ function T.the_final_answer_has_a_divider_and_what_led_to_it_is_faded()
     local details = mark[4]
     if details.hl_group then priorities[details.hl_group] = details.priority end
   end
-  for _, group in ipairs({ "AviUser", "AviUserBar", "AviPin" }) do
+  for _, group in ipairs({ "AviUser", "AviUserBar" }) do
     t.eq(0xa6d5ff, vim.api.nvim_get_hl(0, { name = group, link = false }).fg)
   end
+  t.eq(0xff79c6, vim.api.nvim_get_hl(0, { name = "AviPin", link = false }).fg, "the pinned prompt is pink")
   t.ok(priorities.AviUser > priorities.AviFaded, "the follow-up prompt stays bright")
   t.ok(priorities.AviUserBar > priorities.AviFaded, "the prompt bar stays bright")
   t.eq(0, vim.wo[chat._pin_window()].winblend, "the pinned prompt is opaque")

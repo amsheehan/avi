@@ -3,7 +3,7 @@ local agents = require("avi.agents")
 local M = {}
 
 M.highlights = {
-  AviUserBar = "AviUser", AviUserLine = "CursorLine", AviPin = "AviUser", AviDim = "Comment", AviTool = "Function",
+  AviUserBar = "AviUser", AviUserLine = "CursorLine", AviDim = "Comment", AviTool = "Function",
   AviError = "DiagnosticError", AviWarn = "DiagnosticWarn", AviOk = "DiagnosticOk", AviAdd = "Added",
   AviDel = "Removed", AviTitle = "Title", AviAccent = "Special", AviInfo = "DiagnosticInfo",
   AviPlan = "Statement", AviUnread = "DiagnosticError", AviOpen = "AviAccent",
@@ -19,6 +19,7 @@ function M.setup_highlights()
   vim.api.nvim_set_hl(0, "AviNoCursor", { blend = 100, nocombine = true, default = true })
   -- Your own messages: bold, on a band of background, so they stand apart from the agent's.
   vim.api.nvim_set_hl(0, "AviUser", { fg = "#a6d5ff", bold = true, default = true })
+  vim.api.nvim_set_hl(0, "AviPin", { fg = "#ff79c6", bold = true, default = true })
   local ok = vim.api.nvim_get_hl(0, { name = "DiagnosticOk", link = false })
   vim.api.nvim_set_hl(0, "AviAnswer", { fg = ok.fg, bold = true, default = true })
   -- Floating terminals 1 to 6. No red: that means a failure.
