@@ -13,7 +13,10 @@ local name = "avi-app-123456"
 local function text_of(buffer) return table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n") end
 local function sidebar_text() return text_of(sidebar.buffer) end
 local function transcript() return text_of(chat.active().transcript) end
-local function header() return vim.wo[(chat.windows())].winbar end
+local function toolbar()
+  local _, composer = chat.windows()
+  return vim.api.nvim_eval_statusline(vim.wo[composer].winbar, { winid = composer, use_winbar = true }).str
+end
 
 local function project()
   for _, each in pairs(client.state.projects) do return each end
@@ -85,7 +88,7 @@ end
 local function start_cloud_chat(prompt)
   to_row(function(row) return row.project end)
   avi.cloud()
-  t.match("󰅟 cloud", header(), "the draft says where it will run")
+  t.match("󰅟 cloud", toolbar(), "the draft says where it will run")
   vim.api.nvim_buf_set_lines(chat.active().composer, 0, -1, false, { prompt })
   chat._send(chat.active())
   return started()
@@ -145,7 +148,7 @@ function T.a_cloud_session_is_in_the_same_list_and_opens_here()
     if line:find("local work", 1, true) and not line:find("󰅟", 1, true) then plain = plain + 1 end
   end
   t.eq({ 1, 1 }, { marked, plain }, sidebar_text())
-  t.match("cloud work.*󰅟 cloud", header())
+  t.match("ECHO cl.*󰅟 cloud", toolbar())
   t.eq(1, #vim.tbl_filter(function(session) return not session.cloud end, vim.tbl_values(client.state.sessions)))
   -- A second message goes to the same session.
   vim.api.nvim_buf_set_lines(chat.active().composer, 0, -1, false, { "ECHO again" })
@@ -452,7 +455,7 @@ function T.a_message_to_a_sleeping_machine_is_there_at_once()
   chat.active().attachments = { { path = picture, label = "shot.png" } }
   at_once(function() say("ECHO two") end)
   t.match("┃ ECHO two\n┃ ⌁ shot.png\n\n.*is working", transcript())
-  t.match("󰅟 cloud", header())
+  t.match("󰅟 cloud", toolbar())
   t.eq("", text_of(chat.active().composer))
   t.eq({}, chat.active().attachments)
   at_once(function() say("ECHO three") end) -- must not overtake the one with a file
@@ -515,13 +518,13 @@ function T.settings_and_names_change_at_once()
     set_composer("/model opus")
     chat._send(chat.active())
   end)
-  t.match("claude opus", header())
+  t.match("claude opus", toolbar())
   client.act("session_update", { session = id, fields = { name = "Better name", pinned = true } }, function() end)
   t.match("Pinned\n[^\n]*Better name", sidebar_text())
   t.ok(remote.status(name) ~= "on")
   t.wait(function() return remote.status(name) == "on" end)
   vim.wait(300)
-  t.match("claude opus", header())
+  t.match("claude opus", toolbar())
   t.eq("Better name", client.state.sessions[id].name)
   -- What does not arrive is taken back.
   fall_asleep()

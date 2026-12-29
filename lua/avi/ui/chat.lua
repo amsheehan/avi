@@ -28,13 +28,16 @@ local permission_groups = { ask = "AviOk", edits = "AviWarn", auto = "AviError" 
 local mode_groups = { NORMAL = "AviInfo", INSERT = "AviOk", REPLACE = "AviError" }
 local session_mode_groups = { code = "AviBold", plan = "AviPlan", ask = "AviInfo" }
 
-local pin_window, pin_buffer, update_pin
+local pin_window, pin_buffer, update_pin, update_toolbar
 local fade
 
 function M.setup(options)
   actions = options
   vim.api.nvim_create_autocmd({ "BufWinEnter", "WinResized", "VimResized", "WinClosed" }, {
     callback = function() vim.schedule(function() update_pin() end) end,
+  })
+  vim.api.nvim_create_autocmd("WinResized", {
+    callback = function() if active then update_toolbar(active) end end,
   })
   vim.api.nvim_create_autocmd("WinScrolled", { callback = function() if active then fade(active) end end })
 end
@@ -346,10 +349,9 @@ update_pin = function()
   local text = "📌 " .. vim.trim(item.text):gsub("%s*\n%s*", " ⏎ ")
   if not (pin_buffer and vim.api.nvim_buf_is_valid(pin_buffer)) then pin_buffer = vim.api.nvim_create_buf(false, true) end
   vim.api.nvim_buf_set_lines(pin_buffer, 0, -1, false, { text })
-  -- Over the first lines of the transcript window, under its header line.
   local corner = vim.fn.win_screenpos(transcript_window)
   local config = {
-    relative = "editor", row = corner[1] - 1 + (vim.wo[transcript_window].winbar ~= "" and 1 or 0), col = corner[2] - 1,
+    relative = "editor", row = corner[1] - 1, col = corner[2] - 1,
     width = vim.api.nvim_win_get_width(transcript_window), height = valid(pin_window) and vim.api.nvim_win_get_height(pin_window) or 1,
   }
   if valid(pin_window) then
@@ -372,59 +374,108 @@ end
 
 local function paint(group, text) return "%#" .. group .. "#" .. escape(text) .. "%*" end
 
-local function transcript_header(view, session, workspace, child)
-  local width = vim.api.nvim_win_get_width(transcript_window)
-  local function clip(text, limit)
-    return vim.fn.strchars(text) > limit and (vim.fn.strcharpart(text, 0, limit - 1) .. "…") or text
+local function clip(text, width)
+  if vim.fn.strdisplaywidth(text) <= width then return text end
+  local length = math.min(vim.fn.strchars(text), width)
+  local clipped = vim.fn.strcharpart(text, 0, length - 1) .. "…"
+  while vim.fn.strdisplaywidth(clipped) > width do
+    length = length - 1
+    clipped = vim.fn.strcharpart(text, 0, length - 1) .. "…"
   end
-  -- Where it runs, when that is not here.
+  return clipped
+end
+
+local function composer_status(session, workspace)
+  local request = session.requests and session.requests[1]
+  if request then
+    return paint("AviWarn", (request.kind == "approval" and "Approval needed" or request.kind == "plan" and "Plan review"
+      or "Question") .. " (<Leader>a)")
+  elseif session.agent == "active" then
+    return paint("AviInfo", "Working")
+  elseif workspace and workspace.status == "preparing" then
+    return paint("AviInfo", "Preparing")
+  end
+end
+
+local function composer_toolbar(view, session, workspace)
+  local width = vim.api.nvim_win_get_width(composer_window)
+  local parts, labels = {}, {}
+  local separator = paint("AviDim", " · ")
+  local function label(text, group, prefix, suffix)
+    prefix, suffix = prefix or "", suffix or ""
+    labels[#labels + 1] = {
+      text = text, group = group, index = #parts + 1, width = vim.fn.strdisplaywidth(text), prefix = prefix, suffix = suffix,
+    }
+    parts[#parts + 1] = prefix .. suffix
+  end
   local place, colour = remote.mark(session)
-  if place ~= "" then place = place .. " cloud" end
+  local cloud = place ~= "" and paint(colour, place .. " cloud") or ""
+  local child = delegate(view)
+  local status = composer_status(session, workspace)
   if child then
-    local owner = child.parent and client.transcripts[view.id].items[client.transcripts[view.id].index[child.parent]]
-    local parent = owner and agents.label(owner) or session.name
-    local prefix = width >= 56 and "  " .. clip(parent, math.floor(width / 4)) .. "  ›  " or "  ↳ "
-    local suffix = "  ·  " .. (agents.status[child.status] or "unknown") .. place .. "  ·  q parent"
-    local label = clip(agents.label(child), math.max(8, width - vim.fn.strdisplaywidth(prefix .. suffix) - 1))
-    return escape(prefix) .. "%#AviAccent#" .. escape(label) .. "%*" .. suffix
-  end
-  local parts = { "" }
-  local agent = session.provider
-  if session.model ~= "" then agent = agent .. " " .. session.model end
-  if session.effort ~= "" then agent = agent .. " " .. session.effort end
-  parts[#parts + 1] = agent
-  if workspace and workspace.branch then
-    local git = workspace.git or {}
-    local stats = (git.files or 0) > 0 and ("  +" .. git.added .. " −" .. git.deleted) or ""
-    parts[#parts + 1] = clip(workspace.branch, 28) .. stats
-  elseif view.draft and not view.draft.chat then
-    parts[#parts + 1] = view.draft.worktree and ("new worktree from " .. (view.draft.base or "the default branch"))
-      or "this checkout"
-  end
-  local used = percent(session)
-  local meter
-  if used then
-    local filled, empty = render.meter(used / 100, 5)
-    parts[#parts + 1] = "ctx " .. filled .. empty .. " " .. used .. "%"
-    meter = { index = #parts, text = "ctx " .. paint(used >= 90 and "AviError" or used >= 70 and "AviWarn" or "AviOk", filled)
-      .. paint("AviDim", empty) .. escape(" " .. used .. "%") }
-  end
-  if session.cost and session.cost > 0 then parts[#parts + 1] = string.format("$%.2f", session.cost) end
-  if session.delegates and #session.delegates > 0 then
-    local list = session.delegates
-    local summary = width < 54 and (#list .. (#list == 1 and " agent" or " agents")) or agents.summary(list)
-    table.insert(parts, 2, summary .. " (gA)")
-    if meter then meter.index = meter.index + 1 end
-    -- Keep the jump hint visible even when the branch and model are long.
-    while #parts > 2 and vim.fn.strdisplaywidth(table.concat(parts, "  ·  ")) + 16 > width do
-      table.remove(parts)
+    local data = client.transcripts[view.id]
+    local owner = child.parent and data.items[data.index[child.parent]]
+    local parent = owner and agents.label(owner) or session.name or ""
+    local prefix = width >= 56 and escape(clip(parent, math.floor(width / 4))) .. " › " or "↳ "
+    label(agents.label(child), "AviAccent", prefix, cloud)
+    parts[#parts + 1] = escape((agents.status[child.status] or "unknown") .. " · q parent")
+    parts[#parts + 1] = paint("AviWarn", "Reply to main")
+    if status then parts[#parts + 1] = status end
+  else
+    label(session.name or "", "AviTitle", nil, cloud)
+    -- An unset model uses the CLI's default.
+    parts[#parts + 1] = paint("AviAccent", session.provider)
+      .. paint("AviBold", " " .. (session.model ~= "" and session.model or "default model"))
+      .. paint("AviDim", session.effort ~= "" and (" " .. session.effort) or "")
+    if status then parts[#parts + 1] = status end
+    local used = percent(session)
+    if used then
+      local filled, empty = render.meter(used / 100, 5)
+      parts[#parts + 1] = "ctx " .. paint(used >= 90 and "AviError" or used >= 70 and "AviWarn" or "AviOk", filled)
+        .. paint("AviDim", empty) .. escape(" " .. used .. "%")
     end
+    if workspace and workspace.branch then
+      local git = workspace.git or {}
+      local stats = (git.files or 0) > 0 and (" +" .. git.added .. " −" .. git.deleted) or ""
+      label(workspace.branch, "AviDim", nil, escape(stats))
+    elseif view.draft and not view.draft.chat then
+      local checkout = view.draft.worktree and ("new worktree from " .. (view.draft.base or "the default branch")) or "this checkout"
+      label(checkout, "AviDim")
+    end
+    if session.delegates and #session.delegates > 0 then
+      local summary = agents.summary(session.delegates, math.floor(width / 6))
+      parts[#parts + 1] = paint("AviDim", summary .. " (gA)")
+    end
+    local mode = vim.api.nvim_get_current_win() == composer_window and vim.fn.mode() or "n"
+    local names = { i = "INSERT", R = "REPLACE", v = "VISUAL", V = "VISUAL LINE", ["\22"] = "VISUAL BLOCK" }
+    local mode_name = names[mode] or "NORMAL"
+    local function level(value) return paint(permission_groups[value] or "AviDim", permission_labels[value] or value) end
+    local permission = level(session.permission)
+    if session.next_permission then
+      permission = permission .. paint("AviDim", " → ") .. level(session.next_permission) .. paint("AviDim", " after this turn")
+    end
+    parts[#parts + 1] = paint(mode_groups[mode_name] or "AviAccent", mode_name) .. " "
+      .. paint(session_mode_groups[session.mode] or "AviBold", session.mode) .. " " .. permission
+    if session.cost and session.cost > 0 then parts[#parts + 1] = escape(string.format("$%.2f", session.cost)) end
   end
-  local room = width - vim.fn.strdisplaywidth(table.concat(parts, "  ·  ") .. place) - 4
-  parts[1] = view.draft and view.draft.name or clip(session.name or "", math.max(12, room))
-  for index, part in ipairs(parts) do parts[index] = meter and meter.index == index and meter.text or escape(part) end
-  if place ~= "" then parts[1] = parts[1] .. paint(colour, escape(place)) end
-  return "  " .. table.concat(parts, "  ·  ")
+  if #view.attachments > 0 then parts[#parts + 1] = paint("AviAccent", #view.attachments .. " attached") end
+  if session.queue and #session.queue > 0 then parts[#parts + 1] = paint("AviAccent", #session.queue .. " queued") end
+
+  -- Give the shorter labels their space first, then share the remaining room.
+  local fixed = vim.api.nvim_eval_statusline("  " .. table.concat(parts, separator), { use_winbar = true, maxwidth = width })
+  local room = width - fixed.width
+  table.sort(labels, function(a, b) return a.width < b.width end)
+  for index, item in ipairs(labels) do
+    local limit = math.max(8, math.floor(room / (#labels - index + 1)))
+    local text = clip(item.text, limit)
+    parts[item.index] = item.prefix .. paint(item.group, text) .. item.suffix
+    room = room - vim.fn.strdisplaywidth(text)
+  end
+  local send_hint = "Enter sends"
+  if not status and room >= vim.fn.strdisplaywidth(" · " .. send_hint) then
+    parts[#parts + 1] = paint("AviDim", send_hint)
+  end
+  return "  " .. table.concat(parts, separator) .. "%<"
 end
 
 -- The agent's guess at the next prompt, while nothing is typed.
@@ -444,57 +495,11 @@ local function update_placeholder(view)
   end
 end
 
-local function headers(view)
+update_toolbar = function(view)
   local session = session_of(view)
-  if not session then return end
-  local workspace = workspace_of(view)
-  local child = delegate(view)
-  if valid(transcript_window) and vim.api.nvim_win_get_buf(transcript_window) == view.transcript then
-    vim.wo[transcript_window].winbar = transcript_header(view, session, workspace, child)
-  end
-  if valid(composer_window) and vim.api.nvim_win_get_buf(composer_window) == view.composer then
-    update_placeholder(view)
-    local mode = vim.api.nvim_get_current_win() == composer_window and vim.fn.mode() or "n"
-    local names = { i = "INSERT", R = "REPLACE", v = "VISUAL", V = "VISUAL LINE", ["\22"] = "VISUAL BLOCK" }
-    local inserting = mode == "i" or mode == "R" or mode == "Rv"
-    -- Each part in a colour that says something: the editing mode, how much
-    -- the agent may do unasked (green to red), and whether it needs you.
-    local status
-    local request = session.requests and session.requests[1]
-    if request then
-      status = paint("AviWarn", (request.kind == "approval" and "Approval needed" or request.kind == "plan" and "Plan review"
-        or "Question") .. " (<Leader>a)")
-    elseif session.agent == "active" then
-      status = paint("AviInfo", "Working")
-    elseif workspace and workspace.status == "preparing" then
-      status = paint("AviInfo", "Preparing")
-    else
-      status = paint("AviDim", "Enter sends")
-    end
-    local function level(value) return paint(permission_groups[value] or "AviDim", permission_labels[value] or value) end
-    local permission = level(session.permission)
-    if session.next_permission then
-      permission = permission .. paint("AviDim", " → ") .. level(session.next_permission) .. paint("AviDim", " after this turn")
-    end
-    -- The agent, its model and effort; an unset one is the CLI's default.
-    local agent = paint("AviAccent", session.provider)
-      .. paint("AviBold", " " .. (session.model ~= "" and session.model or "default model"))
-      .. paint("AviDim", session.effort ~= "" and (" " .. session.effort) or "")
-    local mode_name = names[mode] or "NORMAL"
-    local parts = {
-      paint(mode_groups[mode_name] or "AviAccent", mode_name), paint(session_mode_groups[session.mode] or "AviBold", session.mode),
-      permission, agent, status,
-    }
-    if child then
-      local width = vim.api.nvim_win_get_width(composer_window)
-      local label = "Reply to main"
-      if width >= 58 then label = label .. " · " .. vim.fn.strcharpart(session.name, 0, math.floor(width / 3)) end
-      parts = { paint("AviWarn", label) .. "%<", status }
-    end
-    if #view.attachments > 0 then parts[#parts + 1] = paint("AviAccent", #view.attachments .. " attached") end
-    if session.queue and #session.queue > 0 then parts[#parts + 1] = paint("AviAccent", #session.queue .. " queued") end
-    vim.wo[composer_window].winbar = "  " .. table.concat(parts, paint("AviDim", "  ·  "))
-  end
+  if not session or not valid(composer_window) or vim.api.nvim_win_get_buf(composer_window) ~= view.composer then return end
+  update_placeholder(view)
+  vim.wo[composer_window].winbar = composer_toolbar(view, session, workspace_of(view))
 end
 
 -- Switch the transcript scope without reopening the chat, dropping the
@@ -514,7 +519,7 @@ function M.jump(id)
   view.places[view.agent or false] = not at_bottom(view) and vim.fn.winsaveview() or nil
   view.agent = id
   render_all(view)
-  headers(view)
+  update_toolbar(view)
   update_pin()
   local place = view.places[id or false]
   if place then vim.fn.winrestview(place) else scroll_to_bottom(view) end
@@ -542,7 +547,7 @@ local function report(_, err) notify_error(err) end
 local function update_session(view, fields)
   if view.draft then
     for key, value in pairs(fields) do view.draft[key] = value end
-    headers(view)
+    update_toolbar(view)
     return true
   end
   local ok = true -- as far as is known, when it is for a cloud machine
@@ -623,7 +628,7 @@ local function give_back(view, text, files)
   end
   view.attachments = vim.list_extend(vim.list_slice(files), view.attachments)
   if view.history[#view.history] == text then table.remove(view.history) end
-  if view == active then headers(view) end
+  if view == active then update_toolbar(view) end
 end
 
 local function draft_place(draft) return draft.directory .. "|" .. (draft.project or "") end
@@ -931,7 +936,7 @@ local function add_attachment(view, path, label)
   local directory = folder_here(view)
   local ok, err = attachments.add(view.attachments, path, directory, label)
   if not ok then vim.notify(err, vim.log.levels.WARN) end
-  headers(view)
+  update_toolbar(view)
 end
 
 local function attach_file(view)
@@ -948,7 +953,7 @@ local function remove_attachment(view)
     format = function(file) return file.label .. "  " .. file.path end,
     on_choice = function(choice)
       view.attachments = vim.tbl_filter(function(file) return file ~= choice end, view.attachments)
-      headers(view)
+      update_toolbar(view)
     end,
   })
 end
@@ -1247,9 +1252,9 @@ local function create(key, draft)
   if draft then
     cmap("n", "<leader>w", function()
       draft.worktree = not draft.worktree
-      headers(view)
+      update_toolbar(view)
     end, "Toggle worktree")
-    cmap("n", "<leader>b", function() actions.choose_base(draft, function() headers(view) end) end, "Base branch")
+    cmap("n", "<leader>b", function() actions.choose_base(draft, function() update_toolbar(view) end) end, "Base branch")
   end
   vim.api.nvim_buf_create_user_command(view.composer, "AviAttach", function(args)
     if args.args == "" then attach_file(view) else add_attachment(view, args.args) end
@@ -1258,7 +1263,7 @@ local function create(key, draft)
   vim.api.nvim_create_autocmd("CursorMoved", { buffer = view.transcript, callback = function() fade(view) end })
   vim.api.nvim_create_autocmd({ "ModeChanged", "WinEnter", "BufEnter", "BufLeave" }, {
     buffer = view.composer,
-    callback = function() vim.schedule(function() if active == view then headers(view) end end) end,
+    callback = function() vim.schedule(function() if active == view then update_toolbar(view) end end) end,
   })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
     buffer = view.composer,
@@ -1311,6 +1316,7 @@ local function show(view, window)
   local unread = session and session.unread -- opening it marks it read
   vim.api.nvim_set_current_win(window)
   vim.api.nvim_win_set_buf(window, view.transcript)
+  vim.wo[window].winbar = ""
   vim.wo[window].wrap, vim.wo[window].linebreak, vim.wo[window].breakindent = true, true, true
   vim.wo[window].number, vim.wo[window].signcolumn = false, "no"
   vim.wo[window].conceallevel = 0
@@ -1329,7 +1335,7 @@ local function show(view, window)
   end
   render_all(view)
   scroll_to_bottom(view)
-  headers(view)
+  update_toolbar(view)
   resize_composer(view)
   update_pin()
   if unread then show_answer(view) end
@@ -1385,7 +1391,8 @@ end
 function M.restore()
   if active and valid(transcript_window) then
     vim.api.nvim_win_set_buf(transcript_window, active.transcript)
-    headers(active)
+    vim.wo[transcript_window].winbar = ""
+    update_toolbar(active)
     scroll_to_bottom(active)
   end
 end
@@ -1394,7 +1401,7 @@ function M.on_transcript(id, changed)
   local view = views[id]
   if not view or view ~= active then return end
   if changed then update(view, changed) else render_all(view) end
-  if view.agent then headers(view) end
+  if view.agent then update_toolbar(view) end
   update_pin()
 end
 
@@ -1411,7 +1418,7 @@ function M.on_state()
   local follow = at_bottom(view)
   render_footer(view)
   if follow then scroll_to_bottom(view) end
-  headers(view)
+  update_toolbar(view)
   -- A turn has ended when there is a new answer. Its text can still be on its
   -- way in this same poll, so look once that is done.
   vim.schedule(function()

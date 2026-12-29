@@ -224,8 +224,8 @@ background, so they stand apart from the agent's replies.
 The transcript shows your prompts, the agent's replies and one line per tool
 call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`). What is
 running right now moves; while the agent waits for you, nothing does. The
-header's `ctx` bar shows how full the context is, yellow from 70% and red
-from 90%.
+toolbar above the input shows the session, model, branch, and context usage.
+The `ctx` meter turns yellow at 70% and red at 90%.
 
 When a turn ends, a green `✦ Answer` divider marks where to start reading, and
 everything above it is faded. Move the cursor above the divider to bring it
@@ -302,7 +302,7 @@ you accept it with `Tab` and press `Enter`. There is not always one: Claude Code
 skips it in plan mode and, usually, after a session's first turn. Each guess
 is one short request to the session's model that reuses the conversation's
 prompt cache; it counts towards your plan or API usage, but not in the cost
-shown in the header. Set `suggestions` to `false` to turn them off. Gemini
+shown in the toolbar. Set `suggestions` to `false` to turn them off. Gemini
 sessions have none.
 
 **Permissions.** `ask first` asks before edits and commands, `auto-edit`
