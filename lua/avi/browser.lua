@@ -50,7 +50,16 @@ end
 function M.forget(name)
   local profile = vim.env.HOME .. "/.kittybrowser/profiles/" .. name
   if not vim.uv.fs_stat(profile) then return end
-  local function remove() vim.fn.delete(profile, "rf") end
+  -- Chrome outlives kb's answer by a moment and writes its profile on the way
+  -- out, so the folder is removed only once no process uses it (or after 10 s).
+  local tries = 0
+  local function remove()
+    util.exec({ "pgrep", "-f", "--", "--user-data-dir=" .. profile .. "( |$)" }, {}, vim.schedule_wrap(function(found)
+      tries = tries + 1
+      if found.ok and tries < 40 then return vim.defer_fn(remove, 250) end
+      vim.fn.delete(profile, "rf")
+    end))
+  end
   if not M.available() then return remove() end
   util.exec({ kb(), "ctl", "-i", name, "quit" }, {}, vim.schedule_wrap(remove))
 end

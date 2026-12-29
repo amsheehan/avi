@@ -68,6 +68,18 @@ function T.forget_stops_the_browser_and_removes_its_logins()
   t.match("ctl %-i avi%-finch quit", t.read(dir .. "/kb.log"))
 end
 
+function T.forget_waits_for_the_browser_to_finish_writing()
+  local dir = setup()
+  vim.env.FAKE_KB_SLOW_QUIT = "1"
+  t.defer(function() vim.env.FAKE_KB_SLOW_QUIT = nil end)
+  local profile = vim.env.HOME .. "/.kittybrowser/profiles/avi-finch"
+  vim.fn.mkdir(profile, "p")
+  t.write(dir .. "/running-avi-finch", "")
+  browser.forget("avi-finch")
+  vim.wait(2000)
+  t.eq(nil, vim.uv.fs_stat(profile), "what the browser wrote while quitting is gone too")
+end
+
 function T.forget_does_nothing_without_a_profile()
   local dir = setup()
   browser.forget("avi-finch")
