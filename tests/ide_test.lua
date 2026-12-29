@@ -1958,6 +1958,52 @@ function T.closing_the_terminal_during_the_first_switch_leaves_no_ide()
   ends(editor, "the IDE")
 end
 
+-- On a busy machine it can miss avi's first question, and nobody would stop it later.
+function T.an_ide_no_screen_ever_showed_is_stopped_although_it_answers_late()
+  local ui = helpers.avi()
+  ui.lua([[
+    require("avi.ui.dither").cover = function(done)
+      local ide = require("avi.ide")
+      local call = ide.call
+      ide.call = function() ide.call = call end
+      _G.covering = true
+      vim.defer_fn(done, 1000)
+    end
+  ]])
+  ui.keys("Space", ";")
+  t.wait(function() return ui.lua("return _G.covering") == true end)
+  local avi, editor = pid(ui), t.ok(helpers.pids(ide.address(ui.repo))[1])
+  ui.close()
+  ends(avi, "avi", 10000)
+  ends(editor, "the IDE")
+end
+
+-- Another terminal shows it right after avi has asked whether any ever did.
+function T.an_ide_that_another_screen_takes_during_a_switch_is_not_stopped()
+  helpers.isolate()
+  local ui = helpers.avi()
+  local said = listen(ui)
+  local address = helpers.start(ui.repo, { ui = "/nonexistent", tui = vim.fn.getpid(), animations = false })
+  local editor = helpers.pids(address)[1]
+  ui.lua([[
+    local ide = require("avi.ide")
+    local call = ide.call
+    ide.call = function(...)
+      ide.call = call
+      local reply = call(...)
+      _G.asked = true
+      vim.wait(10000, function() return _G.go end)
+      return reply
+    end
+  ]])
+  ui.keys("Space", ";")
+  t.wait(function() return ui.lua("return _G.asked") == true end)
+  helpers.attach(address)
+  ui.lua("_G.go = true")
+  stays(ui, said, "is on another screen.")
+  t.ok(not ended(editor), "the IDE ended")
+end
+
 -- :restart! gives avi another parent process, on the same terminal.
 function T.a_restarted_avi_still_knows_its_terminal()
   local ui = helpers.avi()

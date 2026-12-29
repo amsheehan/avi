@@ -217,8 +217,8 @@ local function prepare_ide(directory, arrival)
   local address, err = ide.address(directory)
   if not address then return nil, err end
   -- One that no screen ever showed still waits to start up, and would do so
-  -- with what it was told then. There is no work in it to lose.
-  if never_shown(address) then ide.stop(address) end
+  -- with what it was told then. A screen can take it before it is stopped.
+  if never_shown(address) then ide.stop(address, {}, arrival.ui) end
   local running
   address, err, running = ide.start(directory, arrival)
   if not address then return nil, err end
@@ -315,14 +315,20 @@ function M.ide(options)
   end)
 end
 
+local lost = 0 -- how often M._screen_lost has tried to stop the IDEs
+
 -- The terminal is gone, so nobody can come back to this avi. Its IDEs notice that
--- too and decide for themselves (see ide_glue.lua): only they can look for unsaved
--- edits and quit in one step. One that no screen ever showed cannot do so yet.
+-- too, but one that no screen ever showed cannot yet. So stop them all: one that is
+-- on a screen, has unsaved edits or belongs to another avi refuses.
 function M._screen_lost()
   if starting then return end -- called again in 2 s, when it can be stopped too
+  lost = lost + 1
+  local silent = false
   for _, address in pairs(ides) do
-    if never_shown(address) then ide.stop(address) end
+    local _, why = ide.stop(address, {}, own_address())
+    silent = silent or why == "silent"
   end
+  if silent and lost < 5 then return end -- it can be busy, or hang for good
   vim.cmd.qall({ bang = true })
 end
 
