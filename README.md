@@ -328,7 +328,8 @@ always.
 Quitting avi with `q` stops the IDEs you switched to, and archiving or deleting a
 workspace stops its IDE. When files in them are unsaved, avi shows them first, in
 a pane like the Changes pane: the files of each IDE on the left, and on the right
-what saving the selected one would change on disk.
+what saving the selected one would change on disk. Archiving and deleting ask their
+usual question first; the IDE is not touched before you have answered both.
 
 | Key | Action |
 | --- | --- |

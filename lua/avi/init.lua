@@ -753,9 +753,9 @@ local function archive(delete)
   local directories = {}
   -- An archived one has let go of its directory, which others may be using.
   if workspace.dir and not workspace.archived_at then directories[workspace.dir] = ide.address(workspace.dir) end
-  review(directories, verb .. " " .. name, false, function(unanswered)
-    local params = { workspace = workspace.id, abandon_ide = unanswered }
-    picker.confirm(verb .. " " .. name .. explain, function()
+  picker.confirm(verb .. " " .. name .. explain, function()
+    review(directories, verb .. " " .. name, false, function(unanswered)
+      local params = { workspace = workspace.id, abandon_ide = unanswered }
       local result, err, details = client.call(method, params)
       if result == nil and details and details.dirty then
         return picker.confirm("The worktree has uncommitted changes. Discard them?", function()

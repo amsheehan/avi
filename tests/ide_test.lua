@@ -2172,6 +2172,10 @@ local function archived(ui, id)
   ]], id)
 end
 
+local function gone(ui, text)
+  t.wait(function() return not ui.screen():find(text, 1, true) end, 3000, "still on screen: " .. text)
+end
+
 function T.archiving_a_workspace_asks_about_its_unsaved_files_and_stops_its_ide()
   local ui = helpers.avi()
   local one, server = workspace_with_ide(ui)
@@ -2180,21 +2184,50 @@ function T.archiving_a_workspace_asks_about_its_unsaved_files_and_stops_its_ide(
   to_avi(ui)
   point_at(ui, one.id)
   local name = ui.lua("return require('avi.client').state.workspaces[...].name", one.id)
-
   ui.keys("A")
-  on_screen(ui, "Archive " .. name, "README.md", "- hello", "+ edited")
-  ui.keys("q")
-  t.wait(function() return not pane(ui) end, 3000, "the pane is still open")
-  t.ok(not ended(editor) and not archived(ui, one.id))
-  still_unsaved(server)
-
-  ui.keys("A")
-  on_screen(ui, "+ edited")
-  ui.keys("x")
   on_screen(ui, "and remove its worktree?")
-  ends(editor, "the IDE")
   ui.keys("y")
+  on_screen(ui, "Archive " .. name, "README.md", "- hello", "+ edited")
+  ui.keys("x")
+  ends(editor, "the IDE")
   t.wait(function() return archived(ui, one.id) end, 5000, "not archived\n" .. ui.screen())
+end
+
+function T.nothing_happens_to_the_ide_before_both_answers()
+  local ui = helpers.avi()
+  local one, server = workspace_with_ide(ui)
+  local editor = pid(server)
+  to_avi(ui)
+  local questions = { A = "and remove its worktree?", D = "and its conversation?" }
+  local function answer(key, reply)
+    point_at(ui, one.id)
+    ui.keys(key)
+    on_screen(ui, questions[key])
+    ui.keys(reply)
+    gone(ui, questions[key])
+  end
+  local function untouched()
+    t.ok(not vim.wait(1000, function() return ended(editor) end), "the IDE ended")
+    t.eq(false, archived(ui, one.id))
+  end
+  for key in pairs(questions) do -- with nothing unsaved there is no pane to stop at
+    answer(key, "n")
+    untouched()
+  end
+  change(server, "README.md", "edited")
+  for key in pairs(questions) do
+    answer(key, "n")
+    untouched()
+    t.eq(false, pane(ui))
+    still_unsaved(server)
+    answer(key, "y")
+    on_screen(ui, "+ edited")
+    ui.keys("q")
+    t.wait(function() return not pane(ui) end, 3000, "the pane is still open")
+    untouched()
+    still_unsaved(server)
+  end
+  t.eq("hello\n", t.read(one.dir .. "/README.md"))
 end
 
 function T.deleting_a_workspace_asks_about_its_unsaved_files_too()
@@ -2204,13 +2237,13 @@ function T.deleting_a_workspace_asks_about_its_unsaved_files_too()
   to_avi(ui)
   point_at(ui, one.id)
   ui.keys("D")
+  on_screen(ui, "and its conversation?")
+  ui.keys("y")
   on_screen(ui, "Delete ", "+ edited")
   -- Saved, they are changes in the worktree, which avi asks about as always.
   ui.keys("s")
-  on_screen(ui, "and its conversation?")
-  t.eq("edited\n", t.read(one.dir .. "/README.md"))
-  ui.keys("y")
   on_screen(ui, "uncommitted changes")
+  t.eq("edited\n", t.read(one.dir .. "/README.md"))
 end
 
 -- Whoever saw that it does not answer may still go on.
@@ -2223,10 +2256,10 @@ function T.a_workspace_whose_ide_does_not_answer_can_be_archived()
   t.defer(function() vim.uv.kill(editor, "sigcont") end)
   vim.uv.kill(editor, "sigstop")
   ui.keys("A")
-  on_screen(ui, "not answering")
-  ui.keys("x")
   on_screen(ui, "and remove its worktree?")
   ui.keys("y")
+  on_screen(ui, "not answering")
+  ui.keys("x")
   t.wait(function() return archived(ui, one.id) end, 10000, "not archived\n" .. ui.screen())
   t.ok(not ended(editor))
 end
@@ -2258,6 +2291,8 @@ function T.a_workspace_whose_ide_is_on_another_screen_is_not_archived()
   local said = listen(second)
   point_at(second, one.id)
   second.keys("A")
+  on_screen(second, "and remove its worktree?")
+  second.keys("y")
   t.wait(function() return said() ~= "" end, 5000, "nothing was said")
   t.eq("The IDE for " .. vim.fs.basename(one.dir) .. " is on another screen.", said())
   t.eq("", second.lua("return vim.api.nvim_win_get_config(0).relative"), "it asks nothing")
