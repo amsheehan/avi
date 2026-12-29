@@ -85,8 +85,17 @@ function M.copy_ignored(repository, path, patterns)
   return copied
 end
 
+-- Where an existing branch can be checked out from: "local", "origin" or nil.
+function M.find_branch(repository, branch)
+  if git.ref_exists(repository, "refs/heads/" .. branch) then return "local" end
+  if git.ref_exists(repository, "refs/remotes/origin/" .. branch) then return "origin" end
+end
+
 -- Create a worktree for `slug` on branch avi/<slug>, started from the newest
--- version of the base branch. Returns { path, branch, base, base_ref, warning }.
+-- version of the base branch; or on the existing `branch`, or detached at the
+-- commit `detach`. `hooks = false` skips git hooks: the user's own post-checkout
+-- hook may well run something from the code being checked out, as an install does.
+-- Returns { path, branch, base, base_ref, warning, copied }.
 function M.create(options)
   local repository = options.repository
   local warning
@@ -96,17 +105,26 @@ function M.create(options)
   end
   local base_ref, base = git.resolve_base(repository, options.base)
   local path = util.mkdir(M.root(repository)) .. "/" .. options.slug
-  local branch = "avi/" .. options.slug
+  local branch = options.branch or (not options.detach and "avi/" .. options.slug) or nil
   if vim.uv.fs_stat(path) then return nil, "Worktree directory already exists: " .. path end
-  if git.run(repository, { "rev-parse", "--verify", "--quiet", "refs/heads/avi" }).ok then
+  local existing = options.branch or options.detach
+  if not existing and git.run(repository, { "rev-parse", "--verify", "--quiet", "refs/heads/avi" }).ok then
     return nil, "This repository has a branch named `avi`, which blocks avi's own avi/<name> branches. Rename it first."
   end
-  local result
-  if not base_ref then
-    result = git.run(repository, { "worktree", "add", "--orphan", "-b", branch, path }, { timeout = 600000 })
+  local args = options.hooks == false and { "-c", "core.hooksPath=/dev/null" } or {}
+  vim.list_extend(args, { "worktree", "add" })
+  if options.detach then
+    vim.list_extend(args, { "--detach", path, options.detach })
+  elseif options.branch then
+    local place = M.find_branch(repository, branch)
+    if not place then return nil, "The branch " .. branch .. " no longer exists." end
+    vim.list_extend(args, place == "local" and { path, branch } or { "--track", "-b", branch, path, "origin/" .. branch })
+  elseif not base_ref then
+    vim.list_extend(args, { "--orphan", "-b", branch, path })
   else
-    result = git.run(repository, { "worktree", "add", "--no-track", "-b", branch, path, base_ref }, { timeout = 600000 })
+    vim.list_extend(args, { "--no-track", "-b", branch, path, base_ref })
   end
+  local result = git.run(repository, args, { timeout = 600000 })
   if not result.ok then return nil, git.error(result) end
   local copied = M.copy_ignored(repository, path, options.copy)
   return { path = path, branch = branch, base = base, base_ref = base_ref, warning = warning, copied = copied }
