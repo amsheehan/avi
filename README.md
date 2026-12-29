@@ -354,9 +354,16 @@ merged pull request does not archive a workspace whose IDE has unsaved files. A
 workspace without a worktree of its own uses the main checkout's IDE, which
 archiving or deleting it leaves alone.
 
+On a machine with no Neovim configuration (no `init.lua` or `init.vim` in
+`~/.config/nvim`), avi asks the first time whether to set up
+[LazyVim](https://www.lazyvim.org) there. `y` fetches its official starter with
+Git and then opens the IDE, where LazyVim installs its plugins; from then on the
+configuration is yours to change. `n` writes nothing and stays in avi, which asks
+again the next time. avi never writes into a directory that has anything in it.
+
 The IDE is your own Neovim configuration, with your plugins, keys and colours.
 avi adds only the `<Leader>;` key, the transition and the note about what needs
-you, and writes nothing into your configuration. `"animations": false` switches without the transition.
+you, and writes nothing into a configuration you have. `"animations": false` switches without the transition.
 
 ## The floating terminal
 

@@ -37,6 +37,7 @@ local shown -- the address of that IDE
 local ides = {} -- directory -> address of every IDE this run has switched to
 local tui -- the process id of the terminal's client
 local starting = false -- an IDE is, and is not in `ides` yet
+local setting_up = false -- LazyVim is being fetched
 
 local function valid(window)
   return window and vim.api.nvim_win_is_valid(window)
@@ -249,16 +250,9 @@ local function tell_ide()
   end)
 end
 
--- Switch the screen to the user's own Neovim in the directory they are pointing
--- at, or in options.directory, and there to options.file at options.line.
-function M.ide(options)
-  options = options or {}
-  if hidden or vim.api.nvim_win_get_config(0).relative ~= "" then return end -- another popup
-  local directory, err = options.directory, nil
-  if not directory then directory, err = ide_directory() end
-  if not directory then return report(err) end
-  local own, address
-  own, err = own_address()
+local function switch(directory, options)
+  local address
+  local own, err = own_address()
   if not own then return report(err) end
   -- Connecting would stop this Neovim otherwise. Before the IDE starts, as from
   -- then on a closed terminal must leave this Neovim running to stop it.
@@ -281,6 +275,42 @@ function M.ide(options)
     unseen.release()
     dither.uncover()
     report(connect_err:match("E%d+: .*") or connect_err) -- without the place in this file
+  end)
+end
+
+-- Give the user LazyVim, and then `proceed`.
+local function set_up_lazyvim(proceed)
+  if setting_up then return end -- the question can be open twice when keys come fast
+  setting_up = true
+  vim.notify("Setting up LazyVim…")
+  ide.install_starter(function(ok, err)
+    local function finish()
+      -- A message that came meanwhile waits for Enter. Neovim crashes when it still
+      -- does as the screen comes back (see unseen.lua), so let it be read first.
+      if vim.api.nvim_get_mode().mode:find("^r") then return vim.defer_fn(finish, 100) end
+      setting_up = false
+      if ok then proceed() else report("LazyVim was not set up: " .. err) end
+    end
+    finish()
+  end)
+end
+
+-- Switch the screen to the user's own Neovim in the directory they are pointing
+-- at, or in options.directory, and there to options.file at options.line. Without a
+-- Neovim configuration, offer LazyVim first.
+function M.ide(options)
+  options = options or {}
+  if hidden or vim.api.nvim_win_get_config(0).relative ~= "" then return end -- another popup
+  if setting_up then return vim.notify("LazyVim is still being set up.") end
+  local directory, err = options.directory, nil
+  if not directory then directory, err = ide_directory() end
+  if not directory then return report(err) end
+  -- An IDE that is running has loaded its configuration, and can hold unsaved work.
+  local address = ide.address(directory)
+  if ide.configured() or (address and ide.running(address)) then return switch(directory, options) end
+  picker.confirm("No Neovim configuration found. Set up LazyVim in "
+    .. vim.fn.fnamemodify(vim.fn.stdpath("config"), ":~") .. "?", function()
+    set_up_lazyvim(function() switch(directory, options) end)
   end)
 end
 

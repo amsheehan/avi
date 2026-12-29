@@ -2,6 +2,7 @@
 -- that avi starts, asks questions and stops over its socket. Used by both the
 -- UI and the background process.
 local ffi = require("ffi")
+local git = require("avi.git")
 local util = require("avi.util")
 local M = {}
 
@@ -95,6 +96,42 @@ local function launch(address, directory, args)
   -- there is no work to lose.
   if handle then handle:kill("sigkill") end
   return nil, "The IDE did not start."
+end
+
+-- Whether the user has a Neovim configuration, whatever is in it.
+function M.configured()
+  local directory = vim.fn.stdpath("config")
+  return vim.uv.fs_stat(directory .. "/init.lua") ~= nil or vim.uv.fs_stat(directory .. "/init.vim") ~= nil
+end
+
+-- Make LazyVim's starter the user's configuration, unless something is there already.
+-- Calls callback(true), or callback(false, why).
+function M.install_starter(callback)
+  local config = vim.fn.stdpath("config")
+  local target = vim.uv.fs_realpath(config) or config -- it can be a link to an empty directory
+  if vim.fs.dir(target)() then return callback(false, vim.fn.fnamemodify(config, ":~") .. " is not empty.") end
+  -- Fetched beside its place and then moved there in one step, which the system refuses
+  -- when anything has appeared in it. So a fetch that fails leaves nothing half-written,
+  -- and what gets deleted is only ever avi's own.
+  pcall(util.mkdir, vim.fs.dirname(target)) -- when it cannot, the next line says why
+  local temporary, err = vim.uv.fs_mkdtemp(target .. ".avi-XXXXXX")
+  if not temporary then return callback(false, err) end
+  local function clean() vim.fn.delete(temporary, "rf") end
+  local quitting = vim.api.nvim_create_autocmd("VimLeavePre", { callback = clean })
+  local starter = temporary .. "/starter"
+  local address = vim.env.AVI_IDE_STARTER or "https://github.com/LazyVim/starter"
+  util.exec({ "git", "clone", "--depth", "1", address, starter }, { env = git.env, timeout = 120000 }, function(result)
+    local moved
+    if result.ok then
+      vim.fn.delete(starter .. "/.git", "rf")
+      moved, err = vim.uv.fs_rename(starter, target)
+    else
+      err = git.error(result)
+    end
+    clean()
+    vim.api.nvim_del_autocmd(quitting)
+    if moved then callback(true) else callback(false, err) end
+  end)
 end
 
 -- Start the IDE for a directory, or find the one it has. `arrival` becomes

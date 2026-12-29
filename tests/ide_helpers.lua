@@ -12,10 +12,11 @@ local function setenv(name, value)
 end
 M.setenv = setenv
 
--- A temporary XDG_CONFIG_HOME whose Neovim configuration is `init_lua`, or
--- which has none when that is false.
-function M.config(init_lua)
-  local home = t.tmp()
+-- A temporary XDG_CONFIG_HOME, or the one given, whose Neovim configuration is
+-- `init_lua`, or which has none when that is false.
+function M.config(init_lua, home)
+  home = home or t.tmp()
+  vim.fn.mkdir(home, "p")
   if init_lua ~= false then t.write(home .. "/nvim/init.lua", init_lua or 'vim.g.mapleader = " "') end
   return home
 end
@@ -97,13 +98,16 @@ local avis = 0
 
 -- A real avi on a real terminal, which :connect needs. Options: `repo`;
 -- `settings`, avi's own configuration; `config`, the IDE's init.lua, or false
--- for none; `headless`, to start it without a screen and then attach one.
+-- for none; `starter`, the address of what avi installs then; `headless`, to
+-- start it without a screen and then attach one.
 function M.avi(options)
   options = options or {}
   avis = avis + 1
   local name = "avi-" .. avis
   local address = t.tmp() .. "/ui.sock"
-  local ui = { repo = options.repo or t.repo() }
+  local home = t.tmp()
+  local config_home = M.config(options.config, home .. "/.config")
+  local ui = { repo = options.repo or t.repo(), config = config_home .. "/nvim" }
   t.write(vim.env.AVI_CONFIG, vim.json.encode(vim.tbl_extend("force",
     { dev_autostart = false, notify = false }, options.settings or {})))
 
@@ -111,8 +115,9 @@ function M.avi(options)
     AVI_INPROCESS = "1", AVI_WORKSPACE = ui.repo, AVI_ROOT = vim.env.AVI_ROOT,
     AVI_STATE_DIR = vim.env.AVI_STATE_DIR, AVI_CONFIG = vim.env.AVI_CONFIG,
     AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude", AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex",
-    FAKE_CLAUDE_DIR = t.tmp(), AVI_SOCKET = tmux_socket .. "-avi", SHELL = "/bin/sh", HOME = t.tmp(),
-    XDG_CONFIG_HOME = M.config(options.config),
+    FAKE_CLAUDE_DIR = t.tmp(), AVI_SOCKET = tmux_socket .. "-avi", SHELL = "/bin/sh", HOME = home,
+    XDG_CONFIG_HOME = config_home,
+    AVI_IDE_STARTER = options.starter or t.tmp() .. "/none", -- never the real one, which is on the network
     XDG_DATA_HOME = t.tmp(), XDG_STATE_HOME = t.tmp(), XDG_CACHE_HOME = t.tmp(),
   }
   local command = { "/usr/bin/env" }

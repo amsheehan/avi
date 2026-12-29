@@ -494,13 +494,18 @@ local function listen(server)
   return function() return table.concat(server.lua("return _G.said"), "\n") end
 end
 
--- A key press that must leave avi on screen, with a message.
-local function refused(ui, said, message)
-  ui.keys("Space", ";")
+-- What was asked for has failed: avi is still on screen, with a message.
+local function stays(ui, said, message)
   t.wait(function() return said():find(message, 1, true) end, 5000, "avi never said: " .. message)
   t.wait(function() return not ui.lua("return require('avi.ui.dither').covered()") end, 3000, "avi stayed covered")
   t.eq("avi", ui.on())
   t.eq(false, ui.lua("return require('avi')._hidden()"))
+end
+
+-- A key press that must leave avi on screen, with a message.
+local function refused(ui, said, message)
+  ui.keys("Space", ";")
+  stays(ui, said, message)
 end
 
 -- A workspace of its own, with the sidebar cursor on it.
@@ -2643,6 +2648,273 @@ function T.the_open_session_stays_unread_and_notifies_while_hidden()
   t.eq(expected, ran())
   to_avi(ui)
   t.wait(function() return not get(ui, id).unread end, 3000, "it is on screen again, and still unread")
+end
+
+-- Without a Neovim configuration --------------------------------------------------
+
+local question = "No Neovim configuration found. Set up LazyVim in"
+
+local function starter() return t.repo({ ["init.lua"] = "vim.g.mapleader = ' '\nvim.g.from_starter = true\n" }) end
+
+local function asked(ui)
+  t.wait(function() return ui.screen():find(question, 1, true) end, 5000, "avi did not ask\n" .. ui.screen())
+end
+
+-- Everything next to the configuration directory, and it.
+local function config_home(ui) return vim.fn.readdir(vim.fs.dirname(ui.config)) end
+
+local function answer_no(ui)
+  ui.keys("n")
+  t.wait(function() return not ui.screen():find(question, 1, true) end, 3000, "the question stayed\n" .. ui.screen())
+  t.ok(not vim.wait(500, function() return ui.on() ~= "avi" end), "avi stays on screen")
+  t.eq({}, config_home(ui), "written after a no")
+end
+
+-- Make fetching the starter wait until the test calls what this returns, and count.
+local function slow_fetch(ui)
+  ui.lua([[
+    local util = require("avi.util")
+    local exec = util.exec
+    _G.fetches = 0
+    util.exec = function(argv, options, callback)
+      if argv[2] ~= "clone" then return exec(argv, options, callback) end
+      _G.fetches = _G.fetches + 1
+      _G.fetch = function() exec(argv, options, callback) end
+    end
+  ]])
+  local function count() return ui.lua("return _G.fetches") end
+  return function() ui.lua("_G.fetch()") end, count
+end
+
+function T.with_no_configuration_avi_offers_lazyvim_and_no_writes_nothing()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  ui.keys("Space", ";")
+  asked(ui)
+  answer_no(ui)
+  t.eq(nil, vim.uv.fs_stat(ui.config))
+  t.eq({}, helpers.pids(ide.address(ui.repo)), "an IDE was started")
+end
+
+function T.saying_yes_installs_the_starter_and_opens_the_ide()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  vim.fn.delete(vim.fs.dirname(ui.config), "d") -- a new machine has no ~/.config either
+  ui.keys("Space", ";")
+  asked(ui)
+  ui.keys("y")
+  local server = ide_shown(ui)
+  t.eq(true, server.lua("return vim.g.from_starter"))
+  t.eq(ui.config .. "/init.lua", server.lua("return vim.env.MYVIMRC"))
+  t.eq({ "README.md", "init.lua" }, vim.fn.readdir(ui.config), "the starter, without its .git")
+  t.eq({ "nvim" }, config_home(ui), "nothing is left beside it")
+  -- It is a configuration like any other from now on.
+  to_avi(ui)
+  to_ide(ui)
+end
+
+function T.an_existing_configuration_is_used_as_it_is()
+  local ui = helpers.avi({ config = "vim.g.mapleader = ' '\nvim.g.mine = 1\n", starter = starter() })
+  t.eq(1, to_ide(ui).lua("return vim.g.mine"))
+  t.eq({ "init.lua" }, vim.fn.readdir(ui.config))
+end
+
+function T.a_configuration_in_vimscript_is_used_as_it_is()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  t.write(ui.config .. "/init.vim", "let mapleader = ' '\nlet g:mine = 1\n")
+  t.eq(1, to_ide(ui).lua("return vim.g.mine"))
+  t.eq({ "init.vim" }, vim.fn.readdir(ui.config))
+end
+
+function T.a_directory_that_is_not_empty_is_never_overwritten()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  t.write(ui.config .. "/notes.txt", "mine\n")
+  local said = listen(ui)
+  ui.keys("Space", ";")
+  asked(ui)
+  ui.keys("y")
+  stays(ui, said, "is not empty")
+  t.eq("mine\n", t.read(ui.config .. "/notes.txt"))
+  t.eq({ "notes.txt" }, vim.fn.readdir(ui.config))
+  t.eq({ "nvim" }, config_home(ui))
+end
+
+function T.an_empty_directory_is_filled_also_behind_a_link()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  local real = t.tmp() .. "/dotfiles"
+  vim.fn.mkdir(real)
+  assert(vim.uv.fs_symlink(real, ui.config))
+  ui.keys("Space", ";")
+  asked(ui)
+  ui.keys("y")
+  t.eq(true, ide_shown(ui).lua("return vim.g.from_starter"))
+  t.eq({ "README.md", "init.lua" }, vim.fn.readdir(real))
+  t.eq("link", vim.uv.fs_lstat(ui.config).type)
+end
+
+function T.a_starter_that_cannot_be_fetched_leaves_nothing_behind()
+  local ui = helpers.avi({ config = false })
+  local said = listen(ui)
+  local function try()
+    ui.lua("_G.said = {}")
+    ui.keys("Space", ";")
+    asked(ui)
+    ui.keys("y")
+  end
+  try()
+  stays(ui, said, "does not exist")
+  t.eq({}, config_home(ui))
+  -- A directory that was there stays.
+  vim.fn.mkdir(ui.config)
+  try()
+  stays(ui, said, "does not exist")
+  t.eq({ "nvim" }, config_home(ui))
+  t.eq({}, vim.fn.readdir(ui.config))
+  -- And the next attempt is not refused.
+  ui.lua("vim.env.AVI_IDE_STARTER = ...", starter())
+  try()
+  t.eq(true, ide_shown(ui).lua("return vim.g.from_starter"))
+end
+
+-- What appears in the directory while the starter is fetched is not avi's to delete.
+function T.a_configuration_that_appears_during_the_fetch_is_kept()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  local fetch, count = slow_fetch(ui)
+  local said = listen(ui)
+  ui.keys("Space", ";")
+  asked(ui)
+  ui.keys("y")
+  t.wait(function() return count() == 1 end)
+  t.write(ui.config .. "/init.lua", "vim.g.mapleader = ' '\nvim.g.mine = 1\n")
+  fetch()
+  stays(ui, said, "LazyVim was not set up")
+  t.eq({ "init.lua" }, vim.fn.readdir(ui.config))
+  t.eq({ "nvim" }, config_home(ui))
+  t.eq(1, to_ide(ui).lua("return vim.g.mine"))
+end
+
+function T.the_starter_is_fetched_only_once_at_a_time()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  local fetch, count = slow_fetch(ui)
+  ui.keys("Space", ";")
+  asked(ui)
+  -- So fast that the second question opens before the first answer is acted on.
+  ui.keys("y", "Space", ";", "y")
+  t.wait(function() return count() == 1 end)
+  local said = listen(ui)
+  refused(ui, said, "LazyVim is still being set up.")
+  t.ok(not ui.screen():find(question, 1, true), "it asked again")
+  t.eq(1, count())
+  fetch()
+  t.eq(true, ide_shown(ui).lua("return vim.g.from_starter"))
+  t.eq(1, count())
+end
+
+function T.quitting_during_the_fetch_leaves_nothing_behind()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  local _, count = slow_fetch(ui)
+  ui.keys("Space", ";")
+  asked(ui)
+  ui.keys("y")
+  t.wait(function() return count() == 1 end)
+  local process = ui.lua("return vim.fn.getpid()")
+  ui.keys("q")
+  t.wait(function() return vim.uv.kill(process, 0) ~= 0 end, 5000, "avi did not quit")
+  t.eq({}, config_home(ui))
+end
+
+function T.a_file_opens_at_its_line_after_the_setup()
+  local ui = helpers.avi({ config = false, starter = starter(), repo = app_repo() })
+  find(ui, "three", "No matches")
+  ui.keys("Tab")
+  t.wait(function() return ui.screen():find("src/app.lua:3", 1, true) end, 3000, "not found\n" .. ui.screen())
+  ui.keys("Enter")
+  asked(ui)
+  ui.keys("y")
+  opens_at(ide_shown(ui), ui.repo .. "/src/app.lua", 3)
+end
+
+-- The place the user was pointing at when asked, wherever the cursor went since.
+function T.the_setup_ends_in_the_ide_that_was_asked_for()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  local one, other = workspace(ui), workspace(ui)
+  local fetch, count = slow_fetch(ui)
+  point_at(ui, one.id)
+  ui.keys("Space", ";")
+  asked(ui)
+  ui.keys("y")
+  t.wait(function() return count() == 1 end)
+  point_at(ui, other.id)
+  ui.keys("C-p") -- also from a popup
+  t.wait(function() return ui.screen():find("Commands", 1, true) end)
+  fetch()
+  t.eq(one.dir, ide_shown(ui, one.dir).lua("return vim.uv.cwd()"))
+end
+
+function T.every_way_into_the_ide_asks()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  ui.keys(":AviIde", "Enter")
+  asked(ui)
+  answer_no(ui)
+  ui.keys("C-p")
+  t.wait(function() return ui.lua("return vim.fn.mode()") == "i" end)
+  ui.keys("IDE: switch")
+  t.wait(function() return not ui.screen():find("Dev server", 1, true) end, 3000, "the palette lists everything")
+  ui.keys("Enter")
+  asked(ui)
+  answer_no(ui)
+  ui.keys("c") -- the configuration, from the welcome screen
+  asked(ui)
+  answer_no(ui)
+  ui.lua("require('avi').new_session(); require('avi.ui.chat').focus_composer(true)")
+  t.wait(function() return ui.lua("return vim.fn.mode()") == "i" end)
+  ui.keys("C-g", ";")
+  asked(ui)
+  answer_no(ui)
+end
+
+-- Neovim crashes when a screen comes back to a message that waits for Enter.
+function T.a_prompt_during_the_setup_does_not_end_avi()
+  local ui = helpers.avi({ config = false, starter = starter() })
+  local fetch, count = slow_fetch(ui)
+  ui.keys("Space", ";")
+  asked(ui)
+  ui.keys("y")
+  t.wait(function() return count() == 1 end)
+  ui.lua("local message = ...; vim.schedule(function() vim.notify(message, vim.log.levels.ERROR) end)", several)
+  t.wait(function() return ui.lua("return vim.api.nvim_get_mode().mode") == "r" end, 3000, "no prompt")
+  fetch()
+  t.wait(function() return vim.uv.fs_stat(ui.config) end)
+  t.ok(not vim.wait(1000, function() return ui.on() ~= "avi" end), "the message can still be read")
+  ui.keys("Enter")
+  ide_shown(ui)
+  to_avi(ui)
+end
+
+-- Whoever deletes a configuration to start afresh still gets back to unsaved work.
+function T.a_running_ide_needs_no_configuration()
+  local ui = helpers.avi({ starter = starter() })
+  local server = to_ide(ui)
+  edit(server)
+  to_avi(ui)
+  vim.fn.delete(ui.config, "rf")
+  t.eq("changed", to_ide(ui).lua("return vim.fn.getline(1)"))
+  t.eq({}, config_home(ui))
+end
+
+function T.the_starter_is_lazyvims_own()
+  helpers.isolate(false)
+  helpers.setenv("AVI_IDE_STARTER", nil)
+  local util = require("avi.util")
+  local exec, ran = util.exec, nil
+  t.defer(function() util.exec = exec end)
+  util.exec = function(argv, _, callback)
+    ran = argv
+    callback({ ok = false, code = 1, stdout = "", stderr = "no" })
+  end
+  local result
+  ide.install_starter(function(...) result = { ... } end)
+  t.wait(function() return result end)
+  t.eq({ false, "no" }, result)
+  t.eq({ "git", "clone", "--depth", "1", "https://github.com/LazyVim/starter" }, vim.list_slice(ran, 1, 5))
 end
 
 return T
