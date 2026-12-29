@@ -98,12 +98,15 @@ local function launch(address, directory, args)
   return nil, "The IDE did not start."
 end
 
--- Whether the user has a Neovim configuration, whatever is in it: anything that
--- Neovim would load at startup (see :help initialization).
+-- Whether the user has a Neovim configuration, whatever is in it: anything of theirs
+-- that Neovim would load at startup (see :help initialization). Not sysinit.vim, which
+-- some systems install along with Neovim.
 function M.configured()
   if vim.env.VIMINIT or vim.env.EXINIT then return true end
   for _, directory in ipairs({ vim.fn.stdpath("config"), unpack(vim.fn.stdpath("config_dirs")) }) do
-    if vim.uv.fs_stat(directory .. "/init.lua") or vim.uv.fs_stat(directory .. "/init.vim") then return true end
+    for _, name in ipairs({ "init.lua", "init.vim", "plugin", "after", "pack" }) do
+      if vim.uv.fs_stat(directory .. "/" .. name) then return true end
+    end
   end
   return false
 end
@@ -121,15 +124,25 @@ function M.install_starter(callback)
   local temporary, err = vim.uv.fs_mkdtemp(target .. ".avi-XXXXXX")
   if not temporary then return callback(false, err) end
   local function clean() vim.fn.delete(temporary, "rf") end
-  local quitting = vim.api.nvim_create_autocmd("VimLeavePre", { callback = clean })
+  local fetching
+  local quitting = vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
+    -- Git would go on without avi, and make the directory again.
+    if fetching then
+      fetching:kill("sigterm")
+      fetching:wait(1000)
+    end
+    clean()
+  end })
   local starter = temporary .. "/starter"
   local address = vim.env.AVI_IDE_STARTER or "https://github.com/LazyVim/starter"
-  util.exec({ "git", "clone", "--depth", "1", address, starter }, { env = git.env, timeout = 120000 }, function(result)
+  fetching = util.exec({ "git", "clone", "--depth", "1", address, starter }, { env = git.env, timeout = 120000 }, function(result)
     local moved
     if (result.signal or 0) ~= 0 then -- killed, also after the timeout; the exit code can be 0 then
       err = "Git did not finish."
     elseif result.ok then
       vim.fn.delete(starter .. "/.git", "rf")
+      local there = vim.uv.fs_stat(target)
+      if there then vim.uv.fs_chmod(starter, bit.band(there.mode, 511)) end -- it can be private
       moved, err = vim.uv.fs_rename(starter, target)
     else
       err = git.error(result)

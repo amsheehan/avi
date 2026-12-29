@@ -87,7 +87,8 @@ function M.async(fn, ...)
 end
 
 -- Run a command and return { code, stdout, stderr, ok }. With a callback it is
--- asynchronous. Without one it blocks, or yields when called inside M.async.
+-- asynchronous, and returns the process. Without one it blocks, or yields when
+-- called inside M.async.
 -- options.env adds to the environment, or replaces it with options.clear_env.
 function M.exec(argv, options, callback)
   options = options or {}
@@ -115,6 +116,7 @@ function M.exec(argv, options, callback)
     return finish(handle:wait())
   end
   if co then return coroutine.yield() end
+  return ok and handle or nil
 end
 
 -- Pause a coroutine started with M.async.

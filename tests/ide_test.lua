@@ -2740,6 +2740,17 @@ function T.a_configuration_in_another_place_counts()
   t.eq(true, ide.configured(), "a directory for all users")
 end
 
+-- Neovim loads these without an init file too.
+function T.a_configuration_without_an_init_file_counts()
+  for _, file in ipairs({ "plugin/mine.lua", "after/plugin/mine.vim", "pack/mine/start/one/plugin/one.lua" }) do
+    helpers.isolate(false)
+    t.write(vim.env.XDG_CONFIG_HOME .. "/nvim/notes.txt", "mine\n")
+    t.eq(false, ide.configured())
+    t.write(vim.env.XDG_CONFIG_HOME .. "/nvim/" .. file, "")
+    t.eq(true, ide.configured(), file)
+  end
+end
+
 function T.a_directory_that_is_not_empty_is_never_overwritten()
   local ui = helpers.avi({ config = false, starter = starter() })
   t.write(ui.config .. "/notes.txt", "mine\n")
@@ -2756,7 +2767,7 @@ end
 function T.an_empty_directory_is_filled_also_behind_a_link()
   local ui = helpers.avi({ config = false, starter = starter() })
   local real = t.tmp() .. "/dotfiles"
-  vim.fn.mkdir(real)
+  vim.fn.mkdir(real, "", 448)
   assert(vim.uv.fs_symlink(real, ui.config))
   ui.keys("Space", ";")
   asked(ui)
@@ -2764,6 +2775,7 @@ function T.an_empty_directory_is_filled_also_behind_a_link()
   t.eq(true, ide_shown(ui).lua("return vim.g.from_starter"))
   t.eq({ "README.md", "init.lua" }, vim.fn.readdir(real))
   t.eq("link", vim.uv.fs_lstat(ui.config).type)
+  t.eq(448, bit.band(vim.uv.fs_stat(real).mode, 511), "it is still private")
 end
 
 function T.a_starter_that_cannot_be_fetched_leaves_nothing_behind()
@@ -2851,14 +2863,28 @@ end
 
 function T.quitting_during_the_fetch_leaves_nothing_behind()
   local ui = helpers.avi({ config = false, starter = starter() })
-  local _, count = slow_fetch(ui)
+  -- A Git that has not written anything yet when avi quits.
+  local programs = t.tmp()
+  t.write(programs .. "/git", ([[#!/bin/sh
+if [ "$1" != clone ]; then exec "%s" "$@"; fi
+echo $$ > "%s/pid"
+sleep 2
+mkdir -p "$5"
+]]):format(vim.fn.exepath("git"), programs))
+  vim.uv.fs_chmod(programs .. "/git", 493)
+  ui.lua("vim.env.PATH = ... .. ':' .. vim.env.PATH", programs)
   ui.keys("Space", ";")
   asked(ui)
   ui.keys("y")
-  t.wait(function() return count() == 1 end)
+  local fetching = tonumber(t.wait(function()
+    local text = t.read(programs .. "/pid")
+    return text and text:match("%d+")
+  end))
+  t.eq(1, #config_home(ui))
   local process = ui.lua("return vim.fn.getpid()")
   ui.keys("q")
   t.wait(function() return vim.uv.kill(process, 0) ~= 0 end, 5000, "avi did not quit")
+  t.wait(function() return vim.uv.kill(fetching, 0) ~= 0 end, 5000, "Git is still running")
   t.eq({}, config_home(ui))
 end
 
