@@ -26,6 +26,7 @@ local transcripts = {} -- session id -> { items, index, ops, first }
 local requests = {}    -- session id -> { request id -> full request }
 local replays = {}     -- session id -> input to resend if resuming fails
 local floating = {}    -- project id -> its floating terminals that run something; never saved
+local run = vim.fn.getpid() .. "-" .. vim.uv.hrtime() -- transcript cursors mean nothing to another process
 local idle_ticks = 0 -- seconds of running time since a UI last polled
 local save_scheduled, loaded = false, false
 local op_limit = 4000
@@ -701,7 +702,7 @@ end
 -- Changed state and new transcript operations since the client's cursors.
 function api.poll(params)
   idle_ticks = 0
-  local result = { rev = rev }
+  local result = { rev = rev, run = run }
   if params.rev ~= rev then
     result.terminals = next(floating) and floating or nil
     result.state = state

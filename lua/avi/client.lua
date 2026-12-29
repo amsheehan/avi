@@ -13,6 +13,9 @@ M.on_transcript = function() end -- (session id, changed item ids or nil for a r
 local channel, rev, timer, failed
 local own = M.state -- of this computer's background process alone
 local watching = {}
+local watching_there = {} -- the same for sessions on cloud machines
+local lines = {} -- machine -> the actions on their way to it, in order
+local real = {} -- id of a stand-in -> the id of what it stood for
 local in_process = vim.env.AVI_INPROCESS == "1"
 
 local function socket_path()
@@ -79,14 +82,17 @@ local function raw_call(method, params)
   return reply
 end
 
+local function unpack_reply(reply)
+  if type(reply) ~= "table" then return nil, "Bad reply from the avi background process." end
+  if reply.error then return nil, reply.error, reply end
+  return reply.result == nil and true or reply.result
+end
+
 -- Call a daemon method, on the machine that `params` belong to. Returns result,
 -- or nil plus an error (and details).
 function M.call(method, params)
   local machine = remote.of(params)
-  local reply = machine and remote.call(machine, method, params) or raw_call(method, params)
-  if type(reply) ~= "table" then return nil, "Bad reply from the avi background process." end
-  if reply.error then return nil, reply.error, reply end
-  return reply.result == nil and true or reply.result
+  return unpack_reply(machine and remote.call(machine, method, params) or raw_call(method, params))
 end
 
 -- Call a method whose result does not matter, without waiting for a cloud machine.
@@ -94,6 +100,150 @@ function M.tell(method, params)
   local machine = remote.of(params)
   if machine then return remote.tell(machine, method, params) end
   M.call(method, params)
+end
+
+-- Call a method without waiting for a cloud machine. done(result, err, details)
+-- follows, for this computer before this returns.
+function M.later(method, params, done)
+  local machine = remote.of(params)
+  if not machine then return done(M.call(method, params)) end
+  remote.later(machine, method, params, function(reply) done(unpack_reply(reply)) end)
+end
+
+-- Actions ----------------------------------------------------------------------
+
+-- What a method will change in a cloud machine's state, to show it before the
+-- machine has answered. Inner tables are the machine's own: replace them.
+local expected = {}
+
+function expected.send(state, action)
+  local params = action.params
+  local session = state.sessions[params.session]
+  if not session then return end
+  local message = { text = params.text, labels = params.labels }
+  local ready = (state.workspaces[session.workspace] or {}).status == "ready"
+  session.last_user_message_at = action.at
+  if session.agent == "active" and #(session.requests or {}) > 0 then
+    session.requests = vim.list_slice(session.requests, 2) -- it answers the request
+  elseif not ready or session.agent == "active" and not params.steer then
+    session.queue = vim.list_extend(vim.list_slice(session.queue or {}), { message })
+    return
+  end
+  if session.agent ~= "active" then session.agent, session.started_at = "active", action.at end
+  session.sending = vim.list_extend(vim.list_slice(session.sending or {}), { message })
+end
+
+function expected.start(state, action)
+  local params = action.params
+  local text = params.text or ""
+  local first = vim.trim(text:match("^[^\n]*"))
+  local name = first ~= "" and first:sub(1, 80) or "New session"
+  state.workspaces[action.workspace] = {
+    id = action.workspace, name = name, cloud = params.cloud, repository = params.directory, status = "preparing",
+    managed = params.worktree or nil, base = params.base, created_at = action.at,
+  }
+  state.sessions[action.id] = {
+    id = action.id, workspace = action.workspace, kind = "chat", name = name, cloud = params.cloud, stand_in = true,
+    provider = params.provider, model = params.model, effort = params.effort, mode = params.mode, permission = params.permission,
+    agent = "not_started", requests = {}, created_at = action.at,
+    queue = (vim.trim(text) ~= "" or params.labels) and { { text = text, labels = params.labels } } or {},
+  }
+end
+
+function expected.respond(state, action)
+  local session = state.sessions[action.params.session]
+  if not session then return end
+  session.requests = vim.tbl_filter(function(request) return request.id ~= action.params.request end, session.requests or {})
+end
+
+function expected.queue_set(state, action)
+  local session = state.sessions[action.params.session]
+  if session then session.queue = action.params.queue end
+end
+
+function expected.session_update(state, action)
+  local session = state.sessions[action.params.session]
+  if not session then return end
+  for key, value in pairs(action.params.fields) do
+    if key == "pinned" then
+      session.pinned_at = value and action.at or nil
+    elseif key == "permission" and session.agent == "active" then
+      session.next_permission = value ~= session.permission and value or nil
+    else
+      session[key] = value
+    end
+  end
+end
+
+function expected.workspace_update(state, action)
+  local workspace = state.workspaces[action.params.workspace]
+  if workspace then workspace.name = action.params.fields.name end
+end
+
+local function resolve(params)
+  params.session = real[params.session] or params.session
+  params.workspace = real[params.workspace] or params.workspace
+end
+
+local function run_next(machine)
+  local line = lines[machine]
+  local action = line[1]
+  if not action then return end
+  local function finish(result, err, details)
+    if lines[machine] ~= line then return end -- avi was reset
+    local over = { table.remove(line, 1) }
+    if action.id and result then
+      real[action.id], real[action.workspace] = result.session, result.workspace
+      for _, other in ipairs(line) do resolve(other.params) end
+    elseif result == nil then
+      -- What came after it cannot arrive either, or not without it.
+      local offline, rest = remote.status(machine) ~= "on", {}
+      for _, other in ipairs(line) do
+        table.insert((offline or action.id and other.params.session == action.id) and over or rest, other)
+      end
+      lines[machine] = rest
+      line = rest
+    end
+    if #line > 0 then vim.schedule(function() if lines[machine] == line then run_next(machine) end end) end
+    for _, each in ipairs(over) do each.undo() end
+    -- The last one first, so that messages are given back in order. One error is enough.
+    for index = #over, 2, -1 do over[index].done() end
+    action.done(result, err, details)
+    M.poll()
+  end
+  local function call() M.later(action.method, action.params, finish) end
+  if not action.prepare then return call() end
+  util.async(function()
+    local ok, why = action.prepare(action.params)
+    vim.schedule(function() if ok then call() else finish(nil, why) end end)
+  end)
+end
+
+-- Do something of which the outcome is clear. For a cloud machine that shows at
+-- once, and is taken back if it fails; a machine gets its actions in order.
+-- `done` is as for M.later, before the new state is there. `prepare(params)`
+-- can finish the parameters first and wait while it does, or return false and
+-- an error. For "start" this returns the id of the session that stands in for
+-- the new one until then.
+function M.act(method, params, done, prepare)
+  resolve(params)
+  local machine = remote.of(params)
+  if not machine then
+    done(M.call(method, params))
+    return M.poll()
+  end
+  local action = { method = method, params = params, done = done, prepare = prepare, at = os.time() }
+  if method == "start" then
+    M.stand_ins = (M.stand_ins or 0) + 1
+    action.id, action.workspace = "new-" .. M.stand_ins .. "-s1@" .. machine, "new-" .. M.stand_ins .. "@" .. machine
+  end
+  local change = expected[method]
+  action.undo = change and remote.assume(machine, function(state) change(state, action) end) or function() end
+  lines[machine] = lines[machine] or {}
+  table.insert(lines[machine], action)
+  if #lines[machine] == 1 then run_next(machine) end
+  M.poll()
+  return action.id
 end
 
 local function connect_channel(path)
@@ -151,14 +301,21 @@ end
 
 local function apply_transcript(id, update)
   local data = M.transcripts[id]
+  if update.reset and data and update.run and vim.deep_equal(data.items, update.items) then
+    data.run, data.cursor = update.run, update.cursor -- the copy that was here is still right
+    return
+  end
   if update.reset or not data then
-    data = { items = update.items or {}, index = {}, cursor = update.cursor }
+    data = { items = update.items or {}, index = {}, cursor = update.cursor, run = update.run }
     for position, item in ipairs(data.items) do data.index[item.id] = position end
     M.transcripts[id] = data
     return M.on_transcript(id, nil)
   end
   local changed, seen = {}, {}
-  for _, op in ipairs(update.ops or {}) do
+  -- After going away and back, some of it can come twice.
+  local ops = update.ops or {}
+  for index = math.max(0, data.cursor - (update.cursor - #ops)) + 1, #ops do
+    local op = ops[index]
     local item_id
     if op.item then
       item_id = op.item.id
@@ -179,7 +336,7 @@ local function apply_transcript(id, update)
       changed[#changed + 1] = item_id
     end
   end
-  data.cursor = update.cursor
+  data.cursor = math.max(data.cursor, update.cursor)
   M.on_transcript(id, changed)
 end
 
@@ -243,19 +400,40 @@ function M.poll()
     M.on_state()
   end
   for id, update in pairs(result.transcripts or {}) do apply_transcript(id, update) end
-  for _, update in ipairs(news.transcripts) do apply_transcript(update[1], update[2]) end
+  for _, update in ipairs(news.transcripts) do
+    if watching_there[update[1]] then apply_transcript(update[1], update[2]) end
+  end
 end
 
+-- Keep the copy of a cloud session's conversation for the next time.
+local function keep(id)
+  if M.transcripts[id] and M.state.sessions[id] then remote.keep(id, M.transcripts[id]) end
+end
+
+-- Follow a conversation. One of a cloud machine is there at once if it was
+-- open before.
 function M.watch(id)
-  if remote.of({ session = id }) then return remote.watch(id) end
-  watching[id] = true
+  if not remote.of({ session = id }) then
+    watching[id] = true
+    return
+  end
+  M.transcripts[id] = remote.saved(id)
+  remote.watch(id, function() return M.transcripts[id] end)
+  watching_there[id] = true
 end
 
 function M.unwatch(id)
-  if remote.of({ session = id }) then remote.unwatch(id) end
+  if remote.of({ session = id }) then
+    remote.unwatch(id)
+    keep(id)
+    watching_there[id] = nil
+  end
   watching[id] = nil
   M.transcripts[id] = nil
 end
+
+-- avi ends: keep what is open.
+function M.keep() for id in pairs(watching_there) do keep(id) end end
 
 function M.start_polling(interval)
   M.poll()
@@ -313,7 +491,7 @@ function M._reset()
   own = { workspaces = {}, sessions = {}, projects = {} }
   M.state, M.transcripts = own, {}
   M.terminals = {}
-  rev, failed, watching = nil, nil, {}
+  rev, failed, watching, watching_there, lines, real = nil, nil, {}, {}, {}, {}
 end
 
 return M

@@ -12,6 +12,7 @@ M.silence_ms = 90 * 1000 -- the UI says something every 20 seconds, unless it is
 
 local output
 local rev
+local run -- which background process the cursors count in
 local watching = {} -- session id -> transcript cursor, vim.NIL before the first
 
 local function send(message) output:write(vim.json.encode(message) .. "\n") end
@@ -85,7 +86,7 @@ local function push()
     client.connect()
     return
   end
-  rev = result.rev
+  rev, run = result.rev, result.run
   for id, update in pairs(result.transcripts or {}) do watching[id] = update.cursor end
   if result.state or result.transcripts then send({ poll = result }) end
 end
@@ -93,7 +94,8 @@ end
 local function handle(line)
   local message = vim.json.decode(line, { luanil = { object = true, array = true } })
   if message.watch then
-    watching[message.watch] = vim.NIL
+    -- The UI may have the conversation up to somewhere.
+    watching[message.watch] = message.run and message.run == run and message.cursor or vim.NIL
     push()
   elseif message.unwatch then
     watching[message.unwatch] = nil
