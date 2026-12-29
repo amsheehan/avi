@@ -1817,6 +1817,8 @@ function T.a_chat_that_begins_to_work_right_before_the_checkout_keeps_its_commit
   local is_dirty, holding, held = git.is_dirty, true, false
   t.defer(function() git.is_dirty, holding = is_dirty, false end)
   git.is_dirty = function(directory)
+    -- The sidebar's refresh asks this too, at any time: hold only the start.
+    if not debug.getinfo(2, "S").source:find("reviewflow%.lua$") then return is_dirty(directory) end
     local dirty = is_dirty(directory)
     held = true
     while holding do util.sleep(20) end

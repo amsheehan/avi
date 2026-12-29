@@ -81,8 +81,9 @@ function M.async(fn, ...)
   step(coroutine.create(fn), ...)
 end
 
--- How long after its timeout a command may still end by itself, in ms.
-local grace = 500
+-- How long after its timeout a command may still end by itself, in ms: more than
+-- the 2 seconds Neovim gives it to clean up after SIGTERM.
+local grace = 2500
 
 -- Run a command and return { code, stdout, stderr, ok }. With a callback it is
 -- asynchronous. Without one it blocks, or yields when called inside M.async.
