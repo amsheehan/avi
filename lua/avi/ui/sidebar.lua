@@ -64,6 +64,39 @@ function M.workspace_status(workspace, sessions)
   return "idle"
 end
 
+local function has_unread(sessions)
+  return vim.iter(sessions):any(function(session) return session.unread == true end)
+end
+
+local function sorted_projects()
+  local order = vim.tbl_values(client.state.projects)
+  table.sort(order, function(a, b)
+    if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
+    return a.id < b.id
+  end)
+  return order
+end
+
+-- What the list would show with "?", "✗" or "●", for where it cannot be seen:
+-- { name, count } for each project with workspaces that need the user.
+function M.attention()
+  local counts = {}
+  for _, workspace in pairs(client.state.workspaces) do
+    if not workspace.archived_at then
+      local sessions = client.sessions_of(workspace.id)
+      local status = M.workspace_status(workspace, sessions)
+      if status == "needs_input" or status == "failed" or has_unread(sessions) then
+        counts[workspace.project] = (counts[workspace.project] or 0) + 1
+      end
+    end
+  end
+  local list = {}
+  for _, project in ipairs(sorted_projects()) do
+    if counts[project.id] then list[#list + 1] = { name = project.name, count = counts[project.id] } end
+  end
+  return list
+end
+
 local function ago(time)
   if not time then return "" end
   local seconds = math.max(0, os.time() - time)
@@ -169,7 +202,7 @@ function M.draw(prefer)
   local state = client.state
   local previous = M.current()
   -- Every project is listed, with or without workspaces.
-  local groups, order = {}, vim.tbl_values(state.projects)
+  local groups, order = {}, sorted_projects()
   for _, project in ipairs(order) do groups[project.id] = {} end
   for _, workspace in pairs(state.workspaces) do
     if groups[workspace.project] and (M.show_archived or not workspace.archived_at) then
@@ -181,10 +214,6 @@ function M.draw(prefer)
       notice(workspace, groups[workspace.project][#groups[workspace.project]].status)
     end
   end
-  table.sort(order, function(a, b)
-    if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
-    return a.id < b.id
-  end)
   local lines, marks = {}, {}
   rows = {}
   local cursor_row, selected_row
@@ -241,8 +270,7 @@ function M.draw(prefer)
     end)
     for _, entry in ipairs(entries) do
       local workspace, sessions = entry.workspace, entry.sessions
-      local unread = false
-      for _, session in ipairs(sessions) do unread = unread or session.unread == true end
+      local unread = has_unread(sessions)
       local icon, group = icon_for(entry.status)
       local time = ago(entry.recency)
       local dot = unread and " ●" or ""

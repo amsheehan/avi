@@ -2362,4 +2362,254 @@ function T.a_workspace_whose_ide_is_on_another_screen_is_not_archived()
   still_unsaved(server)
 end
 
+-- What needs the user while the IDE is on screen ------------------------------------
+
+-- Start a session in the repository's project. "ASK" makes it ask something.
+local function session(ui, text)
+  return ui.lua([[
+    local directory, text = ...
+    return assert(require("avi.client").call("start", { directory = directory, text = text, worktree = false })).session
+  ]], ui.repo, text)
+end
+
+local function get(ui, id)
+  return ui.lua("local client = require('avi.client'); client.poll(); return client.state.sessions[...]", id)
+end
+
+local function asks(ui, id)
+  t.wait(function() return #get(ui, id).requests == 1 end, 10000, "it never asked")
+end
+
+local function finishes(ui, id)
+  t.wait(function() return get(ui, id).agent == "done" end, 10000, "it never finished")
+end
+
+-- As looking at it in avi would.
+local function read(ui, id)
+  ui.lua("require('avi.client').call('session_update', { session = ..., fields = { unread = false } })", id)
+end
+
+-- Wait until the screen's top row ends with the badge that says `text`, or has none.
+local function badge(ui, text, message)
+  local function top() return vim.trim((vim.split(ui.screen(), "\n")[1])) end
+  local there = vim.wait(6000, function()
+    if not text then return not top():find("avi  ", 1, true) end
+    return vim.endswith(top(), "avi  " .. text)
+  end, 50)
+  t.ok(there, (message or "the badge") .. ": expected " .. (text or "none") .. ", got: " .. top())
+end
+
+-- Tell an IDE directly what is waiting: { { name, count }, … }.
+local function tell(server, ...)
+  local waiting = vim.tbl_map(function(one) return { name = one[1], count = one[2] } end, { ... })
+  t.eq("ok", server.lua("return AviIde.attention(...)", vim.json.encode(waiting)))
+end
+
+function T.the_badge_shows_what_needs_you_and_goes_when_nothing_does()
+  local ui = helpers.avi()
+  local name = vim.fs.basename(ui.repo)
+  local server = to_ide(ui)
+  server.lua("vim.cmd.vsplit()")
+  local function window() return server.lua("return vim.api.nvim_get_current_win()") end
+  local before = window()
+  badge(ui, nil)
+  local id = session(ui, "ASK")
+  badge(ui, name .. " 1")
+  t.eq(before, window(), "it takes no focus")
+  for _ = 1, 2 do ui.keys("C-w", "w") end
+  ui.keys("i", "x", "Escape")
+  t.wait(function() return server.lua("return vim.fn.mode() == 'n' and vim.fn.getline(1) == 'x'") end, 3000, "no text")
+  t.eq(before, window(), "nor can it be reached")
+  ui.lua([[
+    local client = require("avi.client")
+    local id = ...
+    local request = client.state.sessions[id].requests[1].id
+    assert(client.call("respond", { session = id, request = request, response = { answers = { ["Red or blue?"] = "Blue" } } }))
+  ]], id)
+  finishes(ui, id)
+  vim.wait(500)
+  badge(ui, name .. " 1", "it has finished, which is news too")
+  read(ui, id)
+  badge(ui, nil)
+end
+
+function T.the_badge_is_there_on_arrival()
+  local ui = helpers.avi()
+  local name = vim.fs.basename(ui.repo)
+  local first = session(ui, "ASK")
+  asks(ui, first)
+  to_ide(ui)
+  badge(ui, name .. " 1", "in a new IDE")
+  to_avi(ui)
+  local second = session(ui, "ASK")
+  asks(ui, second)
+  to_ide(ui)
+  badge(ui, name .. " 2", "in one that was hidden")
+  to_avi(ui)
+  for _, id in ipairs({ first, second }) do
+    ui.lua("assert(require('avi.client').call('delete', { workspace = ..., force = true }))", get(ui, id).workspace)
+  end
+  t.wait(function() return ui.lua("require('avi.client').poll(); return #require('avi.ui.sidebar').attention() == 0") end)
+  to_ide(ui)
+  badge(ui, nil, "once nothing is waiting")
+end
+
+-- The IDE loads its part of avi only once it has a screen, and cannot be told before.
+function T.a_change_during_the_first_switch_reaches_the_badge()
+  local ui = helpers.avi()
+  ui.lua([[
+    local repo = ...
+    local dither = require("avi.ui.dither")
+    local cover = dither.cover
+    dither.cover = function(done)
+      dither.cover = cover
+      require("avi.client").call("project_create", { directory = repo, name = "late" })
+      -- Longer than a real one, for avi to notice and to tell the IDE too early.
+      require("avi.client").call("start", { directory = repo, text = "ASK", worktree = false })
+      vim.defer_fn(function() cover(done) end, 1500)
+    end
+  ]], ui.repo)
+  to_ide(ui)
+  badge(ui, "late 1")
+end
+
+function T.the_badge_stays_in_the_corner()
+  local ui = helpers.avi({ config = "vim.g.mapleader = ' '\nvim.o.winborder = 'rounded'" })
+  local server = to_ide(ui)
+  tell(server, { "cograph", 2 }, { "tabby", 1 })
+  badge(ui, "cograph 2 · tabby 1")
+  -- `after`: how many blank columns follow the text.
+  local function at_the_end(columns, text, after)
+    ui.resize(columns, 30)
+    local row = (" "):rep(columns - vim.fn.strwidth(text) - (after or 1)) .. text
+    local there = vim.wait(3000, function() return vim.split(ui.screen(), "\n")[1] == row end, 50)
+    t.ok(there, "not at the end of " .. columns .. " columns: " .. text .. "\n" .. ui.screen())
+  end
+  at_the_end(160, "avi  cograph 2 · tabby 1")
+  at_the_end(60, "avi  cograph 2 · tabby 1")
+  -- Cut when it is wider than half of the screen.
+  t.eq("ok", server.lua("return AviIde.attention(...)", '[{"name":"cograph","count":2},{"name":"日本語","count":1}]'))
+  at_the_end(40, "avi  cograph 2 · …", 0)
+  at_the_end(12, "avi …", 0)
+  at_the_end(120, "avi  cograph 2 · 日本語 1")
+  t.ok(not server.lua("return vim.fn.execute('messages')"):find("Error", 1, true))
+end
+
+function T.nothing_the_user_does_loses_the_badge()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  tell(server, { "cograph", 2 })
+  badge(ui, "cograph 2")
+  for _, command in ipairs({ "colorscheme blue", "tabnew", "tabclose", "vsplit | only", "%bwipeout!", "autocmd!" }) do
+    server.lua("vim.cmd(...)", command)
+    vim.wait(100)
+    badge(ui, "cograph 2", command)
+    t.eq("DiagnosticWarn", server.lua("return vim.api.nvim_get_hl(0, { name = 'AviIdeBadge' }).link"), command)
+  end
+  t.eq(2, server.lua("return #vim.api.nvim_list_wins()"), "one badge")
+  tell(server)
+  badge(ui, nil)
+  t.eq(1, server.lua("return #vim.api.nvim_list_wins()"))
+  -- Nor does the badge change what the user does: the last window still quits.
+  tell(server, { "cograph", 2 })
+  ui.keys(":q", "Enter")
+  t.wait(function() return ui.on() == "avi" end, 5000, "avi never took the screen back\n" .. ui.screen())
+end
+
+function T.the_badge_is_under_the_transition()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  tell(server, { "cograph", 2 })
+  badge(ui, "cograph 2")
+  server.lua("AviIde.dither.solid()")
+  badge(ui, nil)
+  server.lua("AviIde.dither.close()")
+  badge(ui, "cograph 2")
+end
+
+function T.a_restarted_ide_still_has_the_badge()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local before = pid(server)
+  asks(ui, session(ui, "ASK"))
+  badge(ui, vim.fs.basename(ui.repo) .. " 1")
+  ui.keys(":restart", "Enter")
+  ends(before, "the old IDE")
+  badge(ui, vim.fs.basename(ui.repo) .. " 1", "after :restart")
+end
+
+function T.a_stuck_ide_gets_one_message_at_a_time_and_then_the_last_state()
+  local ui = helpers.avi()
+  local name = vim.fs.basename(ui.repo)
+  local id = session(ui, "ECHO hello")
+  finishes(ui, id)
+  local process = pid(to_ide(ui))
+  badge(ui, name .. " 1")
+  ui.lua([[
+    local ide = require("avi.ide")
+    local send, under_way = ide.send, 0
+    _G.most, _G.sent = 0, 0
+    ide.send = function(...)
+      under_way, _G.sent = under_way + 1, _G.sent + 1
+      _G.most = math.max(_G.most, under_way)
+      local answer = send(...)
+      under_way = under_way - 1
+      return answer
+    end
+  ]])
+  vim.uv.kill(process, "sigstop")
+  t.defer(function() vim.uv.kill(process, "sigcont") end)
+  local started = vim.uv.hrtime()
+  for turn = 1, 9 do
+    ui.lua([[
+      local id, unread = ...
+      local client = require("avi.client")
+      client.call("session_update", { session = id, fields = { unread = unread } })
+      client.poll()
+    ]], id, turn % 2 == 0)
+  end
+  t.ok(vim.uv.hrtime() - started < 1e9, "avi waited for the IDE")
+  t.eq(1, ui.lua("return _G.sent"))
+  t.wait(function() return ui.lua("return _G.sent") == 2 end, 5000, "it did not try again")
+  vim.uv.kill(process, "sigcont")
+  badge(ui, nil)
+  t.eq(1, ui.lua("return _G.most"), "messages at a time")
+end
+
+-- Which programs avi would run to notify the user, instead of running them.
+local function notifications(ui)
+  ui.lua([[
+    local system = vim.system
+    _G.ran = {}
+    vim.system = function(command, ...)
+      if command[1] ~= "osascript" and command[1] ~= "afplay" then return system(command, ...) end
+      table.insert(_G.ran, command[#command])
+    end
+  ]])
+  return function() return ui.lua("return _G.ran") end
+end
+
+function T.the_open_session_stays_unread_and_notifies_while_hidden()
+  local ui = helpers.avi({ settings = { notify = true, sound = "Glass" } })
+  local ran = notifications(ui)
+  local id = session(ui, "HOLD")
+  t.wait(function() return get(ui, id).agent == "active" end)
+  ui.lua("require('avi').open(...)", id)
+  to_ide(ui)
+  t.write(ui.lua("return vim.env.FAKE_CLAUDE_DIR") .. "/release", "1")
+  finishes(ui, id)
+  vim.wait(300)
+  t.eq(true, get(ui, id).unread)
+  t.match("HOLD finished", ui.lua("return vim.fn.execute('messages')"))
+  local expected = { 'display notification "HOLD finished" with title "avi"' }
+  t.eq(expected, ran())
+  ui.lua("assert(require('avi.client').call('send', { session = ..., text = 'ASK' }))", id)
+  asks(ui, id)
+  vim.wait(300)
+  vim.list_extend(expected, { 'display notification "HOLD has a question" with title "avi"', "/System/Library/Sounds/Glass.aiff" })
+  t.eq(expected, ran())
+  to_avi(ui)
+  t.wait(function() return not get(ui, id).unread end, 3000, "it is on screen again, and still unread")
+end
+
 return T

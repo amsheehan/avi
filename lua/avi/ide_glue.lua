@@ -87,6 +87,53 @@ local function uncover()
   if dither.covered() then dither.uncover(warn) end
 end
 
+-- What needs the user in avi, which they cannot see now ------------------------------
+
+local badge -- the window that says so
+
+local function draw_badge()
+  local waiting = AviIde.state.attention or {}
+  local up = badge and vim.api.nvim_win_is_valid(badge)
+  -- A float belongs to one tab page: follow the one being looked at.
+  if up and (#waiting == 0 or vim.api.nvim_win_get_tabpage(badge) ~= vim.api.nvim_get_current_tabpage()) then
+    vim.api.nvim_win_close(badge, true)
+    up = false
+  end
+  if #waiting == 0 then return end
+
+  local projects = vim.tbl_map(function(one) return one.name .. " " .. one.count end, waiting)
+  local text, most = " avi  " .. table.concat(projects, " · ") .. " ", math.floor(vim.o.columns / 2)
+  if vim.fn.strdisplaywidth(text) > most then
+    repeat text = vim.fn.strcharpart(text, 0, vim.fn.strcharlen(text) - 1, true)
+    until vim.fn.strdisplaywidth(text .. "…") <= most
+    text = text .. "…"
+  end
+  local width = vim.fn.strdisplaywidth(text)
+  local place = { relative = "editor", row = 0, col = vim.o.columns - width, width = width, height = 1 }
+  if up then
+    vim.api.nvim_win_set_config(badge, place)
+  else
+    local buffer = vim.api.nvim_create_buf(false, true)
+    vim.bo[buffer].bufhidden = "wipe"
+    badge = vim.api.nvim_open_win(buffer, false, vim.tbl_extend("error", place, {
+      style = "minimal", focusable = false, zindex = 200, noautocmd = true, -- under the transition
+      border = "none", -- not the user's 'winborder'
+    }))
+    vim.wo[badge][0].winhighlight = "NormalFloat:AviIdeBadge"
+    -- As a default, the user's own definition wins, and a colorscheme does not clear it.
+    vim.api.nvim_set_hl(0, "AviIdeBadge", { link = "DiagnosticWarn", default = true })
+  end
+  vim.api.nvim_buf_set_lines(vim.api.nvim_win_get_buf(badge), 0, -1, false, { text })
+end
+
+-- avi says that this changed: a list of { name, count }, for each project.
+function AviIde.attention(json)
+  AviIde.state.attention = decode(json)
+  vim.env.AVI_IDE_STATE = vim.json.encode(AviIde.state) -- for :restart
+  draw_badge()
+  return "ok"
+end
+
 -- A window to show a buffer in: the current one or else another of this tab page.
 -- Not one that floats or is fixed to its buffer, nor one whose unsaved edits would
 -- be lost with its buffer. One that shows no file, as a file tree, only when there
@@ -196,6 +243,7 @@ end })
 
 vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
   leaving = false
+  vim.schedule(draw_badge) -- by itself, so that nothing in it can keep the cover up
   -- Not during this event, in which plugins would not notice that a file opens.
   vim.schedule(function()
     if arriving then
@@ -209,6 +257,13 @@ vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
     check() -- the agent may have changed files meanwhile
     if not dither.covered() then warn() end
   end)
+end })
+
+vim.api.nvim_create_autocmd({ "VimResized", "TabEnter" }, { group = group, callback = draw_badge })
+
+-- :only closes it too.
+vim.api.nvim_create_autocmd("WinClosed", { group = group, callback = function(args)
+  if tonumber(args.match) == badge then vim.schedule(draw_badge) end
 end })
 
 -- Neovim's own watcher noticed a change while no screen was attached. Not on

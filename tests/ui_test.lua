@@ -358,6 +358,37 @@ function T.sidebar_groups_sorts_and_navigates()
   t.match("└ ✓ ECHO tab", sidebar_text())
 end
 
+function T.attention_counts_workspaces_that_need_you_by_project()
+  local repo = setup()
+  t.eq({}, sidebar.attention())
+  local beta = client.call("project_create", { directory = t.repo(), name = "beta" }).project
+  local alpha = client.call("project_create", { directory = repo, name = "Alpha" }).project
+  -- A workspace is done once its session is as given.
+  local function start(project, text, agent, unread)
+    local started = client.call("start", { project = project, text = text, worktree = false })
+    t.wait(function()
+      local one = session(started.session)
+      return one and (agent == "asks" and #one.requests == 1 or one.agent == agent)
+    end, 10000, text .. " did not get there")
+    client.call("session_update", { session = started.session, fields = { unread = unread } })
+    client.poll()
+    return started
+  end
+  start(alpha, "ASK", "asks", false)
+  local finished = start(alpha, "ECHO finished", "done", true)
+  local failed = start(beta, "FAIL", "failed", false)
+  start(beta, "ECHO idle", "done", false)
+  t.eq({ { name = "Alpha", count = 2 }, { name = "beta", count = 1 } }, sidebar.attention())
+  -- Two unread sessions are still one workspace.
+  local tab = client.call("session_create", { workspace = finished.workspace, text = "ECHO tab" })
+  t.wait(function() return session(tab.session) and session(tab.session).agent == "done" end)
+  t.eq({ { name = "Alpha", count = 2 }, { name = "beta", count = 1 } }, sidebar.attention())
+  t.ok(client.call("archive", { workspace = failed.workspace, force = true }))
+  client.poll()
+  t.ok(client.state.workspaces[failed.workspace].archived_at)
+  t.eq({ { name = "Alpha", count = 2 } }, sidebar.attention())
+end
+
 -- Open the changes float and put the cursor of its diff on a line of `path`.
 local function diff_cursor(view, path, text)
   for index, file in ipairs(view.files) do

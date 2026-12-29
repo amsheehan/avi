@@ -318,6 +318,14 @@ changed meanwhile are read again when you come back to them. One with unsaved
 edits keeps them, and Neovim's warning about it (W12) is shown; `:e!` reads the
 file from disk instead.
 
+While the IDE is on screen, avi's notifications and sound come for every session,
+also for the one you had open, which stays unread until you are back. The right end
+of the IDE's top row says what needs you, for example `avi  cograph 2 · tabby 1`:
+for each project, how many of its workspaces have `?` (an approval, a question or a
+plan to review), `✗` (failed) or `●` (unread) in avi's sidebar. It follows along as
+that changes, takes no keys, and is gone when nothing is waiting. Its colour is the
+highlight group `AviIdeBadge`.
+
 Quitting the IDE (`:qa`) ends it and returns the screen to avi. Neovim asks or
 refuses as usual when files are unsaved. When the terminal closes, on either
 side, avi's screen stops within a few seconds and so does every IDE with nothing
@@ -347,8 +355,8 @@ workspace without a worktree of its own uses the main checkout's IDE, which
 archiving or deleting it leaves alone.
 
 The IDE is your own Neovim configuration, with your plugins, keys and colours.
-avi adds only the `<Leader>;` key and the transition, and writes nothing into
-your configuration. `"animations": false` switches without the transition.
+avi adds only the `<Leader>;` key, the transition and the note about what needs
+you, and writes nothing into your configuration. `"animations": false` switches without the transition.
 
 ## The floating terminal
 

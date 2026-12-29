@@ -228,6 +228,27 @@ local function prepare_ide(directory, arrival)
     .. (answer == "shown" and " is on another screen." or " is not answering.")
 end
 
+local told -- what the IDE on screen was last told needs the user; nil when that is not certain
+local telling = false
+
+-- Keep the badge of the IDE on screen up to date. One message at a time, as the IDE
+-- can be slow; what changes meanwhile goes into the next one.
+local function tell_ide()
+  if telling then return end
+  telling = true
+  util.async(function()
+    while shown and not vim.deep_equal(told, sidebar.attention()) do
+      local before, attention = told, sidebar.attention()
+      local ok = ide.send(shown, "attention", attention) == "ok"
+      -- Another switch, even to the same IDE, has told something else meanwhile.
+      told = ok and told == before and attention or nil
+      -- It hangs, or has not loaded its glue yet. It may still act on this message later.
+      if not ok then util.sleep(1000) end
+    end
+    telling = false
+  end)
+end
+
 -- Switch the screen to the user's own Neovim in the directory they are pointing
 -- at, or in options.directory, and there to options.file at options.line.
 function M.ide(options)
@@ -243,12 +264,15 @@ function M.ide(options)
   -- then on a closed terminal must leave this Neovim running to stop it.
   vim.cmd("detach!")
   starting = true
+  local attention = sidebar.attention()
   address, err = prepare_ide(directory, {
-    ui = own, tui = tui, animations = dither.enabled, attention = {}, file = options.file, line = options.line,
+    ui = own, tui = tui, animations = dither.enabled, attention = attention, file = options.file, line = options.line,
   })
   starting = false
   if not address then return report(err) end
   hidden, shown, ides[directory] = true, address, address
+  told = attention
+  tell_ide() -- if that changed while the IDE started
   unseen.hold()
   dither.cover(function()
     local ok, connect_err = pcall(vim.cmd.connect, address)
@@ -1036,8 +1060,12 @@ end
 
 -- State changes -----------------------------------------------------------------
 
+-- Whether the user is looking at avi. With the IDE on screen they are not, although
+-- the terminal still has the focus.
+local function looking() return focused and not hidden end
+
 local function os_notify(title, text)
-  if focused or vim.fn.has("mac") ~= 1 or #vim.api.nvim_list_uis() == 0 then return end
+  if looking() or vim.fn.has("mac") ~= 1 or (#vim.api.nvim_list_uis() == 0 and not hidden) then return end
   local script = "display notification " .. vim.json.encode(text) .. " with title " .. vim.json.encode(title)
   pcall(vim.system, { "osascript", "-e", script }, {}, function() end)
 end
@@ -1063,7 +1091,7 @@ local function on_state()
         message = "failed"
       end
       local workspace = client.state.workspaces[session.workspace]
-      if message and (id ~= viewing or not focused) then
+      if message and (id ~= viewing or not looking()) then
         local settings = config.load(workspace and (workspace.repository or workspace.dir))
         if settings.notify then
           vim.notify((session.name or id) .. " " .. message)
@@ -1074,7 +1102,7 @@ local function on_state()
     end
     previous[id] = { agent = session.agent, requests = requests }
     -- Reading happens in the conversation; from the sidebar `u` can mark it unread.
-    if id == viewing and session.unread and focused and vim.api.nvim_get_current_win() ~= sidebar_window then
+    if id == viewing and session.unread and looking() and vim.api.nvim_get_current_win() ~= sidebar_window then
       client.call("session_update", { session = id, fields = { unread = false } })
     end
   end
@@ -1093,6 +1121,7 @@ local function on_state()
   sidebar.draw()
   chat.on_state()
   changes.on_state()
+  tell_ide()
 end
 
 -- Setup ---------------------------------------------------------------------------
