@@ -947,7 +947,8 @@ function M.edit(path, line, directory)
   -- Ctrl-F can be used over another popup, such as Changes. Leaving that closes
   -- it, and M.ide does nothing in one.
   if valid(main) and vim.api.nvim_win_get_config(0).relative ~= "" then vim.api.nvim_set_current_win(main) end
-  M.ide({ directory = directory, file = path, line = line })
+  -- The path can be relative ($AVI_CONFIG), and the IDE runs in another directory.
+  M.ide({ directory = directory, file = vim.fs.abspath(path), line = line })
 end
 
 -- State changes -----------------------------------------------------------------

@@ -21,6 +21,7 @@ local unseen = dofile(here .. "/ui/unseen.lua")
 unseen.setup()
 
 local leaving = false
+local arriving = false -- a file is to be opened once the screen is here
 
 -- avi's terminal is gone, and with it the only way to reach this IDE until avi
 -- runs again. Unsaved edits are kept for that; otherwise there is nothing to keep.
@@ -36,14 +37,18 @@ local function uncover()
   if dither.covered() then dither.uncover() end
 end
 
--- A window to show a file in: the current one or else another of this tab page.
--- Not one that floats, is fixed to its buffer or shows no file, as a file tree.
-local function file_window()
+-- A window to show a buffer in: the current one or else another of this tab page.
+-- Not one that floats, is fixed to its buffer or shows no file, as a file tree;
+-- nor one whose unsaved edits would be lost with its buffer.
+local function file_window(buffer)
   local windows = vim.api.nvim_tabpage_list_wins(0)
   table.insert(windows, 1, vim.api.nvim_get_current_win())
   for _, window in ipairs(windows) do
+    local shown = vim.api.nvim_win_get_buf(window)
+    local options = vim.bo[shown]
+    local stays = shown == buffer or not options.modified or options.bufhidden == "" or options.bufhidden == "hide"
     if vim.api.nvim_win_get_config(window).relative == "" and not vim.wo[window].winfixbuf
-        and vim.bo[vim.api.nvim_win_get_buf(window)].buftype == "" then
+        and options.buftype == "" and stays then
       return window
     end
   end
@@ -53,21 +58,21 @@ local function open_file(path, line)
   local buffer = vim.fn.bufadd(path)
   vim.bo[buffer].buflisted = true
   local ok, err = pcall(function()
-    local window = file_window()
+    local window = file_window(buffer)
     if not window then return vim.cmd("botright vertical sbuffer " .. buffer) end
     vim.api.nvim_set_current_win(window)
     -- Not :edit, which refuses a file that is already open with unsaved edits;
     -- and :hide, as the file being left may have some too.
     vim.cmd("hide buffer " .. buffer)
   end)
-  if vim.api.nvim_get_current_buf() ~= buffer then error(err) end
-  vim.api.nvim_win_set_cursor(0, { math.min(line or 1, vim.api.nvim_buf_line_count(0)), 0 })
+  -- After an error the file is usually open all the same: a plugin failed, or
+  -- there is a swap file from a crash.
+  if vim.api.nvim_get_current_buf() == buffer then
+    vim.cmd("silent! checktime " .. buffer) -- or the line may not be there yet
+    vim.api.nvim_win_set_cursor(0, { math.min(line or 1, vim.api.nvim_buf_line_count(0)), 0 })
+  end
   if ok then return end
-  -- The file is open all the same: a plugin failed, or there is a swap file from
-  -- a crash. Say so once somebody can see it.
-  vim.api.nvim_create_autocmd("UIEnter", { once = true, callback = vim.schedule_wrap(function()
-    vim.notify(err:match("E%d+: [^\n]*") or err, vim.log.levels.ERROR)
-  end) })
+  vim.schedule(function() vim.notify(err:match("E%d+: [^\n]*") or err, vim.log.levels.ERROR) end)
 end
 
 -- avi is about to show this IDE again. Returns "ok", or "shown" when it is on
@@ -78,7 +83,8 @@ function AviIde.arrive(json)
   vim.env.AVI_IDE_STATE = json
   unseen.watch(AviIde.state.tui, screen_lost)
   dither.enabled = AviIde.state.animations
-  if AviIde.state.file then open_file(AviIde.state.file, AviIde.state.line) end
+  -- Not now: avi waits for the answer, and opening a file can take long or fail.
+  arriving = AviIde.state.file ~= nil
   -- Without animations nothing would remove the cover it was left with.
   if dither.enabled then dither.solid() else dither.close() end
   return "ok"
@@ -121,8 +127,18 @@ end })
 
 vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
   leaving = false
-  uncover()
-  vim.cmd("silent! checktime") -- the agent may have changed files meanwhile
+  -- Not during this event, in which plugins would not notice that a file opens.
+  vim.schedule(function()
+    if arriving then
+      arriving = false
+      -- Before it is open if that is late: a question about it is under the cover.
+      local slow = vim.defer_fn(uncover, 500)
+      open_file(AviIde.state.file, AviIde.state.line)
+      if not slow:is_closing() then slow:close() end
+    end
+    uncover()
+    vim.cmd("silent! checktime") -- the agent may have changed files meanwhile
+  end)
 end })
 
 -- Quitting returns the screen to avi. Not on ExitPre: Neovim can still refuse

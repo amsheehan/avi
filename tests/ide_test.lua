@@ -704,8 +704,7 @@ function T.an_arrival_opens_its_file_at_its_line()
   local file = ui.repo .. "/a b.txt"
   local function go(line)
     ui.lua("local file, line = ...; vim.schedule(function() require('avi').ide({ file = file, line = line }) end)", file, line)
-    t.wait(function() return ui.on() == "ide" end, 5000)
-    return ui.ide(ui.repo).lua("return { vim.api.nvim_buf_get_name(0), vim.fn.line('.') }")
+    return ide_shown(ui).lua("return { vim.api.nvim_buf_get_name(0), vim.fn.line('.') }")
   end
   t.eq({ file, 2 }, go(2), "when it starts")
   to_avi(ui)
@@ -923,6 +922,10 @@ local function edit_from_avi(ui, file, line)
   return ide_shown(ui)
 end
 
+local function opens_at(server, file, line)
+  t.wait(function() return vim.deep_equal({ file, line }, place(server)) end, 5000, "the file did not open")
+end
+
 local function not_in_avi(ui, file)
   t.eq(-1, ui.lua("return vim.fn.bufnr(...)", "^" .. file .. "$"), "avi opened the file itself")
 end
@@ -1089,14 +1092,25 @@ function T.a_file_opens_in_a_window_for_files()
     vim.cmd.edit("README.md")
     _G.buffer = vim.api.nvim_get_current_buf()
   ]])
+  opens("from a file that cannot be hidden with its edits", [[
+    vim.cmd.edit("notes.txt")
+    vim.bo.bufhidden = "wipe"
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "mine" })
+    _G.window, _G.buffer = _G.editor, vim.api.nvim_get_current_buf()
+  ]])
+  t.eq({ "mine" }, server.lua("return vim.api.nvim_buf_get_lines(_G.buffer, 0, -1, false)"))
+  opens("that file itself", "vim.api.nvim_set_current_win(_G.editor); vim.cmd('silent write! | edit src/app.lua')"
+    .. " vim.bo.bufhidden = 'wipe'; vim.cmd('only | silent undojoin | normal! yyP')"
+    .. " _G.window, _G.buffer = _G.editor, vim.api.nvim_get_current_buf()")
+  t.eq(1, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
+  server.lua("vim.bo.bufhidden = ''; vim.cmd('silent undo')")
   opens("with only a sidebar", "_G.panel(false); vim.cmd.only()")
   t.eq(2, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
   opens("with only a fixed window and a floating one", "_G.panel(true); vim.cmd.only(); _G.panel(false, true)")
   t.eq(3, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
 end
 
--- A plugin's error, or a swap file of a Neovim that crashed: the file opens, and
--- the switch must not fail with "is not answering".
+-- The file opens all the same.
 function T.an_error_while_the_file_opens_is_shown_in_the_ide()
   local ui = helpers.avi({ repo = app_repo() })
   local server = to_ide(ui)
@@ -1108,8 +1122,42 @@ function T.an_error_while_the_file_opens_is_shown_in_the_ide()
   t.wait(function() return said():find("broken plugin", 1, true) end, 3000, "it said nothing")
 end
 
--- What a crashed Neovim leaves behind. The question about it needs a screen.
-function T.a_file_with_a_swap_file_opens_in_a_running_ide()
+-- The agent added lines while the IDE, which has the file open, was hidden.
+function T.a_file_that_changed_opens_at_a_line_it_did_not_have()
+  local ui = helpers.avi({ repo = app_repo() })
+  local file = ui.repo .. "/src/app.lua"
+  local server = edit_from_avi(ui, file, 1)
+  to_avi(ui)
+  server.lua("vim.o.autoread = false") -- as where Neovim cannot watch files
+  t.write(file, "0\n0\n0\none\ntwo\nthree\n")
+  vim.wait(300)
+  server.lua("vim.o.autoread = true")
+  edit_from_avi(ui, file, 5)
+  t.eq({ file, 5 }, place(server))
+  t.eq("two", server.lua("return vim.fn.getline('.')"))
+end
+
+-- Opening one can take longer than avi waits for an answer.
+function T.a_file_that_opens_slowly_does_not_stop_the_switch()
+  local ui = helpers.avi({ repo = app_repo() })
+  local server = to_ide(ui)
+  server.lua([[vim.api.nvim_create_autocmd("BufReadPost", { command = "sleep 2300m" })]])
+  to_avi(ui)
+  local said = listen(ui)
+  edit_from_avi(ui, ui.repo .. "/src/app.lua", 2)
+  opens_at(server, ui.repo .. "/src/app.lua", 2)
+  t.eq("", said())
+end
+
+-- AVI_CONFIG can be relative, and the IDE runs in another directory.
+function T.a_relative_path_is_avis_own()
+  local ui = helpers.avi({ repo = app_repo() })
+  ui.lua("vim.cmd.cd(...)", ui.repo .. "/src")
+  t.eq({ ui.repo .. "/src/app.lua", 2 }, place(edit_from_avi(ui, "app.lua", 2)))
+end
+
+-- What a crashed Neovim leaves behind. The question about it must be readable.
+function T.neovims_question_about_a_swap_file_can_be_answered()
   local swap = t.tmp()
   local ui = helpers.avi({ repo = app_repo(), config = "vim.g.mapleader = ' '\nvim.o.directory = '" .. swap .. "'" })
   local file = ui.repo .. "/src/app.lua"
@@ -1120,9 +1168,11 @@ function T.a_file_with_a_swap_file_opens_in_a_running_ide()
   local server = to_ide(ui)
   to_avi(ui)
   edit_from_avi(ui, file, 2)
-  t.eq({ file, 2 }, place(server))
-  t.wait(function() return ui.screen():find("E325: ATTENTION", 1, true) end, 3000, "it said nothing\n" .. ui.screen())
+  t.wait(function() return ui.screen():find("(E)dit anyway", 1, true) end, 3000, "no question")
+  ui.keys("e")
+  opens_at(server, file, 2)
   t.eq("n", server.lua("return vim.api.nvim_get_mode().mode"))
+  clean(ui)
   to_avi(ui)
 end
 
