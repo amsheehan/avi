@@ -757,6 +757,13 @@ local function cycle(view, field, values)
   update_session(view, { [field] = values[(index + 1) % #values + 1] })
 end
 
+local function cycle_permission(view)
+  local session = session_of(view)
+  local workspace = session and client.state.workspaces[session.workspace]
+  -- The background process refuses full auto on someone else's code.
+  cycle(view, "permission", workspace and workspace.untrusted and { "ask", "edits" } or permissions)
+end
+
 local function choose_model(view)
   local session = session_of(view)
   local directory = folder_here(view)
@@ -1125,7 +1132,7 @@ local function create(key, draft)
   cmap("n", "<leader>i", function() interrupt(view) end, "Interrupt")
   cmap("n", "<leader>m", function() choose_model(view) end, "Agent, model and effort")
   cmap("i", "<C-g>m", function() choose_model(view) end)
-  cmap("n", "<leader>P", function() cycle(view, "permission", permissions) end, "Cycle permissions")
+  cmap("n", "<leader>P", function() cycle_permission(view) end, "Cycle permissions")
   cmap("n", "<leader>q", function() edit_queue(view) end, "Queued messages")
   cmap("n", "<leader>h", function() prompt_history(view) end, "Earlier prompts")
   cmap("n", "<leader>r", function() if view.id then actions.rename() end end, "Rename the session")

@@ -9,6 +9,7 @@ local devserver = require("avi.devserver")
 local floats = require("avi.floats")
 local git = require("avi.git")
 local names = require("avi.names")
+local reviewflow = require("avi.reviewflow")
 local spotlight = require("avi.spotlight")
 local tmux = require("avi.tmux")
 local util = require("avi.util")
@@ -25,6 +26,7 @@ local runtimes = {}    -- session id -> provider adapter
 local transcripts = {} -- session id -> { items, index, ops, first }
 local requests = {}    -- session id -> { request id -> full request }
 local replays = {}     -- session id -> input to resend if resuming fails
+local removing = {}    -- workspace id -> true while its archived worktree is being removed
 local floating = {}    -- project id -> its floating terminals that run something; never saved
 local idle_ticks = 0 -- seconds of running time since a UI last polled
 local save_scheduled, loaded = false, false
@@ -231,8 +233,44 @@ local function public_request(request)
   return {
     id = request.id, kind = request.kind, title = request.title, tool = request.tool, item = request.item,
     detail = common.trim(request.detail), questions = common.trim(request.questions), plan = request.plan,
-    can_allow_session = request.kind == "approval",
+    can_allow_session = request.kind == "approval", own = request.own, data = request.data,
   }
+end
+
+-- Questions avi asks itself, with no agent waiting for the answer. A question
+-- names the step that follows it, rather than holding a function, so that it
+-- is saved with its session and still works after a restart.
+
+local answer_handlers = {} -- step -> function(session, answer, data)
+
+function M.on_answer(step, handler) answer_handlers[step] = handler end
+
+function M.ask(session, step, question, data)
+  if session.agent == "active" then fail("The agent is still working in this session.") end
+  -- Counted on the session: an id must not come back after a restart, when a
+  -- UI may still show the question that had it.
+  session.own_count = (session.own_count or 0) + 1
+  local request = public_request({
+    id = "own-" .. session.own_count, kind = "question", own = step, questions = { question }, data = data,
+  })
+  request.item = emit(session.id, { type = "question", questions = request.questions }).id
+  table.insert(session.requests, request)
+  session.unread = true
+  touch()
+  return request.id
+end
+
+local function withdraw_own_questions(session)
+  local data = transcript(session.id)
+  session.requests = vim.tbl_filter(function(request)
+    if not request.own then return true end
+    local item = vim.deepcopy(data.items[data.index[request.item]])
+    if item then
+      item.answer_text = "(not answered)"
+      emit(session.id, item)
+    end
+    return false
+  end, session.requests)
 end
 
 -- Git and pull requests ----------------------------------------------------------
@@ -256,14 +294,15 @@ local function refresh_git(workspace, with_pr)
         workspace.git = summary
         touch()
       end
-      if with_pr and (summary.pushed or workspace.pr or workspace.pr_error) then
-        local pr, problem = git.pull_request(workspace.dir)
+      local review_pr = workspace.review_pr
+      if with_pr and (summary.pushed or workspace.pr or workspace.pr_error or review_pr) then
+        local pr, problem = git.pull_request(workspace.dir, review_pr and review_pr.number)
         if problem then pr = workspace.pr end -- unknown for now, not gone
         if problem ~= workspace.pr_error then
           workspace.pr_error = problem
           touch()
         end
-        if pr and pr.branch and pr.branch ~= workspace.branch then pr = nil end
+        if pr and not review_pr and pr.branch and pr.branch ~= workspace.branch then pr = nil end
         if pr and pr.state == "closed" then pr = nil end
         if not vim.deep_equal(pr, workspace.pr) then
           -- Only a pull request that avi watched go from open to merged counts:
@@ -271,6 +310,7 @@ local function refresh_git(workspace, with_pr)
           if pr and pr.state == "merged" and workspace.pr and workspace.pr.state == "open" then
             workspace.archive_when_idle = true
           end
+          if pr and not workspace.pr then reviewflow.pull_request_appeared(workspace, pr) end
           workspace.pr = pr
           touch()
         end
@@ -345,6 +385,7 @@ devserver.on_change = function(key)
 end
 
 local function dev_start(workspace)
+  if workspace.untrusted then return false, "This workspace holds someone else's code, so avi does not run it." end
   local command = settings(workspace).dev
   if not command then return false, "No dev command. Set \"dev\" in .avi.json or ~/.config/avi/config.json." end
   if workspace.status ~= "ready" then return false, "The workspace is still being prepared." end
@@ -432,7 +473,7 @@ function M.set_title(session, title)
   if title == "" then return end
   if not session.renamed then session.name = title end
   local workspace = state.workspaces[session.workspace]
-  if not workspace or workspace.renamed then return end
+  if not workspace or workspace.renamed or session.review_role then return end
   if workspace.titled_by and workspace.titled_by ~= session.id then return end
   workspace.titled_by, workspace.name = session.id, title
   if workspace.managed and not workspace.branch_named and workspace.status == "ready" then
@@ -449,9 +490,39 @@ function M.set_title(session, title)
   end
 end
 
+-- The providers that can be told to leave out a checkout's own configuration,
+-- which can name programs to run, each with the arguments that tell its own
+-- screen so. No other provider runs on someone else's code.
+local leaves_out_configuration = {
+  claude = function() return { "--setting-sources", "user" } end,
+  codex = function(session) return { "-c", providers.codex.untrusted_argument(session) } end,
+}
+
+-- Tell the session where it runs and whose code is there. Returns why its
+-- provider must not run there, if so.
+local function place(session, workspace)
+  session.cwd = workspace.cwd
+  session.untrusted, session.untrusted_dir = workspace.untrusted, workspace.untrusted and workspace.dir or nil
+  if session.untrusted and not leaves_out_configuration[session.provider] then
+    return "avi cannot stop " .. session.provider:gsub("^%l", string.upper)
+      .. " from loading this code's own configuration. Use Claude or Codex here."
+  end
+end
+
+-- A message may carry a `mode` for its session.
 local function start_turn(session, message, is_retry)
   local workspace = state.workspaces[session.workspace]
+  local mode, unsaved = message.mode or session.mode, reviewflow.holds_commits(session) or nil
+  if mode ~= session.mode or unsaved ~= session.unsaved then
+    session.mode, session.unsaved = mode, unsaved
+    if runtimes[session.id] then
+      -- A process that is already running may have been told these when it started.
+      runtimes[session.id]:close()
+      runtimes[session.id] = nil
+    end
+  end
   local runtime = runtime_for(session)
+  withdraw_own_questions(session)
   local input = { text = message.text or "", parts = message.parts }
   if is_retry then
     -- The message being retried is already in the transcript: leave it out.
@@ -478,12 +549,14 @@ local function start_turn(session, message, is_retry)
       end
     end
   end
-  session.cwd = workspace.cwd
+  local refusal = place(session, workspace)
   local loaded_settings = settings(workspace)
   session.suggestions = loaded_settings.suggestions
   if workspace.managed then
-    session.autosave = session.mode ~= "ask" and loaded_settings.autosave or nil
-    session.git_dir = workspace.git_dir
+    session.autosave = session.mode ~= "ask" and not session.unsaved and not workspace.untrusted
+      and loaded_settings.autosave or nil
+    -- Codex may write there, and so plant a hook. avi makes no commits in someone else's code.
+    session.git_dir = not workspace.untrusted and workspace.git_dir or nil
     session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
   end
   session.agent, session.started_at, session.error = "active", os.time(), nil
@@ -491,7 +564,12 @@ local function start_turn(session, message, is_retry)
   replays[session.id] = not is_retry and message or nil
   touch()
   -- A turn that cannot start must still end, or the session stays "active".
-  local called, ok, err = pcall(runtime.send, runtime, input)
+  local called, ok, err
+  if refusal then
+    called, ok, err = true, false, refusal
+  else
+    called, ok, err = pcall(runtime.send, runtime, input)
+  end
   if not called then ok, err = false, tostring(ok) end
   if not ok then M.turn_done(session, { status = "failed", error = err }) end
 end
@@ -522,7 +600,8 @@ function M.turn_done(session, result)
   session.requests, requests[session.id] = {}, nil
   session.started_at, session.last_message_at = nil, os.time()
   session.idle_since = vim.uv.now()
-  local steering = session.steering
+  -- The message that was to take this turn over may have been removed since.
+  local steering = session.steering and #session.queue > 0
   session.steering = nil
   if result.status == "done" then
     session.agent = "done"
@@ -549,6 +628,8 @@ function M.turn_done(session, result)
     refresh_git(workspace, true)
     spotlight_sync(workspace.id)
   end
+  -- Before the queue, so that a message waiting there does not hide what ended.
+  if not steering then reviewflow.turn_done(session, result.status) end
   if result.status == "done" or steering then drain(session) end
 end
 
@@ -566,6 +647,7 @@ end
 -- Workspaces ------------------------------------------------------------------
 
 local function run_setup(workspace)
+  if workspace.untrusted then return end
   local command = settings(workspace).setup
   if not command or not workspace.managed then return end
   workspace.setup = { status = "running", command = command }
@@ -593,9 +675,12 @@ local function prepare(workspace, options)
   local ok, err = pcall(function()
     local loaded_settings = settings(workspace)
     if workspace.managed and not (workspace.dir and vim.uv.fs_stat(workspace.dir)) then
+      local checkout = workspace.checkout or {}
       local tree, create_error = worktree.create({
         repository = workspace.repository, slug = workspace.slug,
-        base = options.ref or workspace.base or loaded_settings.base, copy = loaded_settings.copy,
+        base = options.ref or workspace.base or loaded_settings.base,
+        branch = checkout.branch, detach = checkout.detach,
+        copy = not workspace.untrusted and loaded_settings.copy, hooks = not workspace.untrusted,
         fetch = options.ref == nil,
       })
       if not tree then fail(create_error) end
@@ -627,7 +712,7 @@ local function prepare(workspace, options)
     end
   end
   touch()
-  if not ok then return end
+  if not ok then return reviewflow.preparation_failed(workspace) end
   refresh_git(workspace, true)
   dev_autostart(workspace)
   for _, session in ipairs(sessions_of(workspace.id)) do drain(session) end
@@ -648,12 +733,15 @@ local function new_session(workspace, params)
     agent = "not_started", requests = {}, queue = {}, created_at = os.time(), cwd = workspace.cwd,
   }
   if kind == "chat" and not providers[session.provider] then fail("Unknown provider: " .. tostring(session.provider)) end
+  if workspace.untrusted and session.permission == "auto" then session.permission = "edits" end
   state.sessions[session.id] = session
   return session
 end
 
 local function terminal_argv(session, command)
   if providers[session.provider] then
+    local refusal = place(session, state.workspaces[session.workspace])
+    if refusal then fail(refusal) end
     local argv = { vim.fn.exepath(common.command(session.provider)) }
     if argv[1] == "" then fail("Executable is unavailable: " .. common.command(session.provider)) end
     if session.model ~= "" then vim.list_extend(argv, { "--model", session.model }) end
@@ -664,6 +752,7 @@ local function terminal_argv(session, command)
         vim.list_extend(argv, { "-c", 'model_reasoning_effort="' .. session.effort .. '"' })
       end
     end
+    if session.untrusted then vim.list_extend(argv, leaves_out_configuration[session.provider](session)) end
     return argv
   elseif command and vim.trim(command) ~= "" then
     return { "/bin/sh", "-c", command }
@@ -680,6 +769,7 @@ local function stop_session(session)
   if session.kind == "terminal" then tmux.kill(session.id) end
   if session.agent == "active" then session.agent = "stopped" end
   stop_delegates(session)
+  withdraw_own_questions(session)
   session.requests, requests[session.id], replays[session.id] = {}, nil, nil
 end
 
@@ -727,7 +817,19 @@ function api.poll(params)
   return result
 end
 
+local function is_untrusted_directory(directory)
+  for _, workspace in pairs(state.workspaces) do
+    if workspace.untrusted and workspace.dir and util.realpath(workspace.dir) == util.realpath(directory) then
+      return true
+    end
+  end
+  return false
+end
+
 -- Create a workspace with its first session, optionally with a first prompt.
+-- `checkout` ({ branch } or { detach }) puts its worktree on existing code
+-- instead of a new branch. `untrusted` marks code someone else wrote: avi
+-- copies nothing into that worktree and runs none of its commands.
 function api.start(params)
   local project = params.project and get_project(params.project)
   local directory = params.chat and util.chats_dir()
@@ -746,7 +848,8 @@ function api.start(params)
       and params.permission ~= (project.permission or loaded_settings.permission) then
     project.permission = params.permission
   end
-  local managed = repository ~= nil and (params.worktree == nil and loaded_settings.worktree or params.worktree == true)
+  local managed = repository ~= nil
+    and (params.checkout ~= nil or params.worktree == nil and loaded_settings.worktree or params.worktree == true)
   local used = {}
   for id in pairs(state.workspaces) do used[id] = true end
   local slug = repository and worktree.new_slug(repository, used) or names.pick(used)
@@ -755,6 +858,8 @@ function api.start(params)
     project = project and project.id, chat = params.chat and true or nil, repository = repository, managed = managed or nil,
     base = params.base or (project and project.base), base_ref = params.base_ref,
     forked_from = params.forked_from, status = "preparing", created_at = os.time(), opened_at = os.time(),
+    checkout = params.checkout, untrusted = params.untrusted, review_pr = params.review_pr,
+    branch_named = params.checkout and true or nil, -- a title must not rename a branch that was already there
   }
   if managed then
     if toplevel ~= directory and vim.startswith(directory, toplevel .. "/") then
@@ -762,6 +867,7 @@ function api.start(params)
     end
   else
     workspace.dir, workspace.cwd = toplevel or directory, directory
+    workspace.untrusted = workspace.untrusted or is_untrusted_directory(workspace.dir) or nil
   end
   state.workspaces[slug] = workspace
   local session = new_session(workspace, params)
@@ -894,6 +1000,8 @@ function api.queue_set(params)
   end
   session.queue = queue
   touch()
+  local workspace = state.workspaces[session.workspace]
+  if workspace then reviewflow.queue_changed(workspace) end
   return true
 end
 
@@ -923,12 +1031,17 @@ end
 
 function api.respond(params)
   local session = get_session(params.session)
-  local request = requests[session.id] and requests[session.id][params.request]
+  local own = vim.tbl_filter(function(pending) return pending.own and pending.id == params.request end, session.requests)[1]
+  local request = own or requests[session.id] and requests[session.id][params.request]
   local runtime = runtimes[session.id]
-  if not request or not runtime then fail("That request is no longer pending.") end
+  if not request or not (own or runtime) then fail("That request is no longer pending.") end
   local response = params.response or {}
-  if not runtime:respond(request, response) then fail("Could not deliver the response.") end
-  requests[session.id][request.id] = nil
+  local handler = own and (answer_handlers[own.own]
+    or fail("avi no longer knows what follows this question. Send a message to continue without it."))
+  if not own then
+    if not runtime:respond(request, response) then fail("Could not deliver the response.") end
+    requests[session.id][request.id] = nil
+  end
   session.requests = vim.tbl_filter(function(pending) return pending.id ~= request.id end, session.requests)
   local data = transcript(session.id)
   local item = request.item and data.index[request.item] and vim.deepcopy(data.items[data.index[request.item]])
@@ -947,6 +1060,9 @@ function api.respond(params)
     notice(session.id, "Declined: " .. tostring(what or "request"))
   end
   touch()
+  if own then
+    handler(session, response.answers and response.answers[own.questions[1].question] or response.message, own.data)
+  end
   return true
 end
 
@@ -969,6 +1085,9 @@ end
 function api.session_update(params)
   local session = get_session(params.session)
   local fields = params.fields or {}
+  if fields.permission == "auto" and (state.workspaces[session.workspace] or {}).untrusted then
+    fail("Full auto is off in a workspace that holds someone else's code.")
+  end
   if fields.name then
     session.name, session.renamed = vim.trim(fields.name), true
   end
@@ -1112,6 +1231,10 @@ function api.spotlight(params)
   if not workspace.managed or workspace.status ~= "ready" or workspace.archived_at then
     fail("Spotlight needs a workspace with its own worktree.")
   end
+  -- The dev server the user runs there, and avi's own settings, would come from it.
+  if workspace.untrusted then
+    fail("This workspace holds someone else's code, so avi does not show it in your main checkout.")
+  end
   local resolve = params.resolve
   if resolve ~= nil and not vim.tbl_contains({ "stash", "carry", "discard" }, resolve) then
     fail("Unknown way to resolve changes: " .. tostring(resolve))
@@ -1183,12 +1306,22 @@ local function teardown(workspace, force)
   devserver.forget(workspace.id)
   workspace.dev = nil
   if workspace.managed and workspace.dir then
+    if workspace.checkout and workspace.checkout.detach then
+      -- Un-archiving returns to where the worktree is now, not to where it began.
+      local head = git.head(workspace.dir)
+      if head then
+        workspace.checkout.detach, workspace.branch = head, git.current_branch(workspace.dir)
+      end
+    end
     local repository, directory, branch = workspace.repository, workspace.dir, workspace.branch
     workspace.worktree_deleted = true
+    removing[workspace.id] = true
     util.async(function()
       -- Give the agent and dev server a moment to let go of the directory.
       util.sleep(300)
-      local removed, why = worktree.remove(repository, directory, { force = true, branch = branch })
+      local ok, removed, why = pcall(worktree.remove, repository, directory, { force = true, branch = branch })
+      removing[workspace.id] = nil
+      if not ok then removed, why = false, removed end
       if not removed then
         workspace.worktree_deleted = nil
         workspace.cleanup_error = "Could not remove the worktree at " .. directory .. ": " .. tostring(why)
@@ -1213,10 +1346,63 @@ function api.archive(params)
   teardown(workspace, params.force)
   if keep then
     workspace.archived_at = os.time()
+    reviewflow.archived(workspace)
   else
     delete_workspace(workspace)
   end
   touch()
+  return true
+end
+
+-- Bring an archived workspace back: its worktree at the old path, on the
+-- branch (or commit) it was on. Its conversation was never gone.
+function api.unarchive(params)
+  local workspace = get_workspace(params.workspace)
+  if not workspace.archived_at then return true end
+  local repository = workspace.repository
+  if not workspace.managed then
+    local current = repository and git.current_branch(workspace.dir)
+    if repository and workspace.branch and current ~= workspace.branch then
+      error({
+        avi = "Your checkout is on " .. (current or "no branch") .. ". Switch it to " .. workspace.branch .. " first.",
+        wrong_branch = true,
+      }, 0)
+    end
+    workspace.archived_at = nil
+    touch()
+    refresh_git(workspace, true)
+    return true
+  end
+  -- Until it ends, the branch may still be deleted although the directory is gone.
+  if removing[workspace.id] then fail("The old worktree is still being removed. Try again in a moment.") end
+  local checkout = workspace.branch and { branch = workspace.branch } or workspace.checkout or {}
+  local gone
+  if workspace.dir and vim.uv.fs_stat(workspace.dir) then
+    -- Its removal failed or was cut short. `prepare` uses a directory that is there.
+    if not worktree.is_intact(repository, workspace.dir, checkout.branch, checkout.detach) then
+      fail("The directory " .. workspace.dir .. " still exists but is not a usable worktree "
+        .. (checkout.branch and "on the branch " .. checkout.branch or "at the commit " .. checkout.detach:sub(1, 7))
+        .. ", so it must be removed first.")
+    end
+  elseif checkout.branch and worktree.find_branch(repository, checkout.branch) ~= "local" then
+    -- Only origin can have it, and what is known of origin may be out of date.
+    if git.has_remote(repository) then git.fetch(repository) end
+    gone = not worktree.find_branch(repository, checkout.branch) and "branch " .. checkout.branch
+  elseif checkout.detach then
+    gone = not git.ref_exists(repository, checkout.detach) and "commit " .. checkout.detach:sub(1, 7)
+  end
+  if gone then
+    error({ avi = "The " .. gone .. " no longer exists, so this workspace cannot be un-archived.", branch_gone = true }, 0)
+  end
+  -- Kept on the workspace, so that a retry after a failure uses it as well.
+  workspace.checkout = next(checkout) and checkout or nil
+  workspace.archived_at, workspace.worktree_deleted, workspace.cleanup_error = nil, nil, nil
+  -- Forgotten, or a merge that happened while it was archived would look like
+  -- one avi watched, and archive it again.
+  workspace.archive_when_idle, workspace.pr = nil, nil
+  workspace.status, workspace.error = "preparing", nil
+  touch()
+  util.async(function() prepare(workspace) end)
   return true
 end
 
@@ -1235,6 +1421,7 @@ function api.session_delete(params)
     fail("This is the workspace's only session. Archive or delete the workspace instead.")
   end
   forget_session(session)
+  reviewflow.session_gone(session)
   touch()
   return true
 end
@@ -1251,7 +1438,7 @@ function api.fork(params)
     effort = source.effort, permission = source.permission, worktree = workspace.repository ~= nil,
     project = workspace.project, chat = workspace.chat, name = params.name, forked_from = workspace.id,
     base = workspace.base, base_ref = workspace.base_ref,
-    ref = workspace.repository and git.head(workspace.dir) or nil,
+    ref = workspace.repository and git.head(workspace.dir) or nil, untrusted = workspace.untrusted,
   })
   if workspace.chat then
     -- Nothing else tells it apart in the list until its first message.
@@ -1263,6 +1450,24 @@ function api.fork(params)
   end
   return result
 end
+
+-- Code reviews, which reviewflow.lua drives.
+
+local review_host = {
+  state = function() return state end,
+  sessions_of = sessions_of, new_session = new_session, transcript = transcript,
+  enqueue = function(session, message)
+    table.insert(session.queue, message)
+    touch()
+    drain(session)
+  end,
+  emit = emit, notice = notice, touch = touch,
+  start = api.start, unarchive = api.unarchive, ask = M.ask, on_answer = M.on_answer,
+}
+reviewflow.setup(review_host)
+
+function api.reviews(params) return reviewflow.list(params) end
+function api.review_start(params) return reviewflow.start(params) end
 
 local busy
 
@@ -1293,7 +1498,9 @@ function M.load()
   if saved and type(saved.workspaces) == "table" and type(saved.sessions) == "table" then state = saved end
   local live = tmux.available() and tmux.sessions() or {}
   for id, session in pairs(state.sessions) do
-    session.requests, session.queue = {}, session.queue or {}
+    -- An agent's requests ended with its process; avi's own questions still work.
+    session.requests = vim.tbl_filter(function(request) return request.own end, session.requests or {})
+    session.queue = session.queue or {}
     if session.kind == "terminal" then
       if not live[id] then state.sessions[id] = nil end
     elseif session.agent == "active" then
@@ -1316,6 +1523,7 @@ function M.load()
     end
     if workspace.setup and workspace.setup.status == "running" then workspace.setup.status = "failed" end
   end
+  reviewflow.load()
   rev = rev + 1
 end
 
@@ -1327,7 +1535,11 @@ function M.call(method, params)
   local ok, result = pcall(handler, params or {})
   if ok then return { result = result } end
   if type(result) == "table" and result.avi then
-    return { error = result.avi, dirty = result.dirty, main_dirty = result.main_dirty }
+    return {
+      error = result.avi, dirty = result.dirty, main_dirty = result.main_dirty,
+      branch_gone = result.branch_gone, wrong_branch = result.wrong_branch,
+      archived = result.archived, busy = result.busy, no_project = result.no_project, name = result.name,
+    }
   end
   return { error = tostring(result) }
 end
@@ -1438,7 +1650,8 @@ function M._reset()
   M.shutdown()
   state, rev, loaded, idle_ticks = { workspaces = {}, sessions = {}, projects = {} }, 1, false, 0
   runtimes, transcripts, requests, replays, refreshing, syncing = {}, {}, {}, {}, {}, {}
-  floating = {}
+  floating, removing = {}, {}
+  reviewflow.setup(review_host)
 end
 M._state = function() return state end
 M._spotlight_sync = spotlight_sync
