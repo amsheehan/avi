@@ -145,7 +145,7 @@ function M.close()
   vim.api.nvim_clear_autocmds({ group = group })
   local current = vim.api.nvim_get_current_win()
   local inside = current == closing.tree_window or current == closing.diff_window
-  if vim.api.nvim_win_is_valid(closing.diff_window) then unified.clear(closing.diff_buffer, closing.diff_window) end
+  unified.forget(closing.diff_buffer)
   for _, window in ipairs({ closing.tree_window, closing.diff_window }) do
     if vim.api.nvim_win_is_valid(window) then vim.api.nvim_win_close(window, true) end
   end

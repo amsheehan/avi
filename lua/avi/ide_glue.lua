@@ -203,15 +203,17 @@ vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = function(
   pcall(vim.cmd.connect, AviIde.state.ui)
 end })
 
--- Another one after each edit, and in each process.
+-- Another one after each edit, with another name, and in each process.
 local function version(buffer)
-  return table.concat({ vim.fn.getpid(), buffer, vim.api.nvim_buf_get_changedtick(buffer) }, ":")
+  local name = vim.fn.sha256(vim.api.nvim_buf_get_name(buffer))
+  return table.concat({ vim.fn.getpid(), buffer, vim.api.nvim_buf_get_changedtick(buffer), name }, ":")
 end
 
--- Another one after each change of the buffer's file on disk.
+-- Another one after each change of the buffer's file on disk. Not by the time of the
+-- last change, which can be set to anything; ctime cannot.
 local function disk(buffer)
   local stat = vim.uv.fs_stat(vim.api.nvim_buf_get_name(buffer))
-  return stat and table.concat({ stat.mtime.sec, stat.mtime.nsec, stat.size }, ":") or ""
+  return stat and table.concat({ stat.ino, stat.ctime.sec, stat.ctime.nsec, stat.size }, ":") or ""
 end
 
 -- A plugin writes "acwrite" buffers itself. Other types are plugins' windows,
@@ -239,14 +241,29 @@ function AviIde.unsaved()
   return #files == 0 and "[]" or vim.json.encode(files)
 end
 
--- Write every unsaved file. Given what the user has seen, version -> disk (see
--- AviIde.unsaved), not one that was edited or changed on disk since: that gives "changed".
+-- Who has a use for this IDE: "shown" while it is on a screen, "other" while an avi
+-- other than the one at the socket `avi` showed it last and still runs. Without `avi`
+-- that does not count.
+local function user(avi)
+  if #vim.api.nvim_list_uis() > 0 then return "shown" end
+  local last = AviIde.state
+  if avi and last.ui ~= avi and last.tui and vim.uv.kill(last.tui, 0) == 0 then return "other" end
+end
+
+function AviIde.user(json) return user(decode(json).avi) or "free" end
+
+-- Write every unsaved file. Given { seen, avi }, only when nobody else uses this IDE,
+-- and of what the user has seen, version -> disk (see AviIde.unsaved), not a file that
+-- was edited or changed on disk since: that gives "changed".
 function AviIde.save(json)
-  local seen, changed = decode(json), false
+  local limits, changed = decode(json), false
+  local seen = type(limits) == "table" and limits.seen
+  local taken = seen and user(limits.avi)
+  if taken then return taken end
   for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_valid(buffer) and is_unsaved(buffer) and not vim.bo[buffer].readonly then
       -- Asked for each, as writing one can take long and can change others.
-      if type(seen) == "table" and seen[version(buffer)] ~= disk(buffer) then
+      if seen and seen[version(buffer)] ~= disk(buffer) then
         changed = true
       else
         -- Not :wall: for a file that changed on disk it asks whether to write over
@@ -261,24 +278,16 @@ function AviIde.save(json)
   return AviIde.unsaved() == "[]" and "ok" or changed and "changed" or "unsaved"
 end
 
--- Who has a use for this IDE, asked by the avi whose socket is given: "shown" while
--- it is on a screen, "other" while another avi that showed it last still runs, or "free".
-function AviIde.user(json)
-  if #vim.api.nvim_list_uis() > 0 then return "shown" end
-  local avi = AviIde.state
-  local runs = avi.tui and vim.uv.kill(avi.tui, 0) == 0
-  return runs and avi.ui ~= decode(json) and "other" or "free"
-end
-
--- Quit, dropping unsaved edits. Given a list of versions (see AviIde.unsaved), only
--- when nothing else is unsaved and no screen shows this IDE: checked here, as avi
--- could not ask and stop it in one step.
+-- Quit, dropping unsaved edits. Given { seen, avi } as AviIde.save, only when nobody
+-- else uses this IDE and nothing else is unsaved: checked here, as avi could not ask
+-- and stop it in one step.
 function AviIde.stop(json)
-  local seen = decode(json)
-  if type(seen) == "table" then
-    if #vim.api.nvim_list_uis() > 0 then return "shown" end
-    for _, file in ipairs(vim.json.decode(AviIde.unsaved())) do
-      if not vim.list_contains(seen, file.version) then return "unsaved" end
+  local limits = decode(json)
+  if type(limits) == "table" then
+    local taken = user(limits.avi)
+    if taken then return taken end
+    for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
+      if is_unsaved(buffer) and not limits.seen[version(buffer)] then return "unsaved" end
     end
   end
   -- Later, so this reply gets out first.

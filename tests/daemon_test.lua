@@ -764,6 +764,26 @@ function T.archiving_stops_the_workspaces_ide()
   end
 end
 
+-- A configuration can write files as its Neovim quits.
+function T.what_the_ide_writes_as_it_stops_counts_as_uncommitted()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local address, server = start_ide(ws.dir, "changed")
+  server.lua([[
+    vim.cmd("edit!")
+    vim.api.nvim_list_uis = function() return {} end
+    vim.api.nvim_create_autocmd("VimLeavePre", { command = "call writefile(['notes'], 'notes.txt')" })
+  ]])
+  local refused = daemon.call("archive", { workspace = ws.id })
+  t.eq(false, require("avi.ide").running(address))
+  t.eq(true, refused.dirty)
+  t.eq(nil, ws.archived_at)
+  t.eq("notes\n", t.read(ws.dir .. "/notes.txt"))
+end
+
 -- avi's screen asks about them first; whatever comes past it loses nothing.
 function T.a_workspace_with_unsaved_ide_files_is_not_archived_even_when_forced()
   if vim.fn.executable("tmux") ~= 1 then return end

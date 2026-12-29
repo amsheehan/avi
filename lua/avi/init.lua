@@ -276,11 +276,7 @@ end
 -- IDE that another avi uses is left to that one. `proceed` is told whether the user went
 -- on although an IDE did not answer; that one still runs.
 local function review(directories, title, quitting, proceed)
-  local own = own_address()
-  local function in_use(address)
-    local user = ide.send(address, "user", own)
-    return user == "shown" or quitting and user == "other"
-  end
+  local avi = quitting and own_address() or nil
 
   -- The running IDEs, without `files` where one does not answer; or nil and why not.
   local function gather()
@@ -289,7 +285,7 @@ local function review(directories, title, quitting, proceed)
       if not seen[address] and vim.uv.fs_stat(address) then
         seen[address] = true -- one directory can have two names
         local name, files = vim.fs.basename(directory), ide.unsaved(address)
-        if files and in_use(address) then
+        if files and ide.user(address, avi) then
           if not quitting then return nil, "The IDE for " .. name .. " is on another screen." end
         elseif files or ide.alive(address) then
           groups[#groups + 1] = { name = name, address = address, files = files }
@@ -305,7 +301,7 @@ local function review(directories, title, quitting, proceed)
     for _, group in ipairs(groups) do
       if not group.files then
         unanswered = true
-      elseif in_use(group.address) or select(2, ide.stop(group.address, group.files)) then
+      elseif select(2, ide.stop(group.address, group.files, avi)) then
         stays = true
       end
     end
@@ -316,8 +312,8 @@ local function review(directories, title, quitting, proceed)
   local function save()
     local changed
     for _, group in ipairs(groups) do
-      if group.files and #group.files > 0 and not in_use(group.address) then
-        changed = select(2, ide.save(group.address, group.files)) or changed
+      if group.files and #group.files > 0 then
+        changed = select(2, ide.save(group.address, group.files, avi)) or changed
       end
     end
     go(changed and "These changed meanwhile." or "These could not be saved.")

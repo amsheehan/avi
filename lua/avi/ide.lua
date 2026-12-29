@@ -132,29 +132,43 @@ function M.unsaved(address)
   return type(files) == "table" and files or nil
 end
 
--- Write every file with unsaved edits. Given `files`, what `unsaved` returned, only
--- those that are still as they were then, here and on disk. Returns whether nothing is
--- left unsaved, so false also for an untitled buffer, and second "changed" when a file
--- was not as it was. Formatting on save can be slow.
-function M.save(address, files)
-  local seen = files and vim.empty_dict()
-  for _, file in ipairs(files or {}) do seen[file.version] = file.disk end
-  local reply = M.send(address, "save", seen, 10000)
-  return reply == "ok", reply == "changed" and reply or nil
+-- What save and stop may touch: `files`, as `unsaved` returned them, and not when the
+-- IDE is on a screen, or another avi than the one at the socket `avi`, if given, uses it.
+local function limits(files, avi)
+  if not files then return nil end
+  local seen = vim.empty_dict()
+  for _, file in ipairs(files) do seen[file.version] = file.disk end
+  return { seen = seen, avi = avi }
 end
 
--- Stop the IDE, dropping unsaved edits. Given `files`, what `unsaved` returned, only
--- those: it stays when anything else is unsaved, or when a screen shows it. Returns
--- whether it is gone and, second, why it stays: "unsaved", "shown", or "silent" when it
--- does not answer. Without a reason it has agreed to stop, and only takes long.
-function M.stop(address, files)
+-- Whether somebody else uses the IDE: "shown" when it is on a screen, "other" when
+-- it is hidden but another avi than the one at the socket `avi`, if given, returns to it.
+function M.user(address, avi)
+  local user = M.send(address, "user", { avi = avi })
+  return (user == "shown" or user == "other") and user or nil
+end
+
+-- Write every file with unsaved edits, or see `limits`: only those that are still as
+-- they were, here and on disk. Returns whether nothing is left unsaved, so false also for
+-- an untitled buffer, and second "changed" when a file was not as it was, or who uses
+-- the IDE (see `user`). Formatting on save can be slow.
+function M.save(address, files, avi)
+  local reply = M.send(address, "save", limits(files, avi), 10000)
+  return reply == "ok", (reply == "changed" or reply == "shown" or reply == "other") and reply or nil
+end
+
+-- Stop the IDE, dropping unsaved edits, or see `limits`: it stays when anything else is
+-- unsaved. Returns whether it is gone and, second, why it stays: "unsaved", who uses it
+-- (see `user`), or "silent" when it does not answer. Without a reason it has agreed to
+-- stop, and only takes long.
+function M.stop(address, files, avi)
   -- One that hangs would obey later, when nobody expects it any more.
   if not M.running(address) then
     local there = M.alive(address)
     return not there, there and "silent" or nil
   end
-  local reply = M.send(address, "stop", files and vim.tbl_map(function(file) return file.version end, files))
-  if reply == "unsaved" or reply == "shown" then return false, reply end
+  local reply = M.send(address, "stop", limits(files, avi))
+  if reply == "unsaved" or reply == "shown" or reply == "other" then return false, reply end
   -- Until a screen has attached the glue is not loaded; then quit directly.
   if reply ~= "ok" then M.call(address, [[luaeval('AviIde and 1 or vim.cmd("qa!")')]]) end
   local gone = wait(3000, function() return not M.alive(address) end)

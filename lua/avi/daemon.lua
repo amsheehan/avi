@@ -1133,9 +1133,12 @@ end
 -- `params` are those of api.archive: `force` discards uncommitted changes, `abandon_ide`
 -- leaves an IDE behind that does not answer.
 local function teardown(workspace, params)
-  if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not params.force and git.is_dirty(workspace.dir) then
-    error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
+  local function refuse_changes()
+    if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not params.force and git.is_dirty(workspace.dir) then
+      error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
+    end
   end
+  refuse_changes()
   -- While the directory exists, as the address comes from its real path. The UI has
   -- asked about unsaved files by now; what turned up since then is not dropped.
   local address = workspace.dir and ide.address(workspace.dir)
@@ -1144,6 +1147,7 @@ local function teardown(workspace, params)
     if stays == "shown" then fail("The workspace's IDE is on another screen.") end
     if stays == "unsaved" then fail("The workspace's IDE has unsaved files.") end
     if stays and not params.abandon_ide then fail("The workspace's IDE is not answering.") end
+    refuse_changes() -- it can write files as it quits
   end
   local spotlighted = workspace.repository and state.spotlights and state.spotlights[workspace.repository]
   if spotlighted and spotlighted.workspace == workspace.id then

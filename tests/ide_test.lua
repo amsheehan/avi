@@ -22,6 +22,9 @@ local function edit(server)
   ]])
 end
 
+-- As if it were on no screen. avi saves and stops only an IDE that is hidden.
+local function hide(server) server.lua("vim.api.nvim_list_uis = function() return {} end") end
+
 function T.an_ide_starts_in_its_directory_with_a_clean_environment()
   -- Whoever runs the tests may have these; they would replace the test's own
   -- configuration.
@@ -277,7 +280,7 @@ function T.stop_can_be_limited_to_the_edits_that_were_seen()
   local address, server = open()
   edit(server)
   t.eq({ false, "shown" }, { ide.stop(address, ide.unsaved(address)) })
-  server.lua("vim.api.nvim_list_uis = function() return {} end")
+  hide(server)
   t.eq({ false, "unsaved" }, { ide.stop(address, {}) })
   local seen = ide.unsaved(address)
   server.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'more' })")
@@ -295,6 +298,7 @@ function T.save_can_be_limited_to_what_was_seen()
   end
   change("b.txt", "mine")
   change("c.txt", "mine")
+  hide(server)
   server.lua([[
     vim.api.nvim_create_autocmd("BufWritePost", { pattern = "README.md", callback = function()
       vim.fn.writefile({ "written by a hook" }, "b.txt")
@@ -317,6 +321,42 @@ function T.save_can_be_limited_to_what_was_seen()
   t.eq("mine again\n", t.read(directory .. "/b.txt"))
 end
 
+function T.a_renamed_buffer_has_not_been_seen()
+  local address, server, directory = open()
+  server.lua("vim.cmd.edit('new.txt'); vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'mine' })")
+  hide(server)
+  local seen = ide.unsaved(address)
+  server.lua("vim.api.nvim_buf_set_name(0, 'other.txt')")
+  t.eq({ false, "changed" }, { ide.save(address, seen) })
+  t.eq(nil, t.read(directory .. "/other.txt"))
+end
+
+-- As when an archive is unpacked over it.
+function T.a_replaced_file_has_not_been_seen_whatever_its_date()
+  local address, server, directory = open()
+  edit(server)
+  hide(server)
+  local seen = ide.unsaved(address)
+  t.sh(directory, "echo agent > new && touch -r README.md new && mv new README.md") -- as long as "hello"
+  t.eq({ false, "changed" }, { ide.save(address, seen) })
+  t.eq("agent\n", t.read(directory .. "/README.md"))
+end
+
+-- It is that avi's to return to, from the moment it asks for it.
+function T.an_ide_that_another_avi_took_over_is_neither_saved_nor_stopped()
+  local address, server, directory = open()
+  edit(server)
+  hide(server)
+  server.lua("AviIde.state.ui = '/theirs'")
+  local seen = ide.unsaved(address)
+  t.eq({ false, "other" }, { ide.save(address, seen, "/ours") })
+  t.eq("hello\n", t.read(directory .. "/README.md"))
+  t.eq({ false, "other" }, { ide.stop(address, seen, "/ours") })
+  t.ok(server.alive())
+  t.eq({ true }, { ide.save(address, seen, "/theirs") })
+  t.eq({ true }, { ide.stop(address, {}, "/theirs") })
+end
+
 -- Buffers and their changes are counted from the start again in each process.
 function T.edits_seen_in_an_ide_that_ended_say_nothing_about_the_next_one()
   local address, server, directory = open()
@@ -327,7 +367,7 @@ function T.edits_seen_in_an_ide_that_ended_say_nothing_about_the_next_one()
   helpers.attach(address)
   server = helpers.server(address)
   edit(server)
-  server.lua("vim.api.nvim_list_uis = function() return {} end")
+  hide(server)
   t.eq({ false, "unsaved" }, { ide.stop(address, seen) })
 end
 
@@ -2028,10 +2068,17 @@ end
 function T.a_closed_pane_leaves_no_diff_behind()
   local unsaved, unified = require("avi.ui.unsaved"), require("avi.ui.unified")
   local before = vim.tbl_count(unified._gutters)
-  unsaved.open({ title = "Quit avi", groups = { { name = "it", files = { { path = "", name = "it", lines = { "a" } } } } } })
-  t.eq(before + 1, vim.tbl_count(unified._gutters))
-  unsaved.close()
-  t.eq(before, vim.tbl_count(unified._gutters))
+  for _, close in ipairs({ unsaved.close, function()
+    vim.api.nvim_feedkeys("\t", "xm", false)
+    vim.cmd.close()
+  end }) do
+    unsaved.open({ title = "Quit avi", groups = { { name = "it", files = { { path = "", name = "it", lines = { "a" } } } } } })
+    t.eq(before + 1, vim.tbl_count(unified._gutters))
+    close()
+    vim.wait(100)
+    t.eq(before, vim.tbl_count(unified._gutters))
+    t.eq(1, #vim.api.nvim_list_wins())
+  end
 end
 
 -- On its screen, or hidden while it is that avi's to return to.
