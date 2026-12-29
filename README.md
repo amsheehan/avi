@@ -373,15 +373,17 @@ in.
 The pull requests are in three groups: **Yours**, **Needs your review** and
 **Needs your team's review**. A row shows the mark of the pull request's
 workspace if avi has one (`▫` when it is archived), the repository and number,
-the title, the author outside Yours, `draft`, the checks and the age. avi
-keeps the list for a minute.
+the title, the author outside Yours, `draft`, the checks and the age. The
+checks show only for a pull request avi already tracks in a workspace, so a
+blank there does not mean the pull request has no checks. avi keeps the list
+for a minute.
 
 | Key | Action |
 | --- | --- |
 | `Enter` | Review the pull request. |
 | `o` | Open it in the browser. |
 | `r` | Fetch the list again. |
-| `Esc` | Close. |
+| `q`, `Esc` | Close. |
 
 A pull request can be reviewed when one of your projects has its repository as
 `origin` (for your own pull requests, the repository of its branch counts too).
@@ -393,7 +395,9 @@ The others are dimmed and say `no project here`.
   there, and its results go to the session that made the pull request, or else
   the workspace's oldest chat. It judges the worktree as it stands, with what
   you have not committed or pushed. If the workspace uses your own checkout, the
-  checkout has to be on the pull request's branch.
+  checkout has to be on the pull request's branch. This goes for someone else's
+  pull request too, and avi then uses your workspace
+  [as it is](#someone-elses-code-is-not-run).
 - **That workspace is archived.** avi asks before un-archiving it. If its branch
   no longer exists, it offers a new workspace instead.
 - **A chat there is still working.** avi asks before reviewing code that is
@@ -402,9 +406,9 @@ The others are dimmed and say `no project here`.
   project's `origin`, avi makes one on that branch, named `Review: <title>`,
   and prepares it like any other. If the branch is checked out somewhere else,
   git refuses and the review stops.
-- **Someone else's pull request.** avi makes a workspace detached at its newest
-  commit. Picking it again reuses that workspace, moved to the newest commit,
-  unless you archived it.
+- **Someone else's pull request, with no workspace of yours.** avi makes a
+  workspace detached at its newest commit. Picking it again reuses that
+  workspace, moved to the newest commit, unless you archived it.
 
 The reviewer is a chat in that workspace named `Review #<n>`, in ask mode. When
 another agent is installed it uses that one rather than the session's, which on
@@ -434,7 +438,8 @@ If posting fails, the session says why.
 ### The questions
 
 After the review the session has a question, shown with `?` in the sidebar.
-`<Leader>a` or `ga` answers it.
+`<Leader>a` or `ga` answers it. A first round that finds nothing asks none: the
+session shows the review, says "The review found nothing." and the review ends.
 
 | Question | When | Answers |
 | --- | --- | --- |
@@ -465,19 +470,25 @@ Questions already asked survive a restart.
 
 ### Someone else's code is not run
 
-A workspace holding someone else's pull request gets no setup command, no dev
-server and no copied `.env` files. Agents do not load the checkout's own agent
-settings, full auto is off, Gemini is not available, and only Claude or Codex
-reviews. avi does not commit or push from it or show it with Spotlight, and git
-hooks are off for avi's own git commands there.
+A workspace avi creates to review someone else's pull request gets no setup
+command, no dev server and no copied `.env` files. Agents do not load the
+checkout's own agent settings, full auto is off, Gemini is not available, and
+only Claude or Codex reviews. avi does not commit or push from it or show it
+with Spotlight, and git hooks are off for avi's own git commands there.
+
+This is not so for a workspace you already have on that pull request or its
+branch, such as your own checkout switched to a colleague's branch. avi uses it
+as it is: its agents, settings, permissions, commit and push all behave as in
+any workspace of yours. The findings are still held until you choose what to
+post, and fix is still not offered.
 
 One limit: a program that your own git configuration names by a path inside the
 checkout (`core.fsmonitor`, a `filter` or `textconv`, `hook.<name>.command`)
 would still run.
 
-Your own pull request from a fork, or from any repository other than the
-project's `origin`, is treated as someone else's code: it cannot be fixed here.
-It is still posted straight away.
+With no workspace on it, your own pull request from a fork, or from any
+repository other than the project's `origin`, is treated as someone else's code:
+it cannot be fixed here. It is still posted straight away.
 
 avi on your computer and avi on a cloud machine keep separate sessions. Review
 a pull request where its session lives; elsewhere it gets a new workspace.
