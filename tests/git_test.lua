@@ -145,6 +145,92 @@ function T.worktree_remove_keeps_dirty_work_and_unmerged_branches()
   t.ok(vim.uv.fs_stat(repo .. "/README.md"))
 end
 
+function T.a_worktree_can_check_out_an_existing_local_branch()
+  local repo = t.repo({ [".gitignore"] = ".env\n" })
+  t.write(repo .. "/.env", "SECRET=1\n")
+  t.sh(repo, "git switch -q -c feature && echo work > work.txt && git add -A && git commit -qm work && git switch -q main")
+  local tree = assert(worktree.create({ repository = repo, slug = "crow", branch = "feature", copy = { ".env" } }))
+  t.eq("feature", tree.branch)
+  t.eq("feature", git.current_branch(tree.path))
+  t.eq("work\n", t.read(tree.path .. "/work.txt"))
+  t.eq("SECRET=1\n", t.read(tree.path .. "/.env"))
+  t.eq("main", tree.base)
+  t.eq("", t.sh(repo, "git branch --list 'avi/*'"))
+  t.ok(worktree.remove(repo, tree.path))
+  t.match("feature", t.sh(repo, "git branch --list feature"), "a branch avi did not make is kept")
+end
+
+function T.a_worktree_can_check_out_a_branch_that_only_origin_has()
+  local origin = t.repo()
+  local clone = t.tmp() .. "/clone"
+  t.sh(origin, "git clone -q . " .. clone)
+  t.sh(origin, "git switch -q -c feature && echo work > work.txt && git add -A && git commit -qm work && git switch -q main")
+  local tree = assert(worktree.create({ repository = clone, slug = "crow", branch = "feature" }))
+  t.eq("feature", tree.branch)
+  t.eq("work\n", t.read(tree.path .. "/work.txt"))
+  t.eq("origin/feature", t.sh(tree.path, "git rev-parse --abbrev-ref feature@{upstream}"))
+  t.eq("", t.sh(clone, "git branch --list 'avi/*'"))
+  local missing, err = worktree.create({ repository = clone, slug = "wren", branch = "nowhere" })
+  t.eq(nil, missing)
+  t.eq("The branch nowhere no longer exists.", err)
+end
+
+function T.a_worktree_whose_directory_was_deleted_by_hand_can_be_created_again()
+  local repo = t.repo()
+  local tree = assert(worktree.create({ repository = repo, slug = "crow" }))
+  t.sh(repo, "rm -rf " .. tree.path)
+  local again = assert(worktree.create({ repository = repo, slug = "crow", branch = tree.branch }))
+  t.eq(tree.branch, git.current_branch(again.path))
+end
+
+function T.a_removal_cut_short_after_the_move_to_the_trash_does_not_block_the_branch()
+  local repo = t.repo()
+  local tree = assert(worktree.create({ repository = repo, slug = "crow" }))
+  local trash = worktree.root(repo) .. "/.trash"
+  vim.fn.mkdir(trash, "p")
+  t.sh(repo, "git worktree move " .. tree.path .. " " .. trash .. "/crow-123")
+  -- Another slug's trash, which starts the same way.
+  vim.fn.mkdir(trash .. "/crow-2-123", "p")
+  local again = assert(worktree.create({ repository = repo, slug = "crow", branch = tree.branch }))
+  t.eq(tree.branch, git.current_branch(again.path))
+  t.eq(nil, vim.uv.fs_stat(trash .. "/crow-123"))
+  t.ok(vim.uv.fs_stat(trash .. "/crow-2-123"))
+end
+
+-- A repository with a pull request's commit that only refs/avi/pr/1 holds.
+local function repo_with_pull_request(files)
+  local repo = t.repo()
+  t.sh(repo, "git switch -q --detach")
+  for path, text in pairs(files or { ["theirs.txt"] = "theirs\n" }) do t.write(repo .. "/" .. path, text) end
+  t.sh(repo, "git add -A && git commit -qm theirs && git update-ref refs/avi/pr/1 HEAD && git switch -q main")
+  return repo, t.sh(repo, "git rev-parse refs/avi/pr/1")
+end
+
+function T.a_worktree_can_be_detached_at_a_commit_and_is_not_rescued_when_a_ref_holds_it()
+  local repo, sha = repo_with_pull_request()
+  local tree = assert(worktree.create({ repository = repo, slug = "crow", detach = sha, copy = false }))
+  t.eq(nil, tree.branch)
+  t.eq(nil, git.current_branch(tree.path))
+  t.eq(sha, git.head(tree.path))
+  t.eq({}, tree.copied)
+  t.eq("", t.sh(repo, "git branch --list 'avi/*'"))
+  t.ok(worktree.remove(repo, tree.path))
+  t.eq(nil, vim.uv.fs_stat(tree.path))
+  t.eq("", t.sh(repo, "git branch --list 'avi/*'"), "no -rescued- branch")
+end
+
+function T.a_worktree_made_without_hooks_does_not_run_the_checked_out_code_through_one()
+  local marker = t.tmp() .. "/ran"
+  local repo, sha = repo_with_pull_request({ ["install.sh"] = "echo ran > " .. marker .. "\n" })
+  -- The user's own hook, as one that installs dependencies would do.
+  t.write(repo .. "/.git/hooks/post-checkout", "#!/bin/sh\nsh ./install.sh\n")
+  vim.fn.setfperm(repo .. "/.git/hooks/post-checkout", "rwxr-xr-x")
+  assert(worktree.create({ repository = repo, slug = "crow", detach = sha, hooks = false }))
+  t.eq(nil, t.read(marker))
+  assert(worktree.create({ repository = repo, slug = "wren", detach = sha }))
+  t.eq("ran\n", t.read(marker), "git runs the hook otherwise")
+end
+
 function T.worktree_list_finds_every_managed_worktree_on_disk()
   t.eq({}, worktree.list())
   local one, two = t.repo(), t.repo()
@@ -361,6 +447,191 @@ function T.a_github_sign_in_problem_is_told_apart_from_having_no_pull_request()
   t.eq(nil, problem(1, 'no pull requests found for branch "main"\n'))
   t.eq(nil, problem(1, "none of the git remotes configured for this repository point to a known GitHub host. "
     .. "To tell gh about a new GitHub host, please use `gh auth login`\n"), "a repository hosted elsewhere")
+end
+
+-- A `gh` that records how it was called, then runs `body`. Returns the
+-- directory holding `args` (one line per call) and `stdin` (the last call's).
+local function fake_gh(body)
+  local bin = t.tmp()
+  t.write(bin .. "/gh", table.concat({
+    "#!/bin/sh",
+    'dir=$(dirname "$0")',
+    [[printf '%s\n' "$*" >> "$dir/args"]],
+    'cat > "$dir/stdin"',
+    body,
+    "",
+  }, "\n"))
+  t.sh(bin, "chmod +x gh")
+  local path = vim.env.PATH
+  vim.env.PATH = bin .. ":" .. path
+  t.defer(function() vim.env.PATH = path end)
+  return bin
+end
+
+function T.the_github_repository_comes_from_the_origin_url()
+  local repo = t.repo()
+  t.eq(nil, git.github_repo(repo), "no origin")
+  t.sh(repo, "git remote add origin https://github.com/o/n")
+  local function of(url)
+    t.sh(repo, "git remote set-url origin " .. url)
+    return git.github_repo(repo)
+  end
+  for _, url in ipairs({ "https://github.com/o/n", "git@github.com:o/n", "ssh://git@github.com/o/n" }) do
+    t.eq("o/n", of(url), url)
+    t.eq("o/n", of(url .. ".git"), url .. ".git")
+  end
+  t.eq("some-org/my.site", of("git@github.com:some-org/my.site.git"))
+  t.eq(nil, of("https://gitlab.com/o/n.git"))
+  t.eq(nil, of("git@example.com:o/n.git"))
+  t.eq(nil, of("/srv/git/n.git"))
+end
+
+function T.the_github_login_is_asked_for_once()
+  local bin = fake_gh('[ -f "$dir/ok" ] || exit 4\necho octocat')
+  local login, problem = git.github_login()
+  t.eq(nil, login)
+  t.eq("GitHub sign-in needed", problem)
+  t.write(bin .. "/ok", "1")
+  t.eq("octocat", git.github_login())
+  t.eq("octocat", git.github_login())
+  t.eq("api user --jq .login\napi user --jq .login\n", t.read(bin .. "/args"))
+end
+
+local function found(repo, number, extra)
+  return vim.tbl_extend("force", {
+    number = number, title = "Change " .. number, url = "https://github.com/" .. repo .. "/pull/" .. number,
+    repository = { name = vim.fs.basename(repo), nameWithOwner = repo },
+    author = { login = "maria" }, isDraft = false, updatedAt = "2026-07-15T12:00:00Z",
+  }, extra or {})
+end
+
+function T.the_review_list_is_split_into_mine_requested_and_team()
+  local bin = fake_gh([[case "$*" in
+  *author:@me*) cat "$dir/mine" ;;
+  *user-review-requested:@me*) cat "$dir/review" ;;
+  *review-requested:@me*) cat "$dir/all" ;;
+esac]])
+  t.write(bin .. "/mine", vim.json.encode({ found("o/n", 1, { isDraft = true }) }))
+  t.write(bin .. "/review", vim.json.encode({ found("o/n", 2) }))
+  t.write(bin .. "/all", vim.json.encode({ found("o/n", 2), found("o/web", 3) }))
+  local list = assert(git.review_list())
+  t.eq({
+    repo = "o/n", number = 1, title = "Change 1", url = "https://github.com/o/n/pull/1",
+    author = "maria", draft = true, updated_at = 1784116800,
+  }, list.mine[1])
+  t.eq(1, #list.mine)
+  t.eq(1, #list.review)
+  t.eq(2, list.review[1].number)
+  t.eq(false, list.review[1].draft)
+  t.eq(1, #list.team, "a direct request is not repeated under the team")
+  t.eq("o/web", list.team[1].repo)
+  local flags = "search prs --state open --limit 50 --json number,title,url,repository,author,isDraft,updatedAt "
+  t.eq(flags .. "author:@me\n" .. flags .. "user-review-requested:@me\n" .. flags .. "review-requested:@me\n",
+    t.read(bin .. "/args"))
+end
+
+function T.update_times_are_read_as_utc_in_any_time_zone()
+  local bin = fake_gh('cat "$dir/found"')
+  t.write(bin .. "/found", vim.json.encode({
+    found("o/n", 1, { updatedAt = "2026-12-28T10:15:00Z" }),
+    found("o/n", 2, { updatedAt = "2028-03-01T23:59:59Z" }),
+    found("o/n", 3, { updatedAt = "yesterday" }),
+  }))
+  local zone = vim.env.TZ
+  vim.env.TZ = "Pacific/Kiritimati"
+  local list = git.review_list()
+  vim.env.TZ = zone
+  assert(list)
+  t.eq(1798452900, list.mine[1].updated_at)
+  t.eq(1835567999, list.mine[2].updated_at)
+  t.eq(nil, list.mine[3].updated_at)
+end
+
+function T.the_review_list_says_why_it_could_not_be_read()
+  local bin = fake_gh("exit 4")
+  local list, problem = git.review_list()
+  t.eq(nil, list)
+  t.eq("GitHub sign-in needed", problem)
+  t.write(bin .. "/gh", "#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n")
+  list, problem = git.review_list()
+  t.eq(nil, list)
+  t.eq("error connecting to api.github.com", problem)
+  local path = vim.env.PATH
+  vim.env.PATH = t.tmp()
+  list, problem = git.review_list()
+  vim.env.PATH = path
+  t.eq(nil, list)
+  t.eq("gh is not installed", problem)
+end
+
+function T.pull_request_details_come_from_gh()
+  local bin = fake_gh('cat "$dir/pr"')
+  local reply = {
+    number = 7, title = "Cache the lookup", body = "Why.\n", url = "https://github.com/o/n/pull/7",
+    author = { login = "maria" }, baseRefName = "main", headRefName = "cache",
+    headRepository = { name = "n-fork" }, headRepositoryOwner = { login = "maria" },
+    headRefOid = "abc123", isDraft = true,
+  }
+  t.write(bin .. "/pr", vim.json.encode(reply))
+  t.eq({
+    repo = "o/n", number = 7, title = "Cache the lookup", body = "Why.\n", url = "https://github.com/o/n/pull/7",
+    author = "maria", base = "main", branch = "cache", head_repo = "maria/n-fork", head_sha = "abc123", draft = true,
+  }, git.pull_request_details("o/n", 7))
+  t.eq("pr view 7 --repo o/n --json number,title,body,url,author,baseRefName,headRefName,headRepository,"
+    .. "headRepositoryOwner,headRefOid,isDraft\n", t.read(bin .. "/args"))
+  -- The fork was deleted.
+  reply.headRepository, reply.headRepositoryOwner = vim.NIL, vim.NIL
+  t.write(bin .. "/pr", vim.json.encode(reply))
+  t.eq(nil, git.pull_request_details("o/n", 7).head_repo)
+end
+
+function T.a_pull_request_is_fetched_into_a_private_ref()
+  local origin = t.repo()
+  t.sh(origin, "git switch -q -c feature && git commit -q --allow-empty -m first && git update-ref refs/pull/7/head HEAD")
+  local clone = t.tmp() .. "/clone"
+  t.sh(origin, "git switch -q main && git clone -q . " .. clone)
+  local first = t.sh(origin, "git rev-parse refs/pull/7/head")
+  t.eq(first, git.fetch_pull_request(clone, 7))
+  t.eq(first, t.sh(clone, "git rev-parse refs/avi/pr/7"))
+  -- A force push replaces the ref.
+  t.sh(origin, "git update-ref refs/pull/7/head main")
+  t.eq(t.sh(origin, "git rev-parse main"), git.fetch_pull_request(clone, 7))
+  local sha, err = git.fetch_pull_request(clone, 8)
+  t.eq(nil, sha)
+  t.match("pull/8/head", err)
+end
+
+function T.a_review_is_posted_as_a_comment()
+  local bin = fake_gh([[echo '{"html_url":"https://github.com/o/n/pull/7#pullrequestreview-1"}']])
+  local review = { commit = "abc123", body = "Summary", comments = { { path = "a.lua", line = 3, body = "Broken." } } }
+  t.eq("https://github.com/o/n/pull/7#pullrequestreview-1", git.post_review("o/n", 7, review))
+  t.eq("api repos/o/n/pulls/7/reviews --method POST --input -\n", t.read(bin .. "/args"))
+  t.eq({
+    event = "COMMENT", commit_id = "abc123", body = "Summary",
+    comments = { { path = "a.lua", line = 3, side = "RIGHT", body = "Broken." } },
+  }, vim.json.decode(t.read(bin .. "/stdin")))
+  git.post_review("o/n", 7, { commit = "abc123", body = "Summary", comments = {} })
+  t.match('"comments":%[%]', t.read(bin .. "/stdin"), "an empty list, not an object")
+end
+
+function T.a_rejected_review_returns_the_message_from_gh()
+  fake_gh([[echo '{"message":"Unprocessable Entity"}'
+echo 'gh: Unprocessable Entity (HTTP 422)' >&2
+exit 1]])
+  local url, err = git.post_review("o/n", 7, { commit = "abc123", body = "b", comments = {} })
+  t.eq(nil, url)
+  t.eq("gh: Unprocessable Entity (HTTP 422)", err)
+end
+
+function T.a_pull_request_is_asked_for_by_number_without_a_branch()
+  local bin = fake_gh([[echo '{"url":"https://github.com/o/n/pull/7","number":7,"state":"OPEN"}']])
+  local repo = t.repo()
+  local fields = "url,state,number,title,reviewDecision,statusCheckRollup,headRefName\n"
+  t.eq(7, git.pull_request(repo, 7).number)
+  t.eq("pr view --json " .. fields, t.read(bin .. "/args"), "the branch says which one")
+  t.sh(repo, "git switch -q --detach")
+  t.eq(7, git.pull_request(repo, 7).number)
+  t.eq("pr view --json " .. fields .. "pr view 7 --json " .. fields, t.read(bin .. "/args"))
 end
 
 return T

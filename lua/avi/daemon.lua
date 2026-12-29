@@ -25,6 +25,7 @@ local runtimes = {}    -- session id -> provider adapter
 local transcripts = {} -- session id -> { items, index, ops, first }
 local requests = {}    -- session id -> { request id -> full request }
 local replays = {}     -- session id -> input to resend if resuming fails
+local removing = {}    -- workspace id -> true while its archived worktree is being removed
 local floating = {}    -- project id -> its floating terminals that run something; never saved
 local idle_ticks = 0 -- seconds of running time since a UI last polled
 local save_scheduled, loaded = false, false
@@ -256,14 +257,15 @@ local function refresh_git(workspace, with_pr)
         workspace.git = summary
         touch()
       end
-      if with_pr and (summary.pushed or workspace.pr or workspace.pr_error) then
-        local pr, problem = git.pull_request(workspace.dir)
+      local review_pr = workspace.review_pr
+      if with_pr and (summary.pushed or workspace.pr or workspace.pr_error or review_pr) then
+        local pr, problem = git.pull_request(workspace.dir, review_pr and review_pr.number)
         if problem then pr = workspace.pr end -- unknown for now, not gone
         if problem ~= workspace.pr_error then
           workspace.pr_error = problem
           touch()
         end
-        if pr and pr.branch and pr.branch ~= workspace.branch then pr = nil end
+        if pr and not review_pr and pr.branch and pr.branch ~= workspace.branch then pr = nil end
         if pr and pr.state == "closed" then pr = nil end
         if not vim.deep_equal(pr, workspace.pr) then
           -- Only a pull request that avi watched go from open to merged counts:
@@ -345,6 +347,7 @@ devserver.on_change = function(key)
 end
 
 local function dev_start(workspace)
+  if workspace.untrusted then return false, "This workspace holds someone else's code, so avi does not run it." end
   local command = settings(workspace).dev
   if not command then return false, "No dev command. Set \"dev\" in .avi.json or ~/.config/avi/config.json." end
   if workspace.status ~= "ready" then return false, "The workspace is still being prepared." end
@@ -566,6 +569,7 @@ end
 -- Workspaces ------------------------------------------------------------------
 
 local function run_setup(workspace)
+  if workspace.untrusted then return end
   local command = settings(workspace).setup
   if not command or not workspace.managed then return end
   workspace.setup = { status = "running", command = command }
@@ -593,9 +597,12 @@ local function prepare(workspace, options)
   local ok, err = pcall(function()
     local loaded_settings = settings(workspace)
     if workspace.managed and not (workspace.dir and vim.uv.fs_stat(workspace.dir)) then
+      local checkout = workspace.checkout or {}
       local tree, create_error = worktree.create({
         repository = workspace.repository, slug = workspace.slug,
-        base = options.ref or workspace.base or loaded_settings.base, copy = loaded_settings.copy,
+        base = options.ref or workspace.base or loaded_settings.base,
+        branch = checkout.branch, detach = checkout.detach,
+        copy = not workspace.untrusted and loaded_settings.copy, hooks = not workspace.untrusted,
         fetch = options.ref == nil,
       })
       if not tree then fail(create_error) end
@@ -727,7 +734,19 @@ function api.poll(params)
   return result
 end
 
+local function is_untrusted_directory(directory)
+  for _, workspace in pairs(state.workspaces) do
+    if workspace.untrusted and workspace.dir and util.realpath(workspace.dir) == util.realpath(directory) then
+      return true
+    end
+  end
+  return false
+end
+
 -- Create a workspace with its first session, optionally with a first prompt.
+-- `checkout` ({ branch } or { detach }) puts its worktree on existing code
+-- instead of a new branch. `untrusted` marks code someone else wrote: avi
+-- copies nothing into that worktree and runs none of its commands.
 function api.start(params)
   local project = params.project and get_project(params.project)
   local directory = params.chat and util.chats_dir()
@@ -746,7 +765,8 @@ function api.start(params)
       and params.permission ~= (project.permission or loaded_settings.permission) then
     project.permission = params.permission
   end
-  local managed = repository ~= nil and (params.worktree == nil and loaded_settings.worktree or params.worktree == true)
+  local managed = repository ~= nil
+    and (params.checkout ~= nil or params.worktree == nil and loaded_settings.worktree or params.worktree == true)
   local used = {}
   for id in pairs(state.workspaces) do used[id] = true end
   local slug = repository and worktree.new_slug(repository, used) or names.pick(used)
@@ -755,6 +775,8 @@ function api.start(params)
     project = project and project.id, chat = params.chat and true or nil, repository = repository, managed = managed or nil,
     base = params.base or (project and project.base), base_ref = params.base_ref,
     forked_from = params.forked_from, status = "preparing", created_at = os.time(), opened_at = os.time(),
+    checkout = params.checkout, untrusted = params.untrusted, review_pr = params.review_pr,
+    branch_named = params.checkout and true or nil, -- a title must not rename a branch that was already there
   }
   if managed then
     if toplevel ~= directory and vim.startswith(directory, toplevel .. "/") then
@@ -762,6 +784,7 @@ function api.start(params)
     end
   else
     workspace.dir, workspace.cwd = toplevel or directory, directory
+    workspace.untrusted = workspace.untrusted or is_untrusted_directory(workspace.dir) or nil
   end
   state.workspaces[slug] = workspace
   local session = new_session(workspace, params)
@@ -1100,6 +1123,10 @@ function api.spotlight(params)
   if not workspace.managed or workspace.status ~= "ready" or workspace.archived_at then
     fail("Spotlight needs a workspace with its own worktree.")
   end
+  -- The dev server the user runs there, and avi's own settings, would come from it.
+  if workspace.untrusted then
+    fail("This workspace holds someone else's code, so avi does not show it in your main checkout.")
+  end
   local resolve = params.resolve
   if resolve ~= nil and not vim.tbl_contains({ "stash", "carry", "discard" }, resolve) then
     fail("Unknown way to resolve changes: " .. tostring(resolve))
@@ -1171,12 +1198,22 @@ local function teardown(workspace, force)
   devserver.forget(workspace.id)
   workspace.dev = nil
   if workspace.managed and workspace.dir then
+    if workspace.checkout and workspace.checkout.detach then
+      -- Un-archiving returns to where the worktree is now, not to where it began.
+      local head = git.head(workspace.dir)
+      if head then
+        workspace.checkout.detach, workspace.branch = head, git.current_branch(workspace.dir)
+      end
+    end
     local repository, directory, branch = workspace.repository, workspace.dir, workspace.branch
     workspace.worktree_deleted = true
+    removing[workspace.id] = true
     util.async(function()
       -- Give the agent and dev server a moment to let go of the directory.
       util.sleep(300)
-      local removed, why = worktree.remove(repository, directory, { force = true, branch = branch })
+      local ok, removed, why = pcall(worktree.remove, repository, directory, { force = true, branch = branch })
+      removing[workspace.id] = nil
+      if not ok then removed, why = false, removed end
       if not removed then
         workspace.worktree_deleted = nil
         workspace.cleanup_error = "Could not remove the worktree at " .. directory .. ": " .. tostring(why)
@@ -1205,6 +1242,58 @@ function api.archive(params)
     delete_workspace(workspace)
   end
   touch()
+  return true
+end
+
+-- Bring an archived workspace back: its worktree at the old path, on the
+-- branch (or commit) it was on. Its conversation was never gone.
+function api.unarchive(params)
+  local workspace = get_workspace(params.workspace)
+  if not workspace.archived_at then return true end
+  local repository = workspace.repository
+  if not workspace.managed then
+    local current = repository and git.current_branch(workspace.dir)
+    if repository and workspace.branch and current ~= workspace.branch then
+      error({
+        avi = "Your checkout is on " .. (current or "no branch") .. ". Switch it to " .. workspace.branch .. " first.",
+        wrong_branch = true,
+      }, 0)
+    end
+    workspace.archived_at = nil
+    touch()
+    refresh_git(workspace, true)
+    return true
+  end
+  -- Until it ends, the branch may still be deleted although the directory is gone.
+  if removing[workspace.id] then fail("The old worktree is still being removed. Try again in a moment.") end
+  local checkout = workspace.branch and { branch = workspace.branch } or workspace.checkout or {}
+  local gone
+  if workspace.dir and vim.uv.fs_stat(workspace.dir) then
+    -- Its removal failed or was cut short. `prepare` uses a directory that is there.
+    if not worktree.is_intact(repository, workspace.dir, checkout.branch, checkout.detach) then
+      fail("The directory " .. workspace.dir .. " still exists but is not a usable worktree "
+        .. (checkout.branch and "on the branch " .. checkout.branch or "at the commit " .. checkout.detach:sub(1, 7))
+        .. ", so it must be removed first.")
+    end
+  elseif checkout.branch and worktree.find_branch(repository, checkout.branch) ~= "local" then
+    -- Only origin can have it, and what is known of origin may be out of date.
+    if git.has_remote(repository) then git.fetch(repository) end
+    gone = not worktree.find_branch(repository, checkout.branch) and "branch " .. checkout.branch
+  elseif checkout.detach then
+    gone = not git.ref_exists(repository, checkout.detach) and "commit " .. checkout.detach:sub(1, 7)
+  end
+  if gone then
+    error({ avi = "The " .. gone .. " no longer exists, so this workspace cannot be un-archived.", branch_gone = true }, 0)
+  end
+  -- Kept on the workspace, so that a retry after a failure uses it as well.
+  workspace.checkout = next(checkout) and checkout or nil
+  workspace.archived_at, workspace.worktree_deleted, workspace.cleanup_error = nil, nil, nil
+  -- Forgotten, or a merge that happened while it was archived would look like
+  -- one avi watched, and archive it again.
+  workspace.archive_when_idle, workspace.pr = nil, nil
+  workspace.status, workspace.error = "preparing", nil
+  touch()
+  util.async(function() prepare(workspace) end)
   return true
 end
 
@@ -1239,7 +1328,7 @@ function api.fork(params)
     effort = source.effort, permission = source.permission, worktree = workspace.repository ~= nil,
     project = workspace.project, chat = workspace.chat, name = params.name, forked_from = workspace.id,
     base = workspace.base, base_ref = workspace.base_ref,
-    ref = workspace.repository and git.head(workspace.dir) or nil,
+    ref = workspace.repository and git.head(workspace.dir) or nil, untrusted = workspace.untrusted,
   })
   if workspace.chat then
     -- Nothing else tells it apart in the list until its first message.
@@ -1315,7 +1404,11 @@ function M.call(method, params)
   local ok, result = pcall(handler, params or {})
   if ok then return { result = result } end
   if type(result) == "table" and result.avi then
-    return { error = result.avi, dirty = result.dirty, main_dirty = result.main_dirty }
+    return {
+      error = result.avi, dirty = result.dirty, main_dirty = result.main_dirty,
+      branch_gone = result.branch_gone, wrong_branch = result.wrong_branch,
+      archived = result.archived, busy = result.busy, no_project = result.no_project, name = result.name,
+    }
   end
   return { error = tostring(result) }
 end
@@ -1426,7 +1519,7 @@ function M._reset()
   M.shutdown()
   state, rev, loaded, idle_ticks = { workspaces = {}, sessions = {}, projects = {} }, 1, false, 0
   runtimes, transcripts, requests, replays, refreshing, syncing = {}, {}, {}, {}, {}, {}
-  floating = {}
+  floating, removing = {}, {}
 end
 M._state = function() return state end
 M._spotlight_sync = spotlight_sync
