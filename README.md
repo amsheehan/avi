@@ -479,8 +479,10 @@ about three minutes. A dev server or a command in a terminal does not keep it
 awake. While it sleeps the list shows what avi last knew; opening a session
 wakes it in a few seconds.
 
-Archiving or deleting a session also deletes the Sprite services that its agent
-set up to run from the worktree. Anything else it installed on the machine stays.
+Archiving or deleting a session also stops what its agent left running in the
+worktree, and removes the Sprite services and systemd units it set up to run from
+there. System units need `sudo` without a password. Processes in a terminal, and
+anything else the agent installed on the machine, stay.
 
 **The cap.** Fly has no spending limit for an organization, only for each
 Sprite, so avi divides `monthly_cap` among them: every machine gets a limit of

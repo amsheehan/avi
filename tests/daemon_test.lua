@@ -1386,13 +1386,73 @@ function T.archiving_deletes_the_sprite_services_that_run_from_the_worktree()
   t.write(dir .. "/sprite-env", "#!/bin/sh\n[ \"$2\" = list ] && exec cat " .. dir .. "/list.json\n"
     .. "[ -d '" .. ws.dir .. "' ] && echo \"$*\" >> " .. dir .. "/log\n")
   t.sh(dir, "chmod +x sprite-env")
-  vim.env.AVI_SPRITE_ENV = dir .. "/sprite-env"
-  t.defer(function() vim.env.AVI_SPRITE_ENV = nil end)
+  vim.env.AVI_SPRITE_ENV, vim.env.AVI_CLOUD = dir .. "/sprite-env", "1"
+  t.defer(function() vim.env.AVI_SPRITE_ENV, vim.env.AVI_CLOUD = nil, nil end)
   call("archive", { workspace = ws.id })
   t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 10000, "worktree should be removed")
   local log = vim.split(t.read(dir .. "/log") or "", "\n", { trimempty = true })
   table.sort(log)
   t.eq({ "services delete cwd", "services delete shell" }, log)
+end
+
+-- A root directory with the parts of a Linux machine that clearing a worktree looks at.
+local function machine()
+  local root = t.tmp()
+  local path, home = vim.env.PATH, vim.env.HOME
+  vim.env.AVI_SYSROOT, vim.env.AVI_CLOUD, vim.env.HOME = root, "1", root .. "/home"
+  vim.env.PATH = root .. "/bin:" .. path
+  t.defer(function() vim.env.AVI_SYSROOT, vim.env.AVI_CLOUD, vim.env.PATH, vim.env.HOME = nil, nil, path, home end)
+  t.write(root .. "/bin/sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nSUDO=sudo. exec \"$@\"\n")
+  t.write(root .. "/bin/systemctl", "#!/bin/sh\necho \"$SUDO$*\" >> " .. root .. "/log\n")
+  t.sh(root, "chmod +x bin/*; mkdir -p proc home")
+  return root
+end
+
+function T.clearing_a_worktree_removes_the_systemd_units_that_run_from_it()
+  local root = machine()
+  local system, user = root .. "/etc/systemd/system/", root .. "/home/.config/systemd/user/"
+  local transient = root .. "/run/systemd/transient/"
+  t.write(system .. "web.service", "[Service]\nWorkingDirectory=/w/owl/apps/web\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "shell.service", "[Service]\nExecStart=/bin/sh -c \\\n  'cd /w/owl && exec pnpm dev'\n")
+  t.write(transient .. "api.service", '[Service]\nExecStart="/w/owl/node_modules/.bin/tsx" "watch"\n')
+  t.write(user .. "mine.service", "[Service]\nWorkingDirectory=/w/owl\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "neighbour.service", "[Service]\nWorkingDirectory=/w/owl-2\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "db.service", "[Service]\nEnvironment=SEED=/w/owl/seed.sql\nExecStart=/usr/bin/postgres\n")
+  t.async(function() require("avi.cloud").clear("/w/owl") return true end)
+  t.eq({ "db.service", "neighbour.service" }, vim.split(t.sh(system, "ls"), "\n"))
+  t.eq("", t.sh(root, "ls run/systemd/transient home/.config/systemd/user | grep service || true"))
+  local log = t.read(root .. "/log")
+  for _, name in ipairs({ "web", "shell", "api" }) do t.match("sudo%.stop " .. name .. "%.service\n", log) end
+  t.match("sudo%.disable web%.service\n", log)
+  t.match("\n%-%-user stop mine%.service\n", "\n" .. log)
+  t.eq(nil, log:find("neighbour") or log:find("db"))
+end
+
+function T.clearing_a_worktree_stops_what_still_runs_in_it_but_not_in_a_terminal()
+  local root, cloud = machine(), require("avi.cloud")
+  local grace = cloud.stop_timeout
+  cloud.stop_timeout = 300
+  t.defer(function() cloud.stop_timeout = grace end)
+  local tree = root .. "/w/owl"
+  t.sh(root, "mkdir -p w/owl/apps w/owl-2")
+  -- Each child lists itself in the machine's /proc, and is gone from it when it ends.
+  local function child(cwd, tty, on_term)
+    local handle = vim.system({ "/bin/sh", "-c", ([[
+      p=%s/proc/$$; mkdir $p; echo "$$ (a) b) S 1 1 1 %d -1" > $p/stat; trap '%s' TERM
+      ln -s %s $p/cwd; while :; do sleep 0.05; done]]):format(root, tty, on_term or "rm -r $p; exit", cwd) })
+    t.defer(function() handle:kill(9) end)
+    t.wait(function() return vim.uv.fs_readlink(root .. "/proc/" .. handle.pid .. "/cwd") end)
+    return function() return not handle:is_closing() end
+  end
+  local server, stubborn = child(tree .. "/apps", 0), child(tree, 0, ":")
+  local shell, neighbour = child(tree, 34816), child(tree .. "-2", 0)
+  vim.env.AVI_CLOUD = nil
+  t.async(function() cloud.clear(tree) return true end)
+  t.eq({ true, true }, { server(), stubborn() }, "only on a cloud machine")
+  vim.env.AVI_CLOUD = "1"
+  t.async(function() cloud.clear(tree) return true end)
+  t.wait(function() return not server() and not stubborn() end, 3000, "both should have ended")
+  t.eq({ true, true }, { shell(), neighbour() })
 end
 
 return T

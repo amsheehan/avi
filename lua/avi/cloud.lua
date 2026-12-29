@@ -352,24 +352,97 @@ function M.keep_awake()
   if vim.fn.executable(tool) == 1 then util.exec({ tool, "keep-awake", "--for", "2m" }, {}, function() end) end
 end
 
--- Delete the Sprite services that run from `directory`. Agents register dev
--- servers as services, which the Sprite would restart forever once the worktree
--- is gone. Returns whether there were any; they may take a moment to stop.
-function M.delete_services(directory)
+-- Clearing a worktree -----------------------------------------------------------
+-- Agents start servers in ways that outlive them, and that would restart forever
+-- once the worktree is gone: as Sprite services, systemd units, or on their own.
+
+M.stop_timeout = 5000
+
+local function sysroot() return vim.env.AVI_SYSROOT or "" end -- set by tests
+
+-- Matches `directory` and what is in it, but not a neighbour such as owl-2.
+local function inside(directory) return vim.pesc(directory) .. "%f[^%w_.-]" end
+
+local function delete_services(directory)
   local tool = vim.env.AVI_SPRITE_ENV or sprite_env
-  if vim.fn.executable(tool) ~= 1 then return false end
+  if vim.fn.executable(tool) ~= 1 then return end
   local list = decode(util.exec({ tool, "services", "list" }, { timeout = 30000 })) or {}
-  local inside = vim.pesc(directory) .. "%f[^%w_.-]" -- not a neighbour such as raven-2
-  local found = false
   for name, service in pairs(list.services or {}) do
     local process = service.process or {}
     local text = table.concat(process.argv or {}, "\n") .. "\n" .. (process.cwd or "")
-    if text:find(inside) then
-      found = true
-      util.exec({ tool, "services", "delete", name }, { timeout = 30000 })
+    if text:find(inside(directory)) then util.exec({ tool, "services", "delete", name }, { timeout = 30000 }) end
+  end
+end
+
+-- Whether a unit's directory or commands, rather than say its environment, are
+-- in `directory`.
+local function runs_in(unit, directory)
+  for line in unit:gsub("\\\n", " "):gmatch("[^\n]+") do
+    local key, value = line:match("^(%w+)%s*=(.*)")
+    if key and (key == "WorkingDirectory" or key:find("^Exec")) and value:find(inside(directory)) then return true end
+  end
+  return false
+end
+
+local function delete_units(directory)
+  local as_root = vim.uv.getuid() == 0 and {} or { "sudo", "-n" }
+  for _, place in ipairs({
+    { path = sysroot() .. "/etc/systemd/system", prefix = as_root, systemctl = "systemctl" },
+    { path = sysroot() .. "/run/systemd/transient", prefix = as_root, systemctl = "systemctl" },
+    { path = vim.env.HOME .. "/.config/systemd/user", prefix = {}, systemctl = "systemctl --user" },
+  }) do
+    for name in vim.fs.dir(place.path) do
+      local path = place.path .. "/" .. name
+      local file = name:find("%.service$") and io.open(path)
+      local unit = file and file:read("*a") or ""
+      if file then file:close() end
+      if runs_in(unit, directory) then
+        local argv = vim.list_extend({}, place.prefix)
+        util.exec(vim.list_extend(argv, { "sh", "-c", ([[
+          S stop "$1"; S disable "$1"; rm -f "$2"; S daemon-reload; S reset-failed "$1"]]):gsub("S ", place.systemctl .. " "),
+          "sh", name, path }), { timeout = 30000 })
+      end
+    end
+  end
+end
+
+-- Processes in `directory` without a terminal. One with a terminal is a shell or
+-- an editor that the user opened there.
+local function processes(directory)
+  local found = {}
+  for name in vim.fs.dir(sysroot() .. "/proc") do
+    local proc = sysroot() .. "/proc/" .. name
+    local cwd = name:find("^%d+$") and vim.uv.fs_readlink(proc .. "/cwd")
+    if cwd and vim.startswith(cwd .. "/", directory .. "/") then
+      local file = io.open(proc .. "/stat")
+      local terminal = file and file:read("*a"):match("^.*%) %S+ %-?%d+ %-?%d+ %-?%d+ (%-?%d+)")
+      if file then file:close() end
+      if terminal == "0" then found[#found + 1] = tonumber(name) end
     end
   end
   return found
+end
+
+local function stop_processes(directory)
+  directory = util.realpath(directory)
+  local function signal(name)
+    for _, pid in ipairs(processes(directory)) do vim.uv.kill(pid, name) end
+  end
+  signal("sigterm")
+  local deadline = vim.uv.now() + M.stop_timeout
+  while #processes(directory) > 0 do
+    if vim.uv.now() > deadline then return signal("sigkill") end
+    util.sleep(100)
+  end
+end
+
+-- Stop everything that runs from `directory` on this cloud machine, and keep it
+-- from starting again. Needs util.async.
+function M.clear(directory)
+  if not vim.env.AVI_CLOUD then return end
+  delete_services(directory)
+  delete_units(directory)
+  stop_processes(directory)
 end
 
 return M

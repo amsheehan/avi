@@ -155,7 +155,11 @@ function M.remove(repository, path, options)
     if not removed.ok then util.exec({ "rm", "-rf", trash }, {}, function() end) end
   end
   git.run(repository, { "worktree", "prune" })
-  if branch then git.run(repository, { "branch", "-d", branch }) end
+  if branch then
+    -- Not `branch -d`: it only compares with the main checkout, which may be behind origin.
+    local unique = git.run(repository, { "rev-list", "--count", "refs/heads/" .. branch, "--not", "HEAD", "--remotes" })
+    if unique.ok and vim.trim(unique.stdout) == "0" then git.run(repository, { "branch", "-D", branch }) end
+  end
   return true
 end
 
