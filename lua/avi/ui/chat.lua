@@ -96,7 +96,8 @@ local function set_marks(view, first, rendered)
   for _, mark in ipairs(rendered.marks) do
     local line = first + mark.line
     local text = rendered.lines[mark.line + 1] or ""
-    local options = { priority = 120 }
+    local prompt = mark.line_group == "AviUserLine" or mark.group == "AviUserBar"
+    local options = { priority = prompt and 160 or 120 }
     if mark.line_group then options.line_hl_group = mark.line_group end
     if mark.group then
       options.hl_group = mark.group
@@ -114,7 +115,7 @@ end
 fade = function(view)
   vim.api.nvim_buf_clear_namespace(view.transcript, fade_namespace, 0, -1)
   if not view.answer or not on_screen(view) or vim.api.nvim_win_get_cursor(transcript_window)[1] <= view.answer then return end
-  -- Over the transcript's own colours (120), under anything that moves (200).
+  -- Above agent activity (120), below prompts (160) and animations (200).
   vim.api.nvim_buf_set_extmark(view.transcript, fade_namespace, 0, 0, {
     end_row = view.answer, end_col = 0, hl_group = "AviFaded", priority = 150,
   })
@@ -357,6 +358,7 @@ update_pin = function()
     config.focusable, config.style, config.zindex, config.noautocmd = false, "minimal", 10, true
     pin_window = vim.api.nvim_open_win(pin_buffer, false, config)
     vim.wo[pin_window].winhighlight = "Normal:AviPin,NormalFloat:AviPin"
+    vim.wo[pin_window].winblend = 0
     vim.wo[pin_window].wrap, vim.wo[pin_window].linebreak = true, true
   end
   -- A long prompt wraps, up to three lines; the transcript leaves that much room for it.

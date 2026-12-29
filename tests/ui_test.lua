@@ -205,7 +205,7 @@ function T.the_final_answer_has_a_divider_and_what_led_to_it_is_faded()
   settled(id)
   local marked, faded = answers()
   t.eq({ "All done" }, marked)
-  t.eq("All done", faded, "everything above the answer is faded")
+  t.eq("All done", faded, "the fade ends at the answer")
   t.ok(not transcript():find("━", 1, true), "the divider is not part of the text")
 
   local window = chat.windows()
@@ -227,6 +227,19 @@ function T.the_final_answer_has_a_divider_and_what_led_to_it_is_faded()
   marked, faded = answers()
   t.eq({ "All done", "Holding" }, marked, "earlier answers keep their divider")
   t.eq("Holding", faded)
+
+  local buffer = chat.active().transcript
+  local priorities = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buffer, -1, 0, -1, { details = true })) do
+    local details = mark[4]
+    if details.hl_group then priorities[details.hl_group] = details.priority end
+  end
+  for _, group in ipairs({ "AviUser", "AviUserBar", "AviPin" }) do
+    t.eq(0xa6d5ff, vim.api.nvim_get_hl(0, { name = group, link = false }).fg)
+  end
+  t.ok(priorities.AviUser > priorities.AviFaded, "the follow-up prompt stays bright")
+  t.ok(priorities.AviUserBar > priorities.AviFaded, "the prompt bar stays bright")
+  t.eq(0, vim.wo[chat._pin_window()].winblend, "the pinned prompt is opaque")
 end
 
 -- The row of the transcript window that the answer's first line is on.
