@@ -98,10 +98,14 @@ local function launch(address, directory, args)
   return nil, "The IDE did not start."
 end
 
--- Whether the user has a Neovim configuration, whatever is in it.
+-- Whether the user has a Neovim configuration, whatever is in it: anything that
+-- Neovim would load at startup (see :help initialization).
 function M.configured()
-  local directory = vim.fn.stdpath("config")
-  return vim.uv.fs_stat(directory .. "/init.lua") ~= nil or vim.uv.fs_stat(directory .. "/init.vim") ~= nil
+  if vim.env.VIMINIT or vim.env.EXINIT then return true end
+  for _, directory in ipairs({ vim.fn.stdpath("config"), unpack(vim.fn.stdpath("config_dirs")) }) do
+    if vim.uv.fs_stat(directory .. "/init.lua") or vim.uv.fs_stat(directory .. "/init.vim") then return true end
+  end
+  return false
 end
 
 -- Make LazyVim's starter the user's configuration, unless something is there already.
@@ -122,7 +126,9 @@ function M.install_starter(callback)
   local address = vim.env.AVI_IDE_STARTER or "https://github.com/LazyVim/starter"
   util.exec({ "git", "clone", "--depth", "1", address, starter }, { env = git.env, timeout = 120000 }, function(result)
     local moved
-    if result.ok then
+    if (result.signal or 0) ~= 0 then -- killed, also after the timeout; the exit code can be 0 then
+      err = "Git did not finish."
+    elseif result.ok then
       vim.fn.delete(starter .. "/.git", "rf")
       moved, err = vim.uv.fs_rename(starter, target)
     else

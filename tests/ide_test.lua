@@ -2724,6 +2724,22 @@ function T.a_configuration_in_vimscript_is_used_as_it_is()
   t.eq({ "init.vim" }, vim.fn.readdir(ui.config))
 end
 
+-- Everything Neovim itself would load, in the order of :help initialization.
+function T.a_configuration_in_another_place_counts()
+  helpers.isolate(false)
+  t.eq(false, ide.configured())
+  for _, name in ipairs({ "VIMINIT", "EXINIT" }) do
+    vim.env[name] = "let g:mine = 1"
+    t.eq(true, ide.configured(), name)
+    vim.env[name] = nil
+  end
+  local shared = t.tmp()
+  helpers.setenv("XDG_CONFIG_DIRS", t.tmp() .. ":" .. shared)
+  t.eq(false, ide.configured())
+  t.write(shared .. "/nvim/init.vim", "let g:mine = 1\n")
+  t.eq(true, ide.configured(), "a directory for all users")
+end
+
 function T.a_directory_that_is_not_empty_is_never_overwritten()
   local ui = helpers.avi({ config = false, starter = starter() })
   t.write(ui.config .. "/notes.txt", "mine\n")
@@ -2772,6 +2788,31 @@ function T.a_starter_that_cannot_be_fetched_leaves_nothing_behind()
   ui.lua("vim.env.AVI_IDE_STARTER = ...", starter())
   try()
   t.eq(true, ide_shown(ui).lua("return vim.g.from_starter"))
+end
+
+-- Neovim reports a process that a signal ended with exit code 0.
+function T.a_fetch_that_is_killed_installs_nothing()
+  helpers.isolate(false)
+  local programs = t.tmp()
+  t.write(programs .. "/git", '#!/bin/sh\nmkdir "$5"\necho half > "$5/README.md"\nkill -9 $$\n')
+  vim.uv.fs_chmod(programs .. "/git", 493)
+  helpers.setenv("PATH", programs .. ":" .. vim.env.PATH)
+  local result
+  ide.install_starter(function(...) result = { ... } end)
+  t.wait(function() return result end)
+  t.eq({ false, "Git did not finish." }, result)
+  t.eq({}, vim.fn.readdir(vim.env.XDG_CONFIG_HOME))
+end
+
+function T.a_machine_without_git_is_told_so()
+  helpers.isolate(false)
+  helpers.setenv("PATH", t.tmp())
+  local result
+  ide.install_starter(function(...) result = { ... } end)
+  t.wait(function() return result end)
+  t.eq(false, result[1])
+  t.match("git", result[2])
+  t.eq({}, vim.fn.readdir(vim.env.XDG_CONFIG_HOME))
 end
 
 -- What appears in the directory while the starter is fetched is not avi's to delete.
@@ -2900,6 +2941,20 @@ function T.a_running_ide_needs_no_configuration()
   t.eq({}, config_home(ui))
 end
 
+function T.a_busy_ide_needs_no_configuration_either()
+  local ui = helpers.avi({ starter = starter() })
+  edit(to_ide(ui))
+  to_avi(ui)
+  vim.fn.delete(ui.config, "rf")
+  local said = listen(ui)
+  local process = helpers.pids(ide.address(ui.repo))[1]
+  vim.uv.kill(process, "sigstop")
+  t.defer(function() vim.uv.kill(process, "sigcont") end)
+  ui.keys("Space", ";")
+  t.wait(function() return said() ~= "" or ui.screen():find(question, 1, true) end, 15000, "nothing happened")
+  t.eq("The IDE is not answering.", said())
+end
+
 function T.the_starter_is_lazyvims_own()
   helpers.isolate(false)
   helpers.setenv("AVI_IDE_STARTER", nil)
@@ -2908,7 +2963,7 @@ function T.the_starter_is_lazyvims_own()
   t.defer(function() util.exec = exec end)
   util.exec = function(argv, _, callback)
     ran = argv
-    callback({ ok = false, code = 1, stdout = "", stderr = "no" })
+    callback({ ok = false, code = 1, signal = 0, stdout = "", stderr = "no" })
   end
   local result
   ide.install_starter(function(...) result = { ... } end)

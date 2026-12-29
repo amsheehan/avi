@@ -305,9 +305,10 @@ function M.ide(options)
   local directory, err = options.directory, nil
   if not directory then directory, err = ide_directory() end
   if not directory then return report(err) end
-  -- An IDE that is running has loaded its configuration, and can hold unsaved work.
+  -- An IDE that is there has loaded its configuration, and can hold unsaved work, also
+  -- when it is too busy to answer.
   local address = ide.address(directory)
-  if ide.configured() or (address and ide.running(address)) then return switch(directory, options) end
+  if ide.configured() or (address and ide.alive(address)) then return switch(directory, options) end
   picker.confirm("No Neovim configuration found. Set up LazyVim in "
     .. vim.fn.fnamemodify(vim.fn.stdpath("config"), ":~") .. "?", function()
     set_up_lazyvim(function() switch(directory, options) end)

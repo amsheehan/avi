@@ -26,6 +26,7 @@ end
 function M.isolate(init_lua)
   setenv("XDG_CONFIG_HOME", M.config(init_lua))
   for _, name in ipairs({ "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" }) do setenv(name, t.tmp()) end
+  setenv("XDG_CONFIG_DIRS", t.tmp())
   -- These would make it load something else instead.
   for _, name in ipairs({ "NVIM_APPNAME", "VIMINIT", "EXINIT" }) do setenv(name, nil) end
 end
@@ -116,7 +117,7 @@ function M.avi(options)
     AVI_STATE_DIR = vim.env.AVI_STATE_DIR, AVI_CONFIG = vim.env.AVI_CONFIG,
     AVI_CLAUDE = vim.env.AVI_ROOT .. "/tests/bin/claude", AVI_CODEX = vim.env.AVI_ROOT .. "/tests/bin/codex",
     FAKE_CLAUDE_DIR = t.tmp(), AVI_SOCKET = tmux_socket .. "-avi", SHELL = "/bin/sh", HOME = home,
-    XDG_CONFIG_HOME = config_home,
+    XDG_CONFIG_HOME = config_home, XDG_CONFIG_DIRS = t.tmp(),
     AVI_IDE_STARTER = options.starter or t.tmp() .. "/none", -- never the real one, which is on the network
     XDG_DATA_HOME = t.tmp(), XDG_STATE_HOME = t.tmp(), XDG_CACHE_HOME = t.tmp(),
   }
