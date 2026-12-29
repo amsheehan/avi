@@ -355,11 +355,13 @@ so, and you try again once it has ended. A merged pull request does not archive 
 workspace whose IDE has unsaved files. A workspace without a worktree of its own
 uses the main checkout's IDE, which archiving or deleting it leaves alone.
 
-On a machine with no Neovim configuration, avi asks the first time whether to set
-up [LazyVim](https://www.lazyvim.org) in `~/.config/nvim`. `y` fetches its official starter with
+On a machine with no Neovim configuration, where `~/.config/nvim` is missing or
+empty, avi asks the first time whether to set up
+[LazyVim](https://www.lazyvim.org) there. `y` fetches its official starter with
 Git and then opens the IDE, where LazyVim installs its plugins; from then on the
-configuration is yours to change. `n` writes nothing and stays in avi, which asks
-again the next time. avi never writes into a directory that has anything in it.
+configuration is yours to change. `n` writes nothing and stays in avi, which
+asks again the next time. A directory that has anything in it is used as it is,
+and avi never writes into it.
 
 The IDE is your own Neovim configuration, with your plugins, keys and colours.
 avi adds only the `<Leader>;` key, the transition and the note about what needs

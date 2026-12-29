@@ -98,12 +98,13 @@ local function launch(address, directory, args)
   return nil, "The IDE did not start."
 end
 
--- Whether the user has a Neovim configuration, whatever is in it: anything of theirs
--- that Neovim would load at startup (see :help initialization). Not sysinit.vim, which
--- some systems install along with Neovim.
+-- Whether the user has a Neovim configuration: anything at all in their own directory
+-- for it, or something that Neovim loads at startup from another place (see :help
+-- initialization). Not sysinit.vim, which some systems install along with Neovim.
 function M.configured()
   if vim.env.VIMINIT or vim.env.EXINIT then return true end
-  for _, directory in ipairs({ vim.fn.stdpath("config"), unpack(vim.fn.stdpath("config_dirs")) }) do
+  if vim.fs.dir(vim.fn.stdpath("config"))() then return true end
+  for _, directory in ipairs(vim.fn.stdpath("config_dirs")) do
     for _, name in ipairs({ "init.lua", "init.vim", "plugin", "after", "pack" }) do
       if vim.uv.fs_stat(directory .. "/" .. name) then return true end
     end

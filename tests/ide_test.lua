@@ -2926,25 +2926,28 @@ function T.a_configuration_in_another_place_counts()
   t.eq(true, ide.configured(), "a directory for all users")
 end
 
--- Neovim loads these without an init file too.
+-- The user's own directory counts whatever is in it, as avi would write there. One for
+-- all users only with what Neovim loads: some systems keep other things there.
 function T.a_configuration_without_an_init_file_counts()
-  for _, file in ipairs({ "plugin/mine.lua", "after/plugin/mine.vim", "pack/mine/start/one/plugin/one.lua" }) do
+  for _, file in ipairs({ "notes.txt", "ftplugin/lua.lua", "plugin/mine.lua", "after/plugin/mine.vim" }) do
     helpers.isolate(false)
-    t.write(vim.env.XDG_CONFIG_HOME .. "/nvim/notes.txt", "mine\n")
-    t.eq(false, ide.configured())
+    vim.fn.mkdir(vim.env.XDG_CONFIG_HOME .. "/nvim")
+    t.eq(false, ide.configured(), "an empty directory")
     t.write(vim.env.XDG_CONFIG_HOME .. "/nvim/" .. file, "")
     t.eq(true, ide.configured(), file)
   end
+  helpers.isolate(false)
+  t.write(vim.env.XDG_CONFIG_DIRS .. "/nvim/sysinit.vim", "")
+  t.eq(false, ide.configured(), "sysinit.vim")
+  t.write(vim.env.XDG_CONFIG_DIRS .. "/nvim/pack/mine/start/one/plugin/one.lua", "")
+  t.eq(true, ide.configured(), "a package for all users")
 end
 
-function T.a_directory_that_is_not_empty_is_never_overwritten()
+function T.a_directory_with_anything_in_it_is_used_as_it_is()
   local ui = helpers.avi({ config = false, starter = starter() })
   t.write(ui.config .. "/notes.txt", "mine\n")
-  local said = listen(ui)
-  ui.keys("Space", ";")
-  asked(ui)
-  ui.keys("y")
-  stays(ui, said, "is not empty")
+  local server = to_ide(ui)
+  t.eq("\\;", server.lua("return vim.fn.maparg('<Leader>;', 'n', false, true).lhs"), "Neovim's own Leader")
   t.eq("mine\n", t.read(ui.config .. "/notes.txt"))
   t.eq({ "notes.txt" }, vim.fn.readdir(ui.config))
   t.eq({ "nvim" }, config_home(ui))
