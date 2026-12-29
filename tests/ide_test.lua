@@ -1743,6 +1743,16 @@ function T.closing_the_terminal_after_a_failed_switch_stops_avi()
   ends(avi, "avi")
 end
 
+function T.closing_the_terminal_after_an_error_during_a_switch_stops_avi()
+  local ui = helpers.avi()
+  local said = listen(ui)
+  ui.lua("require('avi.ide').start = function() error('broken') end")
+  refused(ui, said, "broken")
+  local avi = pid(ui)
+  ui.close()
+  ends(avi, "avi")
+end
+
 function T.closing_the_terminal_leaves_an_ide_on_another_screen_alone()
   local first = helpers.avi()
   local server = to_ide(first)
