@@ -1141,6 +1141,7 @@ local function on_state()
     if before and session.kind == "chat" then
       local message
       local needs_you = requests > 0 and before.requests == 0
+      local own = needs_you and session.requests[1].own
       if needs_you then
         local kind = session.requests[1].kind
         message = (kind == "plan" and "has a plan to review" or kind == "question" and "has a question" or "needs approval")
@@ -1153,8 +1154,10 @@ local function on_state()
       if message and (id ~= viewing or not focused) then
         local settings = config.load(workspace and (workspace.repository or workspace.dir))
         if settings.notify then
-          vim.notify((session.name or id) .. " " .. message)
-          os_notify((session.name or id) .. " " .. message)
+          local text = own and ("avi has a question about " .. (session.name or id))
+            or (session.name or id) .. " " .. message
+          vim.notify(text)
+          os_notify(text)
         end
         if needs_you and settings.sound then play_sound(settings.sound) end
       end

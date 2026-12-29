@@ -10,7 +10,8 @@ many sessions side by side as you like.
 
 Requires Neovim 0.10 or newer, Git, and at least one of `claude`, `codex` or
 `agy` (Google's Antigravity CLI, which runs Gemini).
-tmux is needed only for terminals and Dot, and `gh` for pull request status.
+tmux is needed only for terminals and Dot, and `gh` for pull request status and
+code review.
 
 ## Install
 
@@ -101,8 +102,8 @@ directory.
 
 ## Chats outside projects
 
-The four rows at the very top of the sidebar are for questions that belong to no
-project.
+The five rows at the very top of the sidebar belong to no project. The first
+four are for questions; the last is [Code Review](#code-review).
 
 **ChatGPT**, **Claude** and **Gemini** each keep a list of chats. `Enter` opens the list:
 `Enter` opens a chat, `n` starts one, `R` renames and `D` deletes. `n` on the
@@ -118,6 +119,8 @@ the sidebar. It needs tmux and a Codex with the Dot screen (0.180.0 has it),
 signed in with ChatGPT. avi starts it in the background when avi itself starts,
 so that it is ready when you open it; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
 
+**Code Review** opens the list of [pull requests to review](#code-review).
+
 ## The sidebar
 
 Workspaces are grouped by project, with projects in alphabetical order, and
@@ -131,7 +134,7 @@ with `P`, and is hidden while its workspace is archived.
 
 | Mark | Meaning |
 | --- | --- |
-| `?` | The agent is waiting for an approval, an answer or a plan review. |
+| `?` | The agent is waiting for an approval, an answer or a plan review, or avi has a question. |
 | `✗` | The last turn or the worktree setup failed. |
 | spinner | Working, or preparing the worktree. |
 | `◆` | Has an open pull request (green once merged). |
@@ -152,6 +155,7 @@ once the server accepts connections.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `Enter` | Move, open. |
+| `Enter` on Code Review | List the pull requests to review. |
 | Hold `Cmd` | Number the sessions and agents on screen; `Cmd` and a number opens that one. See below. |
 | `Enter` on an agent count | Fold or unfold the session's delegated work. |
 | `gA` | Pick an agent in the session under the cursor. |
@@ -290,7 +294,9 @@ transcript shows what it wants. `<Leader>a` opens the choices: allow once,
 allow for the session or deny; pick answers to a question (number keys work);
 approve a plan, approve it in a new session with fresh context, or revise it.
 Typing a reply instead answers the request in your own words: it declines an
-approval with guidance, answers a question, or sends plan feedback.
+approval with guidance, answers a question, or sends plan feedback. The
+questions avi asks itself, during a [code review](#code-review), are different:
+a typed message sets the question aside and runs as any other message.
 
 **Suggested prompts.** After a turn the agent may guess what you will ask
 next, and the empty composer shows it as dimmed text. Nothing is sent until
@@ -354,6 +360,138 @@ request every minute. A merged pull request archives the workspace unless it
 has uncommitted changes or an agent is still working in it. `gh sign-in` in the
 sidebar means GitHub refused the check: run `gh auth login`, and approve access
 to your organization if it uses single sign-on.
+
+## Code review
+
+`Enter` on **Code Review** at the top of the sidebar, or "Code review" in the
+command palette, lists open pull requests. A reviewer agent reviews the one you
+pick, and avi then asks what to do about what it found. This needs `gh`, signed
+in.
+
+### The list
+
+The pull requests are in three groups: **Yours**, **Needs your review** and
+**Needs your team's review**. A row shows the mark of the pull request's
+workspace if avi has one (`▫` when it is archived), the repository and number,
+the title, the author outside Yours, `draft`, the checks and the age. The
+checks show only for a pull request avi already tracks in a workspace, so a
+blank there does not mean the pull request has no checks. avi keeps the list
+for a minute.
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Review the pull request. |
+| `o` | Open it in the browser. |
+| `r` | Fetch the list again. |
+| `q`, `Esc` | Close. |
+
+A pull request can be reviewed when one of your projects has its repository as
+`origin` (for your own pull requests, the repository of its branch counts too).
+The others are dimmed and say `no project here`.
+
+### Where the review goes
+
+- **A workspace of yours has the pull request or its branch.** The review runs
+  there, and its results go to the session that made the pull request, or else
+  the workspace's oldest chat. It judges the worktree as it stands, with what
+  you have not committed or pushed. If the workspace uses your own checkout, the
+  checkout has to be on the pull request's branch. This goes for someone else's
+  pull request too, and avi then uses your workspace
+  [as it is](#someone-elses-code-is-not-run).
+- **That workspace is archived.** avi asks before un-archiving it. If its branch
+  no longer exists, it offers a new workspace instead.
+- **A chat there is still working.** avi asks before reviewing code that is
+  still changing.
+- **Your own pull request with no workspace.** When its branch is in the
+  project's `origin`, avi makes one on that branch, named `Review: <title>`,
+  and prepares it like any other. If the branch is checked out somewhere else,
+  git refuses and the review stops.
+- **Someone else's pull request, with no workspace of yours.** avi makes a
+  workspace detached at its newest commit. Picking it again reuses that
+  workspace, moved to the newest commit, unless you archived it.
+
+The reviewer is a chat in that workspace named `Review #<n>`, in ask mode. When
+another agent is installed it uses that one rather than the session's, which on
+your own work is the one that wrote the code. It is told to change nothing and
+not to run the project's code or tests. You can watch it, steer it and
+interrupt it like any chat. `Enter` on a pull request whose review is under way
+opens the reviewer, or the session that is working on the findings or has a
+question for you.
+
+### Findings and posting
+
+The findings appear in the session as a list: how severe each is (critical,
+major or minor), where it is, and what goes wrong.
+
+- **Your own pull request:** they are posted to GitHub straight away.
+- **Someone else's:** you see them first, and nothing is posted unless you say
+  so.
+
+A posted review is a comment, never an approval or a request for changes, and
+it says an AI reviewer wrote it. Posting one still counts as having reviewed on
+GitHub, so the pull request leaves "Needs your review". Findings are comments on
+their lines; those with no line go in the text of the review, and so do all of
+them if GitHub refuses a line. With no findings, nothing is posted. Only the
+first round is posted: later rounds judge fixes that may not be on GitHub yet.
+If posting fails, the session says why.
+
+### The questions
+
+After the review the session has a question, shown with `?` in the sidebar.
+`<Leader>a` or `ga` answers it. A first round that finds nothing asks none: the
+session shows the review, says "The review found nothing." and the review ends.
+
+| Question | When | Answers |
+| --- | --- | --- |
+| Post to GitHub? | Someone else's pull request. | **Post all**, **Choose which** (pick the findings) or **Post none**. |
+| What next? | Your own, after the review. | **Fix the findings**, **Explain the issues** or **Leave it**. |
+| What next? | Someone else's, after posting or not. | **Explain the issues** or **Leave it**. |
+| Fix them? | Your own, after an explanation. | **Fix the findings** or **Leave it**. |
+| What next? | After a fix. | **Review again**, **Commit and push** or **Leave it**. |
+
+- **Explain the issues:** the session says, for each finding, what is wrong,
+  why it matters and how it could be fixed, and changes nothing.
+- **Fix the findings:** in code mode, the session decides whether each finding
+  is real, writes a regression test for it, sees the test fail, fixes the fault
+  and then runs the whole suite. It does not commit.
+- **Review again:** a new reviewer starts the next round and checks the earlier
+  findings.
+- **Commit and push:** the session's agent commits the fixes and pushes them,
+  which ends the review.
+- **Leave it:** ends the review and leaves the files as they are.
+
+The fixes are not committed at the end of the turn, so you can choose. That
+holds until the review ends: if you send a message instead of answering, the
+question goes away, the review is over and turns commit as usual again. Picking
+the pull request afterwards starts a new review, posted like the first. A
+review also stops, with a notice, if the reviewer's or the session's turn fails
+or is interrupted, or if the background process restarts in the middle of one.
+Questions already asked survive a restart.
+
+### Someone else's code is not run
+
+A workspace avi creates to review someone else's pull request gets no setup
+command, no dev server and no copied `.env` files. Agents do not load the
+checkout's own agent settings, full auto is off, Gemini is not available, and
+only Claude or Codex reviews. avi does not commit or push from it or show it
+with Spotlight, and git hooks are off for avi's own git commands there.
+
+This is not so for a workspace you already have on that pull request or its
+branch, such as your own checkout switched to a colleague's branch. avi uses it
+as it is: its agents, settings, permissions, commit and push all behave as in
+any workspace of yours. The findings are still held until you choose what to
+post, and fix is still not offered.
+
+One limit: a program that your own git configuration names by a path inside the
+checkout (`core.fsmonitor`, a `filter` or `textconv`, `hook.<name>.command`)
+would still run.
+
+With no workspace on it, your own pull request from a fork, or from any
+repository other than the project's `origin`, is treated as someone else's code:
+it cannot be fixed here. It is still posted straight away.
+
+avi on your computer and avi on a cloud machine keep separate sessions. Review
+a pull request where its session lives; elsewhere it gets a new workspace.
 
 ## Looking around the code
 
