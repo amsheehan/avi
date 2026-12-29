@@ -435,7 +435,7 @@ this.
 
 Cloud sessions are in the same list as the others, under the same project. A
 cloud, 󰅟, follows their name there and in the bar above the conversation; it is
-dim while avi is not connected. They open, answer, and show changes, files, dev
+dim while the machine may be asleep. They open, answer, and show changes, files, dev
 server logs and terminals like any other session, only from the machine.
 
 **You bring the machine and pay for it.** There is no shared account and no
@@ -476,8 +476,15 @@ $0.20 a month asleep. A connection keeps it awake, so avi connects when you use
 a cloud session, stays while an agent works, and leaves after two quiet minutes,
 or thirty with a terminal, log or preview open. The Sprite then sleeps within
 about three minutes. A dev server or a command in a terminal does not keep it
-awake. While it sleeps the list shows what avi last knew; opening a session
-wakes it in a few seconds.
+awake. While it sleeps the list and the conversations show what avi last knew.
+
+**While it wakes.** Opening a session, or starting to type in one, wakes the
+machine in a few seconds, and avi does not make you wait for it. Messages,
+answers, names and settings show at once and reach the machine in order. If it
+cannot be reached they are taken back, and a message returns to the composer
+with its attachments. Changes, files and terminals open at once and fill in.
+Only saving a file waits. Conversations you have opened are kept in
+`~/.local/state/nvim/avi/cloud/transcripts` until their session is deleted.
 
 Archiving or deleting a session also deletes the Sprite services that its agent
 set up to run from the worktree. Anything else it installed on the machine stays.

@@ -101,10 +101,8 @@ local function done(id) t.wait(function() return client.state.sessions[id].agent
 -- End the connection as if nothing had happened for a while.
 local function fall_asleep()
   remote.idle_ms = 0
-  vim.wait(5)
-  remote.tick()
+  t.wait(function() remote.tick() return remote.status(name) == "off" end, 5000, "something is still going on")
   remote.idle_ms = 60000
-  t.eq("off", remote.status(name))
   client.poll()
 end
 
@@ -204,6 +202,7 @@ function T.changes_files_and_search_are_the_machines()
   t.write(there .. "/src/new.lua", "one\ntwo\n")
   avi.changes()
   local view = t.ok(changes._views[workspace.id])
+  t.wait(function() return view.files[2] and view.shown end)
   t.eq({ "src/app.lua", "src/new.lua" }, vim.tbl_map(function(file) return file.path end, view.files))
   t.eq(2, view.files[2].added, "lines of a new file are counted there")
   t.match("local a = 2", text_of(view.diff_buffer))
@@ -211,6 +210,7 @@ function T.changes_files_and_search_are_the_machines()
   -- A file opens, is saved there, and keeps its missing last newline.
   t.write(there .. "/src/bare.lua", "return 1")
   avi.edit(workspace.dir .. "/src/bare.lua", 1)
+  t.wait(function() return vim.bo.modifiable end)
   t.eq("return 1", text_of(0))
   t.eq("lua", vim.bo.filetype)
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { "return 2" })
@@ -229,6 +229,88 @@ function T.changes_files_and_search_are_the_machines()
   t.eq(nil, found)
 end
 
+function T.changes_files_and_terminals_open_before_the_machine_answers()
+  local _, _, fake = setup()
+  local id = start_cloud_chat("ECHO hi")
+  done(id)
+  local workspace = client.state.workspaces[client.state.sessions[id].workspace]
+  local _, there = remote.split(workspace.dir)
+  local long = {}
+  for index = 1, 60 do long[index] = "line " .. index end
+  t.write(there .. "/src/app.lua", table.concat(long, "\n") .. "\n")
+  t.write(there .. "/src/new.lua", "one\n")
+  t.write(fake .. "/slow", "0.8")
+  -- Changes.
+  fall_asleep()
+  at_once(avi.changes)
+  local view = changes._views[workspace.id]
+  t.match("Loading…", text_of(view.tree_buffer))
+  t.wait(function() return text_of(view.diff_buffer):find("line 60", 1, true) end)
+  t.match("app.lua", text_of(view.tree_buffer))
+  -- The next file takes a while: the first one's diff does not stand in for it.
+  fall_asleep()
+  at_once(function()
+    vim.api.nvim_set_current_win(view.tree_window)
+    vim.api.nvim_feedkeys("j", "x", false)
+  end)
+  t.wait(function() return text_of(view.diff_buffer) == "  Loading…" end)
+  t.wait(function() return text_of(view.diff_buffer):find("one", 1, true) end)
+  -- Opened again, what was there is there.
+  vim.api.nvim_feedkeys("q", "x", false)
+  fall_asleep()
+  at_once(avi.changes)
+  t.match("app.lua", text_of(view.tree_buffer))
+  t.wait(function() return remote.status(name) == "on" end)
+  vim.api.nvim_feedkeys("q", "x", false)
+  -- A file, at its line.
+  fall_asleep()
+  at_once(function() avi.edit(workspace.dir .. "/src/app.lua", 40) end)
+  t.eq("Loading…", text_of(0))
+  t.wait(function() return text_of(0):find("line 60", 1, true) end)
+  t.eq(40, vim.api.nvim_win_get_cursor(0)[1])
+  t.eq(false, vim.bo.modified)
+  -- Finding one.
+  fall_asleep()
+  local pane
+  at_once(function() pane = require("avi.ui.explore").open({ dir = workspace.dir, mode = "files", on_open = function() end }) end)
+  t.match("Loading…", text_of(pane.list))
+  t.wait(function() return text_of(pane.list):find("src/new.lua", 1, true) end)
+  t.wait(function() return #text_of(pane.preview) > 0 end)
+  pane.close()
+  -- A terminal, and one that is put away before it is there.
+  if vim.fn.executable("tmux") ~= 1 then return end
+  avi.open(id)
+  for _, stays in ipairs({ false, true }) do
+    fall_asleep()
+    at_once(avi.terminal)
+    t.match("Opening…", text_of(0))
+    if not stays then avi.terminal() end
+    t.wait(function() return remote.status(name) == "on" end)
+    vim.wait(200)
+    t.eq(stays, require("avi.ui.terminal").is_open())
+  end
+  t.wait(function() return vim.bo.buftype == "terminal" end)
+  avi.terminal()
+end
+
+function T.views_say_when_the_machine_is_out_of_reach()
+  local _, _, fake = setup()
+  local id = start_cloud_chat("ECHO hi")
+  done(id)
+  local workspace = client.state.workspaces[client.state.sessions[id].workspace]
+  fall_asleep()
+  t.write(fake .. "/unreachable", "")
+  local shown = messages_shown()
+  avi.changes()
+  t.wait(function() return text_of(changes._views[workspace.id].tree_buffer):find("could not be read", 1, true) end)
+  t.match("no route to host", shown())
+  t.eq(nil, shown():find("traceback", 1, true))
+  vim.api.nvim_feedkeys("q", "x", false)
+  avi.terminal()
+  t.wait(function() return shown():find("Could not open the terminal", 1, true) end)
+  t.eq(false, require("avi.ui.terminal").is_open())
+end
+
 function T.a_file_that_cannot_be_read_cannot_be_overwritten()
   setup()
   local message
@@ -236,6 +318,8 @@ function T.a_file_that_cannot_be_read_cannot_be_overwritten()
   vim.notify = function(text) message = text end
   t.defer(function() vim.notify = notify end)
   avi.edit(remote.path(name, "~/missing.txt"))
+  t.eq(false, pcall(vim.cmd.write), "nor while it loads")
+  t.wait(function() return message end)
   t.match("No such file", message)
   t.eq(false, vim.bo.modifiable)
 end
@@ -585,7 +669,7 @@ function T.its_terminal_runs_on_the_machine()
   start_cloud_chat("ECHO hi")
   avi.terminal()
   local buffer = vim.api.nvim_get_current_buf()
-  t.match("Terminal 1 · .*󰅟", vim.api.nvim_win_get_config(0).title[1][1])
+  t.wait(function() return vim.api.nvim_win_get_config(0).title[1][1]:find("Terminal 1 · .*󰅟") end)
   t.eq(name, vim.b[buffer].avi_cloud)
   t.wait(function() return text_of(buffer):find("%S") end, 10000)
   vim.fn.chansend(vim.bo[buffer].channel, "pwd > ~/where\r")

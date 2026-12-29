@@ -439,6 +439,14 @@ function M.track(name, job)
   if entry and job > 0 then entry.jobs[job], entry.used = true, vim.uv.now() end
 end
 
+-- vim.wait, which inside util.async holds up nothing.
+local function wait(timeout, test)
+  local co, is_main = coroutine.running()
+  if not co or is_main then return vim.wait(timeout, test, 20) end
+  local over = vim.uv.now() + timeout
+  while not test() and vim.uv.now() < over do util.sleep(20) end
+end
+
 local function alive(job) return vim.fn.jobwait({ job }, 0)[1] == -1 end
 
 local function free_port(wanted)
@@ -466,7 +474,7 @@ function M.forward(name, port)
     on_stdout = function(_, data) ready = ready or vim.tbl_contains(data, "ready") end,
     on_stderr = function(_, data) problem = data[1] ~= "" and data[1] or problem end,
   })
-  if job > 0 then vim.wait(30000, function() return ready or not alive(job) end, 20) end
+  if job > 0 then wait(30000, function() return ready or not alive(job) end) end
   if not ready then
     if job > 0 then vim.fn.jobstop(job) end
     return nil, "Could not reach the port on the cloud machine" .. (problem and (": " .. problem) or ".")
@@ -476,26 +484,45 @@ function M.forward(name, port)
   return here
 end
 
-local function open_file(event)
-  local data, why = M.read(event.match)
-  local buffer = event.buf
-  vim.b[buffer].avi_cloud = M.split(event.match)
+-- Put a file's contents, or why there are none, in the buffer that waits for it.
+local function fill(buffer, path, data, why)
   if data and data:find("\0", 1, true) then data, why = nil, "This is a binary file." end
   if not data then
-    -- An empty buffer that could be saved would wipe the file.
-    vim.bo[buffer].modifiable, vim.bo[buffer].buftype = false, "nofile"
+    vim.api.nvim_buf_set_lines(buffer, 0, -1, false, {})
+    vim.bo[buffer].modifiable, vim.bo[buffer].modified = false, false
     return vim.notify(tostring(why), vim.log.levels.ERROR)
   end
   local lines = vim.split(data, "\n", { plain = true })
   local ends = #lines > 1 and lines[#lines] == ""
   if ends then table.remove(lines) end
   local levels = vim.bo[buffer].undolevels
-  vim.bo[buffer].modifiable, vim.bo[buffer].buftype, vim.bo[buffer].undolevels = true, "acwrite", -1
+  vim.bo[buffer].buftype, vim.bo[buffer].undolevels = "acwrite", -1
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
   vim.bo[buffer].undolevels = levels
   vim.bo[buffer].endofline, vim.bo[buffer].fixendofline = ends, false
   vim.bo[buffer].modified = false
-  vim.bo[buffer].filetype = vim.filetype.match({ filename = event.match, buf = buffer }) or ""
+  vim.bo[buffer].filetype = vim.filetype.match({ filename = path, buf = buffer }) or ""
+  for _, window in ipairs(vim.fn.win_findbuf(buffer)) do
+    pcall(vim.api.nvim_win_set_cursor, window, { vim.b[buffer].avi_line or 1, 0 })
+  end
+  vim.b[buffer].avi_line = nil
+end
+
+local function open_file(event)
+  local buffer = event.buf
+  vim.b[buffer].avi_cloud = M.split(event.match)
+  -- Until it is here, a buffer that could be saved would wipe the file.
+  vim.bo[buffer].modifiable, vim.bo[buffer].buftype = true, "nofile"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "Loading…" })
+  vim.bo[buffer].modifiable, vim.bo[buffer].modified = false, false
+  M.background(function()
+    local data, why = M.read(event.match)
+    vim.schedule(function()
+      if not vim.api.nvim_buf_is_loaded(buffer) then return end
+      vim.bo[buffer].modifiable = true
+      fill(buffer, event.match, data, why)
+    end)
+  end)
 end
 
 local function save_file(event)

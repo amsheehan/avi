@@ -156,27 +156,40 @@ local function attach(session, waiting)
     vim.bo[buffer].bufhidden = "hide"
     vim.api.nvim_win_set_buf(main, buffer)
     local id = session.id
-    local command, why = tmux.command({ "attach-session", "-t", "=" .. id }), nil
-    if session.cloud then command, why = remote.attach_command(id) end
-    local job = not command and 0 or vim.fn.termopen(command, {
-      env = { TMUX = "" },
-      on_exit = function()
-        if terminals[id] == buffer then terminals[id] = nil end
-        vim.schedule(function()
-          if valid(main) and vim.api.nvim_win_get_buf(main) == buffer then show_home() end
-          if vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
-        end)
-      end,
-    })
-    if job <= 0 then
+    local function run(command)
+      return vim.fn.termopen(command, {
+        env = { TMUX = "" },
+        on_exit = function()
+          if terminals[id] == buffer then terminals[id] = nil end
+          vim.schedule(function()
+            if valid(main) and vim.api.nvim_win_get_buf(main) == buffer then show_home() end
+            if vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
+          end)
+        end,
+      })
+    end
+    local function failed(why)
       terminals[id] = nil
-      show_home()
+      if vim.api.nvim_win_get_buf(main) == buffer then show_home() end
       vim.api.nvim_buf_delete(buffer, { force = true })
       return report("Could not attach to " .. id .. (why and (": " .. why) or ""))
     end
     if session.cloud then
       vim.b[buffer].avi_cloud = session.cloud
-      remote.track(session.cloud, job)
+      vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "", "  Opening…" })
+      vim.bo[buffer].modified = false
+      waiting = true
+      remote.background(function()
+        local command, why = remote.attach_command(id)
+        vim.schedule(function()
+          if not vim.api.nvim_buf_is_valid(buffer) then return end
+          if not command then return failed(why) end
+          vim.api.nvim_buf_call(buffer, function() remote.track(session.cloud, run(command)) end)
+          if vim.api.nvim_get_current_buf() == buffer then vim.cmd.startinsert() end
+        end)
+      end)
+    elseif run(tmux.command({ "attach-session", "-t", "=" .. id })) <= 0 then
+      return failed()
     end
     vim.keymap.set("t", "<C-]>", function() focus_sidebar() end, { buffer = buffer })
     vim.keymap.set("n", "<C-]>", focus_sidebar, { buffer = buffer })
@@ -549,7 +562,8 @@ function M.changes()
   local workspace = current_workspace()
   if not workspace then return vim.notify("Select a workspace first.") end
   if workspace.chat then return vim.notify("Chats have no changes to show.") end
-  if not workspace.dir or not git.repository(workspace.dir) then return vim.notify("Not a git repository.") end
+  local repository = workspace.cloud and workspace.repository or not workspace.cloud and git.repository(workspace.dir)
+  if not workspace.dir or not repository then return vim.notify("Not a git repository.") end
   if workspace.archived_at then return vim.notify("This workspace is archived; its worktree is gone.") end
   if not ensure_chat(workspace) then return vim.notify("Open a chat session first.") end
   changes.open(workspace.id)
@@ -605,15 +619,15 @@ function M.preview(workspace_id)
   local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
   local url = workspace and workspace.dev and workspace.dev.url
   if not url then return vim.notify("The dev server has no URL yet. Press s to see its log.") end
-  if workspace.cloud then
-    -- The server only listens on the machine, so bring its port here.
-    local scheme, port, path = url:match("^(https?)://[^/:]+:(%d+)(.*)$")
-    if not port then return report("This URL is not one of a server on the cloud machine: " .. url) end
+  if not workspace.cloud then return vim.ui.open(url) end
+  -- The server only listens on the machine, so bring its port here.
+  local scheme, port, path = url:match("^(https?)://[^/:]+:(%d+)(.*)$")
+  if not port then return report("This URL is not one of a server on the cloud machine: " .. url) end
+  remote.background(function()
     local here, why = remote.forward(workspace.cloud, tonumber(port))
     if not here then return report(why) end
-    url = scheme .. "://localhost:" .. here .. path
-  end
-  vim.ui.open(url)
+    vim.ui.open(scheme .. "://localhost:" .. here .. path)
+  end)
 end
 
 local spotlight
@@ -1151,6 +1165,7 @@ function M.edit(path, line)
   if not valid(main) then return end
   vim.api.nvim_set_current_win(main)
   vim.cmd.edit(vim.fn.fnameescape(path))
+  if remote.split(path) then vim.b.avi_line = line end -- for when it is there
   pcall(vim.api.nvim_win_set_cursor, main, { line or 1, 0 })
   vim.wo[main].winbar = "  " .. vim.fn.fnamemodify(path, ":~"):gsub("%%", "%%%%") .. "  ·  Ctrl-] sidebar"
   vim.wo[main].number = true
