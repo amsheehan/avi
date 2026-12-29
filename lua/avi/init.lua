@@ -273,7 +273,8 @@ end
 
 -- Stop IDEs and then `proceed`; first show what is unsaved in them, and let the user
 -- decide. `directories` maps each directory to its IDE's address. When `quitting`, an
--- IDE that another avi uses is left to that one.
+-- IDE that another avi uses is left to that one. `proceed` is told whether the user went
+-- on although an IDE did not answer; that one still runs.
 local function review(directories, title, quitting, proceed)
   local own = own_address()
   local function in_use(address)
@@ -300,19 +301,26 @@ local function review(directories, title, quitting, proceed)
 
   local groups, opened, go
   local function finish()
-    local stays = false
+    local stays, unanswered = false, false
     for _, group in ipairs(groups) do
-      if group.files and (in_use(group.address) or select(2, ide.stop(group.address, group.files))) then stays = true end
+      if not group.files then
+        unanswered = true
+      elseif in_use(group.address) or select(2, ide.stop(group.address, group.files)) then
+        stays = true
+      end
     end
     if stays then return go("These changed meanwhile.") end
     unsaved.close()
-    proceed()
+    proceed(unanswered)
   end
   local function save()
+    local changed
     for _, group in ipairs(groups) do
-      if group.files and #group.files > 0 and not in_use(group.address) then ide.save(group.address) end
+      if group.files and #group.files > 0 and not in_use(group.address) then
+        changed = select(2, ide.save(group.address, group.files)) or changed
+      end
     end
-    go("These could not be saved.")
+    go(changed and "These changed meanwhile." or "These could not be saved.")
   end
   -- Ask the IDEs again, and show what is unsaved or go on.
   go = function(note)
@@ -746,13 +754,17 @@ local function archive(delete)
     client.poll()
     focus_sidebar()
   end
-  local directories = workspace.dir and { [workspace.dir] = ide.address(workspace.dir) } or {}
-  review(directories, verb .. " " .. name, false, function()
+  local directories = {}
+  -- An archived one has let go of its directory, which others may be using.
+  if workspace.dir and not workspace.archived_at then directories[workspace.dir] = ide.address(workspace.dir) end
+  review(directories, verb .. " " .. name, false, function(unanswered)
+    local params = { workspace = workspace.id, abandon_ide = unanswered }
     picker.confirm(verb .. " " .. name .. explain, function()
-      local result, err, details = client.call(method, { workspace = workspace.id })
+      local result, err, details = client.call(method, params)
       if result == nil and details and details.dirty then
         return picker.confirm("The worktree has uncommitted changes. Discard them?", function()
-          finished(call(method, { workspace = workspace.id, force = true }))
+          params.force = true
+          finished(call(method, params))
         end)
       end
       report(result == nil and err or nil)

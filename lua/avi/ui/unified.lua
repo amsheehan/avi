@@ -66,6 +66,8 @@ function M.gutter()
   return "%#" .. (row.changed and backgrounds[row.kind] .. "Gutter" or "AviDim") .. "#" .. text
 end
 
+M._gutters = gutters
+
 function M.clear(buffer, window)
   gutters[buffer] = nil
   vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)

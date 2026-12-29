@@ -203,19 +203,35 @@ vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = function(
   pcall(vim.cmd.connect, AviIde.state.ui)
 end })
 
+-- Another one after each edit, and in each process.
+local function version(buffer)
+  return table.concat({ vim.fn.getpid(), buffer, vim.api.nvim_buf_get_changedtick(buffer) }, ":")
+end
+
+-- Another one after each change of the buffer's file on disk.
+local function disk(buffer)
+  local stat = vim.uv.fs_stat(vim.api.nvim_buf_get_name(buffer))
+  return stat and table.concat({ stat.mtime.sec, stat.mtime.nsec, stat.size }, ":") or ""
+end
+
+-- A plugin writes "acwrite" buffers itself. Other types are plugins' windows,
+-- prompts and terminals.
+local function is_unsaved(buffer)
+  local kind = vim.bo[buffer].buftype
+  return vim.bo[buffer].modified and (kind == "" or kind == "acwrite")
+end
+
 function AviIde.unsaved()
   local files = {}
   for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
-    -- A plugin writes "acwrite" buffers itself. Other types are plugins'
-    -- windows, prompts and terminals.
-    local kind = vim.bo[buffer].buftype
-    if vim.bo[buffer].modified and (kind == "" or kind == "acwrite") then
+    if is_unsaved(buffer) then
       local path = vim.api.nvim_buf_get_name(buffer)
       files[#files + 1] = {
         path = path,
         name = path == "" and "[No Name]" or vim.fn.fnamemodify(path, ":."),
         lines = vim.api.nvim_buf_get_lines(buffer, 0, -1, false),
-        version = buffer .. ":" .. vim.api.nvim_buf_get_changedtick(buffer), -- another after each edit
+        version = version(buffer),
+        disk = disk(buffer),
       }
     end
   end
@@ -223,18 +239,26 @@ function AviIde.unsaved()
   return #files == 0 and "[]" or vim.json.encode(files)
 end
 
-function AviIde.save()
+-- Write every unsaved file. Given what the user has seen, version -> disk (see
+-- AviIde.unsaved), not one that was edited or changed on disk since: that gives "changed".
+function AviIde.save(json)
+  local seen, changed = decode(json), false
   for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
-    local kind = vim.bo[buffer].buftype
-    if vim.bo[buffer].modified and (kind == "" or kind == "acwrite") and not vim.bo[buffer].readonly then
-      -- Not :wall: for a file that changed on disk it asks whether to write over that,
-      -- and a hidden IDE would wait for ever. The user has seen the difference in avi.
-      -- An error in one leaves the others to be written.
-      pcall(vim.api.nvim_buf_call, buffer, function() vim.cmd(kind == "" and "silent! write!" or "silent! write") end)
+    if vim.api.nvim_buf_is_valid(buffer) and is_unsaved(buffer) and not vim.bo[buffer].readonly then
+      -- Asked for each, as writing one can take long and can change others.
+      if type(seen) == "table" and seen[version(buffer)] ~= disk(buffer) then
+        changed = true
+      else
+        -- Not :wall: for a file that changed on disk it asks whether to write over
+        -- that, and a hidden IDE would wait for ever.
+        local write = vim.bo[buffer].buftype == "" and "silent! write!" or "silent! write"
+        -- An error in one leaves the others to be written.
+        pcall(vim.api.nvim_buf_call, buffer, function() vim.cmd(write) end)
+      end
     end
   end
   -- silent! also hides why a file could not be written.
-  return AviIde.unsaved() == "[]" and "ok" or "unsaved"
+  return AviIde.unsaved() == "[]" and "ok" or changed and "changed" or "unsaved"
 end
 
 -- Who has a use for this IDE, asked by the avi whose socket is given: "shown" while

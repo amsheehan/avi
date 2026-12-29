@@ -10,8 +10,8 @@ local M = {}
 local namespace = vim.api.nvim_create_namespace("avi-unsaved")
 local group = vim.api.nvim_create_augroup("avi-unsaved", { clear = true })
 -- The open pane, or nil: { options, origin, tree_buffer, diff_buffer, tree_window,
--- diff_window, groups, note, entries (every file, in tree order), index (the
--- selected one), rows (tree line -> index) }
+-- diff_window, note, entries (every file, in tree order), index (the selected
+-- one), rows (tree line -> index) }
 local view
 
 -- A file's text as a buffer that holds `lines` would have read it. How lines end
@@ -120,10 +120,10 @@ end
 function M.set(groups, note)
   if not is_open() then return end
   local selected = view.entries and view.entries[view.index]
-  view.groups, view.note, view.entries, view.index = groups, note, {}, 1
+  view.note, view.entries, view.index = note, {}, 1
   for _, one in ipairs(groups) do
     for _, file in ipairs(one.files or { { name = "not answering" } }) do
-      local entry = { group = one, file = file, name = file.name, path = file.path }
+      local entry = { group = one, name = file.name, path = file.path }
       if one.files then
         entry.diff = M.diff(file)
         entry.parsed = sidebyside.parse(entry.diff)[1]
@@ -145,20 +145,11 @@ function M.close()
   vim.api.nvim_clear_autocmds({ group = group })
   local current = vim.api.nvim_get_current_win()
   local inside = current == closing.tree_window or current == closing.diff_window
+  if vim.api.nvim_win_is_valid(closing.diff_window) then unified.clear(closing.diff_buffer, closing.diff_window) end
   for _, window in ipairs({ closing.tree_window, closing.diff_window }) do
     if vim.api.nvim_win_is_valid(window) then vim.api.nvim_win_close(window, true) end
   end
   if inside and vim.api.nvim_win_is_valid(closing.origin) then vim.api.nvim_set_current_win(closing.origin) end
-end
-
--- What is written over must have been seen, and agents may still be at work.
-local function save()
-  for _, entry in ipairs(view.entries) do
-    if entry.diff and not vim.deep_equal(entry.diff, M.diff(entry.file)) then
-      return M.set(view.groups, "These changed meanwhile.")
-    end
-  end
-  view.options.on_save()
 end
 
 local function map_keys()
@@ -180,7 +171,7 @@ local function map_keys()
     end, "Scroll the diff")
   end
   for _, buffer in ipairs({ view.tree_buffer, view.diff_buffer }) do
-    map_in(buffer, "s", save, "Save all")
+    map_in(buffer, "s", function() view.options.on_save() end, "Save all")
     map_in(buffer, "x", function() view.options.on_discard() end, "Do not save")
     map_in(buffer, "q", M.close, "Cancel")
     map_in(buffer, "<Esc>", M.close, "Cancel")

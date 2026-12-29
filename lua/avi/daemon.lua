@@ -1130,8 +1130,10 @@ local function has_conversation(workspace)
   return false
 end
 
-local function teardown(workspace, force)
-  if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not force and git.is_dirty(workspace.dir) then
+-- `params` are those of api.archive: `force` discards uncommitted changes, `abandon_ide`
+-- leaves an IDE behind that does not answer.
+local function teardown(workspace, params)
+  if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not params.force and git.is_dirty(workspace.dir) then
     error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
   end
   -- While the directory exists, as the address comes from its real path. The UI has
@@ -1140,7 +1142,8 @@ local function teardown(workspace, force)
   if address and vim.uv.fs_stat(address) then
     local _, stays = ide.stop(address, {})
     if stays == "shown" then fail("The workspace's IDE is on another screen.") end
-    if stays then fail("The workspace's IDE has unsaved files.") end
+    if stays == "unsaved" then fail("The workspace's IDE has unsaved files.") end
+    if stays and not params.abandon_ide then fail("The workspace's IDE is not answering.") end
   end
   local spotlighted = workspace.repository and state.spotlights and state.spotlights[workspace.repository]
   if spotlighted and spotlighted.workspace == workspace.id then
@@ -1187,7 +1190,7 @@ function api.archive(params)
   if workspace.archived_at then return true end
   if workspace.status == "preparing" then fail("The workspace is still being prepared.") end
   local keep = has_conversation(workspace)
-  teardown(workspace, params.force)
+  teardown(workspace, params)
   if keep then
     workspace.archived_at = os.time()
   else
@@ -1200,7 +1203,7 @@ end
 function api.delete(params)
   local workspace = get_workspace(params.workspace)
   if workspace.status == "preparing" then fail("The workspace is still being prepared.") end
-  if not workspace.archived_at then teardown(workspace, params.force) end
+  if not workspace.archived_at then teardown(workspace, params) end
   delete_workspace(workspace)
   touch()
   return true

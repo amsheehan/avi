@@ -208,7 +208,7 @@ function T.unsaved_buffers_are_reported_with_their_text()
     vim.bo[panel].modified = true
   ]])
   local files = ide.unsaved(address)
-  for _, file in ipairs(files) do file.version = nil end
+  for _, file in ipairs(files) do file.version, file.disk = nil, nil end
   t.eq({
     { path = directory .. "/README.md", name = "README.md", lines = { "changed" } },
     { path = "", name = "[No Name]", lines = { "scratch" } },
@@ -284,6 +284,51 @@ function T.stop_can_be_limited_to_the_edits_that_were_seen()
   t.eq({ false, "unsaved" }, { ide.stop(address, seen) })
   t.ok(server.alive())
   t.eq(true, (ide.stop(address, ide.unsaved(address))))
+end
+
+-- Writing one file can take long, or change another.
+function T.save_can_be_limited_to_what_was_seen()
+  local address, server, directory = open(t.repo({ ["b.txt"] = "b\n", ["c.txt"] = "c\n" }))
+  edit(server)
+  local function change(file, text)
+    server.lua("vim.cmd('hide edit ' .. ...); vim.api.nvim_buf_set_lines(0, 0, -1, false, { select(2, ...) })", file, text)
+  end
+  change("b.txt", "mine")
+  change("c.txt", "mine")
+  server.lua([[
+    vim.api.nvim_create_autocmd("BufWritePost", { pattern = "README.md", callback = function()
+      vim.fn.writefile({ "written by a hook" }, "b.txt")
+    end })
+  ]])
+  local seen = ide.unsaved(address)
+  change("README.md", "seen")
+  server.lua("vim.cmd('hide buffer c.txt'); vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'not seen' })")
+  t.eq({ false, "changed" }, { ide.save(address, seen) })
+  t.eq("hello\n", t.read(directory .. "/README.md"), "edited since")
+  t.eq("c\n", t.read(directory .. "/c.txt"), "edited since")
+  t.eq("mine\n", t.read(directory .. "/b.txt"))
+
+  change("b.txt", "mine again")
+  t.eq({ false, "changed" }, { ide.save(address, ide.unsaved(address)) })
+  t.eq("seen\n", t.read(directory .. "/README.md"))
+  t.eq("not seen\n", t.read(directory .. "/c.txt"))
+  t.eq("written by a hook\n", t.read(directory .. "/b.txt"), "changed on disk since")
+  t.eq({ true }, { ide.save(address, ide.unsaved(address)) })
+  t.eq("mine again\n", t.read(directory .. "/b.txt"))
+end
+
+-- Buffers and their changes are counted from the start again in each process.
+function T.edits_seen_in_an_ide_that_ended_say_nothing_about_the_next_one()
+  local address, server, directory = open()
+  edit(server)
+  local seen = ide.unsaved(address)
+  t.eq(true, ide.stop(address))
+  helpers.start(directory)
+  helpers.attach(address)
+  server = helpers.server(address)
+  edit(server)
+  server.lua("vim.api.nvim_list_uis = function() return {} end")
+  t.eq({ false, "unsaved" }, { ide.stop(address, seen) })
 end
 
 function T.save_waits_for_slow_formatting()
@@ -1786,7 +1831,8 @@ end
 
 local function on_screen(ui, ...)
   for _, text in ipairs({ ... }) do
-    t.wait(function() return ui.screen():find(text, 1, true) end, 6000, "not on screen: " .. text .. "\n" .. ui.screen())
+    local there = vim.wait(6000, function() return ui.screen():find(text, 1, true) ~= nil end, 50)
+    t.ok(there, "not on screen: " .. text .. "\n" .. ui.screen())
   end
 end
 
@@ -1978,6 +2024,16 @@ function T.an_ide_that_does_not_answer_is_listed_and_left_running()
   still_unsaved(server)
 end
 
+-- It keeps the text of each diff it draws.
+function T.a_closed_pane_leaves_no_diff_behind()
+  local unsaved, unified = require("avi.ui.unsaved"), require("avi.ui.unified")
+  local before = vim.tbl_count(unified._gutters)
+  unsaved.open({ title = "Quit avi", groups = { { name = "it", files = { { path = "", name = "it", lines = { "a" } } } } } })
+  t.eq(before + 1, vim.tbl_count(unified._gutters))
+  unsaved.close()
+  t.eq(before, vim.tbl_count(unified._gutters))
+end
+
 -- On its screen, or hidden while it is that avi's to return to.
 function T.quitting_leaves_an_ide_that_another_avi_uses_alone()
   for _, hidden in ipairs({ false, true }) do
@@ -2055,6 +2111,43 @@ function T.deleting_a_workspace_asks_about_its_unsaved_files_too()
   t.eq("edited\n", t.read(one.dir .. "/README.md"))
   ui.keys("y")
   on_screen(ui, "uncommitted changes")
+end
+
+-- Whoever saw that it does not answer may still go on.
+function T.a_workspace_whose_ide_does_not_answer_can_be_archived()
+  local ui = helpers.avi()
+  local one, server = workspace_with_ide(ui)
+  local editor = pid(server)
+  to_avi(ui)
+  point_at(ui, one.id)
+  t.defer(function() vim.uv.kill(editor, "sigcont") end)
+  vim.uv.kill(editor, "sigstop")
+  ui.keys("A")
+  on_screen(ui, "not answering")
+  ui.keys("x")
+  on_screen(ui, "and remove its worktree?")
+  ui.keys("y")
+  t.wait(function() return archived(ui, one.id) end, 10000, "not archived\n" .. ui.screen())
+  t.ok(not ended(editor))
+end
+
+-- Its directory can be the main checkout, which others still use.
+function T.deleting_an_archived_conversation_leaves_the_ide_alone()
+  local ui = helpers.avi()
+  local one = workspace(ui, { text = "hello", worktree = false })
+  t.wait(function()
+    return ui.lua("return require('avi.client').call('archive', { workspace = ... })", one.id) and archived(ui, one.id)
+  end, 5000)
+  local server = to_ide(ui)
+  change(server, "README.md", "edited")
+  to_avi(ui)
+  ui.lua("require('avi.ui.sidebar').show_archived = true")
+  point_at(ui, one.id)
+  ui.keys("D")
+  on_screen(ui, "and its conversation?")
+  ui.keys("y")
+  t.wait(function() return ui.lua("return require('avi.client').state.workspaces[...] == nil", one.id) end, 5000, "not deleted")
+  still_unsaved(server)
 end
 
 function T.a_workspace_whose_ide_is_on_another_screen_is_not_archived()
