@@ -40,7 +40,8 @@ function M.thread_params(session)
   local params = {
     threadId = session.tool_session_id, cwd = session.cwd,
     model = session.model ~= "" and session.model or nil,
-    approvalPolicy = "on-request", sandbox = "workspace-write",
+    -- With "on-request" Codex runs whatever its sandbox allows without asking.
+    approvalPolicy = session.untrusted and "untrusted" or "on-request", sandbox = "workspace-write",
     developerInstructions = session.instructions or common.title_instruction,
   }
   if session.git_dir then
@@ -56,7 +57,7 @@ function M.thread_params(session)
   end
   if session.mode == "ask" then
     params.sandbox = "read-only"
-  elseif session.permission == "auto" then
+  elseif session.permission == "auto" and not session.untrusted then
     params.approvalPolicy, params.sandbox = "never", "danger-full-access"
   end
   return params

@@ -85,10 +85,23 @@ function T.an_untrusted_checkout_is_marked_untrusted_for_codex()
   t.ok(ws.git_dir)
   t.eq(nil, log(fake)[1]["thread/start"].config["sandbox_workspace_write.writable_roots"],
     "code run in the sandbox could plant a hook in the main repository")
+  t.eq("untrusted", log(fake)[1]["thread/start"].approvalPolicy, "with on-request, what the sandbox allows runs unasked")
 
   idle(call("start", { directory = repo, text = "ECHO go" }).session)
   local plain = vim.tbl_filter(function(entry) return entry["thread/start"] end, log(fake))[2]["thread/start"]
   t.eq(nil, plain.config.projects)
+  t.eq("on-request", plain.approvalPolicy)
+end
+
+function T.someone_elses_code_never_loosens_what_codex_asks_about()
+  local codex = require("avi.provider.codex")
+  local function policy(fields)
+    return codex.thread_params(vim.tbl_extend("force", { cwd = "/x", untrusted_dir = "/x", model = "", mode = "code" }, fields)).approvalPolicy
+  end
+  t.eq("untrusted", policy({ untrusted = true, permission = "auto" }))
+  t.eq("untrusted", policy({ untrusted = true, permission = "edits", mode = "ask" }))
+  t.eq("never", policy({ permission = "auto" }))
+  t.eq("on-request", policy({ permission = "edits" }))
 end
 
 function T.delegated_thread_with_only_lifecycle_events_reads_its_final_turn()
