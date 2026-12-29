@@ -281,7 +281,12 @@ local function terminal()
     t.eq(0, result.code, result.stderr)
     return result.stdout
   end
-  tmux("new-session", "-d", "-x", "80", "-y", "24", "env -u VIMRUNTIME -u NVIM -u NVIM_LOG_FILE "
+  -- Nor may it load the plugins of whoever runs the tests.
+  local env = "env -u VIMRUNTIME -u NVIM -u NVIM_LOG_FILE -u NVIM_APPNAME "
+  for _, name in ipairs({ "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" }) do
+    env = env .. name .. "=" .. vim.fn.shellescape(t.tmp()) .. " "
+  end
+  tmux("new-session", "-d", "-x", "80", "-y", "24", env
     .. vim.fn.shellescape(vim.v.progpath) .. " -i NONE -u " .. vim.fn.shellescape(dir .. "/init.lua") .. " --listen " .. vim.fn.shellescape(dir .. "/nvim"))
   t.defer(function() tmux("kill-server") end)
   local channel = t.wait(function()
@@ -343,6 +348,18 @@ function T.the_terminals_tmux_server_inherits_nothing_of_the_callers_neovim()
   for _, name in ipairs(names) do
     t.ok(not environment:find("\n" .. name .. "=", 1, true), name .. " reached the server")
   end
+end
+
+function T.the_terminals_neovim_loads_nothing_of_whoever_runs_the_tests()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  for name, place in pairs({ XDG_CONFIG_HOME = "/nvim", XDG_CONFIG_DIRS = "/nvim", XDG_DATA_HOME = "/nvim/site" }) do
+    local home = t.tmp()
+    set(vim.env, name, home)
+    t.write(home .. place .. "/plugin/mine.lua", "vim.g.loaded_mine = " .. vim.inspect(name))
+  end
+  local ui = terminal()
+  t.wait(function() return ui.lua("return vim.v.vim_did_enter") == 1 end)
+  t.eq(vim.NIL, ui.lua("return vim.g.loaded_mine"))
 end
 
 function T.on_a_terminal_the_screen_shows_through_until_the_mosaic_is_solid()
