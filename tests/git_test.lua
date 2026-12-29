@@ -145,6 +145,92 @@ function T.worktree_remove_keeps_dirty_work_and_unmerged_branches()
   t.ok(vim.uv.fs_stat(repo .. "/README.md"))
 end
 
+function T.a_worktree_can_check_out_an_existing_local_branch()
+  local repo = t.repo({ [".gitignore"] = ".env\n" })
+  t.write(repo .. "/.env", "SECRET=1\n")
+  t.sh(repo, "git switch -q -c feature && echo work > work.txt && git add -A && git commit -qm work && git switch -q main")
+  local tree = assert(worktree.create({ repository = repo, slug = "crow", branch = "feature", copy = { ".env" } }))
+  t.eq("feature", tree.branch)
+  t.eq("feature", git.current_branch(tree.path))
+  t.eq("work\n", t.read(tree.path .. "/work.txt"))
+  t.eq("SECRET=1\n", t.read(tree.path .. "/.env"))
+  t.eq("main", tree.base)
+  t.eq("", t.sh(repo, "git branch --list 'avi/*'"))
+  t.ok(worktree.remove(repo, tree.path))
+  t.match("feature", t.sh(repo, "git branch --list feature"), "a branch avi did not make is kept")
+end
+
+function T.a_worktree_can_check_out_a_branch_that_only_origin_has()
+  local origin = t.repo()
+  local clone = t.tmp() .. "/clone"
+  t.sh(origin, "git clone -q . " .. clone)
+  t.sh(origin, "git switch -q -c feature && echo work > work.txt && git add -A && git commit -qm work && git switch -q main")
+  local tree = assert(worktree.create({ repository = clone, slug = "crow", branch = "feature" }))
+  t.eq("feature", tree.branch)
+  t.eq("work\n", t.read(tree.path .. "/work.txt"))
+  t.eq("origin/feature", t.sh(tree.path, "git rev-parse --abbrev-ref feature@{upstream}"))
+  t.eq("", t.sh(clone, "git branch --list 'avi/*'"))
+  local missing, err = worktree.create({ repository = clone, slug = "wren", branch = "nowhere" })
+  t.eq(nil, missing)
+  t.eq("The branch nowhere no longer exists.", err)
+end
+
+function T.a_worktree_whose_directory_was_deleted_by_hand_can_be_created_again()
+  local repo = t.repo()
+  local tree = assert(worktree.create({ repository = repo, slug = "crow" }))
+  t.sh(repo, "rm -rf " .. tree.path)
+  local again = assert(worktree.create({ repository = repo, slug = "crow", branch = tree.branch }))
+  t.eq(tree.branch, git.current_branch(again.path))
+end
+
+function T.a_removal_cut_short_after_the_move_to_the_trash_does_not_block_the_branch()
+  local repo = t.repo()
+  local tree = assert(worktree.create({ repository = repo, slug = "crow" }))
+  local trash = worktree.root(repo) .. "/.trash"
+  vim.fn.mkdir(trash, "p")
+  t.sh(repo, "git worktree move " .. tree.path .. " " .. trash .. "/crow-123")
+  -- Another slug's trash, which starts the same way.
+  vim.fn.mkdir(trash .. "/crow-2-123", "p")
+  local again = assert(worktree.create({ repository = repo, slug = "crow", branch = tree.branch }))
+  t.eq(tree.branch, git.current_branch(again.path))
+  t.eq(nil, vim.uv.fs_stat(trash .. "/crow-123"))
+  t.ok(vim.uv.fs_stat(trash .. "/crow-2-123"))
+end
+
+-- A repository with a pull request's commit that only refs/avi/pr/1 holds.
+local function repo_with_pull_request(files)
+  local repo = t.repo()
+  t.sh(repo, "git switch -q --detach")
+  for path, text in pairs(files or { ["theirs.txt"] = "theirs\n" }) do t.write(repo .. "/" .. path, text) end
+  t.sh(repo, "git add -A && git commit -qm theirs && git update-ref refs/avi/pr/1 HEAD && git switch -q main")
+  return repo, t.sh(repo, "git rev-parse refs/avi/pr/1")
+end
+
+function T.a_worktree_can_be_detached_at_a_commit_and_is_not_rescued_when_a_ref_holds_it()
+  local repo, sha = repo_with_pull_request()
+  local tree = assert(worktree.create({ repository = repo, slug = "crow", detach = sha, copy = false }))
+  t.eq(nil, tree.branch)
+  t.eq(nil, git.current_branch(tree.path))
+  t.eq(sha, git.head(tree.path))
+  t.eq({}, tree.copied)
+  t.eq("", t.sh(repo, "git branch --list 'avi/*'"))
+  t.ok(worktree.remove(repo, tree.path))
+  t.eq(nil, vim.uv.fs_stat(tree.path))
+  t.eq("", t.sh(repo, "git branch --list 'avi/*'"), "no -rescued- branch")
+end
+
+function T.a_worktree_made_without_hooks_does_not_run_the_checked_out_code_through_one()
+  local marker = t.tmp() .. "/ran"
+  local repo, sha = repo_with_pull_request({ ["install.sh"] = "echo ran > " .. marker .. "\n" })
+  -- The user's own hook, as one that installs dependencies would do.
+  t.write(repo .. "/.git/hooks/post-checkout", "#!/bin/sh\nsh ./install.sh\n")
+  vim.fn.setfperm(repo .. "/.git/hooks/post-checkout", "rwxr-xr-x")
+  assert(worktree.create({ repository = repo, slug = "crow", detach = sha, hooks = false }))
+  t.eq(nil, t.read(marker))
+  assert(worktree.create({ repository = repo, slug = "wren", detach = sha }))
+  t.eq("ran\n", t.read(marker), "git runs the hook otherwise")
+end
+
 function T.worktree_list_finds_every_managed_worktree_on_disk()
   t.eq({}, worktree.list())
   local one, two = t.repo(), t.repo()
