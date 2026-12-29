@@ -106,7 +106,7 @@ function T.only_subscriptions_count_as_signed_in()
 end
 
 function T.nothing_on_the_machine_sees_an_api_key()
-  for _, argv in ipairs({ cloud.open_command(machine("one")), cloud.login_command(machine("one"), "codex") }) do
+  for _, argv in ipairs({ cloud.bridge_command(machine("one"), "1"), cloud.login_command(machine("one"), "codex") }) do
     t.match("unset OPENAI_API_KEY [^;]*ANTHROPIC_API_KEY", argv[#argv])
   end
 end

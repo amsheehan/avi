@@ -5,6 +5,7 @@ local agents = require("avi.agents")
 local client = require("avi.client")
 local floats = require("avi.floats")
 local motion = require("avi.ui.motion")
+local remote = require("avi.remote")
 local M = {}
 
 local namespace = vim.api.nvim_create_namespace("avi-sidebar")
@@ -352,10 +353,15 @@ function M.draw(prefer)
       end
     end
   end
-  -- One line: a mark, the name, whether something is unread, and the time at
-  -- the right edge. Returns its row.
-  local function titled_row(icon, group, name, unread, time)
-    local dot = unread and " ●" or ""
+  -- The cloud after the name of what runs on a cloud machine.
+  local function mark_cloud(row, start, place, colour)
+    if place ~= "" then mark(row, start, start + #place, colour) end
+  end
+  -- One line: a mark, the name, whether it is in the cloud, whether something
+  -- is unread, and the time at the right edge. Returns its row.
+  local function titled_row(icon, group, name, unread, time, workspace)
+    local place, colour = remote.mark(workspace or {})
+    local dot = place .. (unread and " ●" or "")
     local name_width = columns - 4 - vim.fn.strdisplaywidth(time) - vim.fn.strdisplaywidth(dot) - 2
     name = truncate(name, math.max(6, name_width))
     local text = " " .. icon .. " " .. name .. dot
@@ -368,6 +374,7 @@ function M.draw(prefer)
       mark(row, 2 + #icon, 2 + #icon + #name, "AviBold")
       mark(row, 2 + #icon + #name, 2 + #icon + #name + #dot, "AviUnread")
     end
+    mark_cloud(row, 2 + #icon + #name, place, colour)
     mark(row, #text, -1, "AviDim")
     edges[row] = vim.fn.strdisplaywidth(time)
     return row
@@ -401,7 +408,8 @@ function M.draw(prefer)
     local project = state.projects[workspace.project or ""] or {} -- a chat has none
     local icon, group = icon_for(workspace.archived_at and "archived" or session_status(session))
     if session.kind == "terminal" then icon, group = "$", "AviDim" end
-    local dot = session.unread and " ●" or ""
+    local cloud, colour = remote.mark(session)
+    local dot = cloud .. (session.unread and " ●" or "")
     local place = truncate(project.name or M.agent_names[session.provider], math.floor(columns / 3))
     local taken = 5 + vim.fn.strdisplaywidth(dot) + vim.fn.strdisplaywidth(place)
     local text = " " .. icon .. " " .. truncate(session.name or session.id, math.max(6, columns - taken)) .. dot
@@ -416,6 +424,7 @@ function M.draw(prefer)
       mark(#lines, 2 + #icon, #text - #dot, "AviBold")
       mark(#lines, #text - #dot, #text, "AviUnread")
     end
+    mark_cloud(#lines, #text - #dot, cloud, colour)
     mark(#lines, #text, -1, "AviDim")
     edges[#lines] = vim.fn.strdisplaywidth(place)
     if session.id == M.selected then selected_pin = #lines end
@@ -451,7 +460,7 @@ function M.draw(prefer)
       for _, session in ipairs(sessions) do unread = unread or session.unread == true end
       local icon, group = icon_for(entry.status)
       local time = ago(entry.recency)
-      local row = titled_row(icon, group, workspace.name or workspace.id, unread, time)
+      local row = titled_row(icon, group, workspace.name or workspace.id, unread, time, workspace)
       local first = sessions[1]
       rows[row] = {
         workspace = workspace.id, session = #sessions == 1 and first.id or nil, repository = key, project = project.id,
@@ -484,14 +493,16 @@ function M.draw(prefer)
           local status = session_status(session)
           local session_icon, session_group = icon_for(status)
           if session.kind == "terminal" then session_icon, session_group = "$", "AviDim" end
-          local session_dot = session.unread and " ●" or ""
-          local label = "   └ " .. session_icon .. " " .. truncate(session.name or session.id, math.max(6, columns - 10)) .. session_dot
+          local cloud, colour = remote.mark(session)
+          local session_dot = cloud .. (session.unread and " ●" or "")
+          local label = "   └ " .. session_icon .. " " .. truncate(session.name or session.id, math.max(6, columns - 10 - vim.fn.strdisplaywidth(cloud))) .. session_dot
           lines[#lines + 1] = label
           rows[#lines] = { workspace = workspace.id, session = session.id, repository = key, project = project.id }
           local offset = #"   └ "
           mark(#lines, offset, offset + #session_icon, session_group)
           names[#lines] = { offset + #session_icon + 1, #label - #session_dot }
           if session.unread then mark(#lines, #label - #session_dot, #label, "AviUnread") end
+          mark_cloud(#lines, #label - #session_dot, cloud, colour)
           if session.id == M.selected then selected_row = #lines end
           if prefer == session.id then cursor_row = #lines end
           agent_rows(session, "     ")

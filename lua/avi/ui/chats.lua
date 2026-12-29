@@ -2,6 +2,7 @@
 -- project.
 local client = require("avi.client")
 local picker = require("avi.ui.picker")
+local remote = require("avi.remote")
 local sidebar = require("avi.ui.sidebar")
 local M = {}
 
@@ -9,7 +10,8 @@ local name_limit = 60
 
 local function label(session, width)
   local icon = sidebar.icon(sidebar.session_status(session))
-  local name = sidebar.truncate(session.name or session.id, name_limit)
+  local cloud = remote.mark(session)
+  local name = sidebar.truncate(session.name or session.id, name_limit - vim.fn.strdisplaywidth(cloud)) .. cloud
   local padding = string.rep(" ", width - vim.fn.strdisplaywidth(name))
   return icon .. " " .. name .. padding .. (session.unread and "  ●  " or "     ") .. sidebar.ago(client.latest(session))
 end
@@ -20,7 +22,7 @@ function M.open(provider, actions)
   local items = { {} } -- the first one has no session: it starts a new chat
   for _, session in ipairs(client.chats(provider)) do
     items[#items + 1] = { session = session }
-    width = math.max(width, math.min(name_limit, vim.fn.strdisplaywidth(session.name or session.id)))
+    width = math.max(width, math.min(name_limit, vim.fn.strdisplaywidth((session.name or session.id) .. remote.mark(session))))
   end
   local function on_chat(action)
     return function(item) if item.session then action(item.session) else M.open(provider, actions) end end

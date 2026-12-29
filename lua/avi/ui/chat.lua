@@ -5,6 +5,7 @@ local client = require("avi.client")
 local models = require("avi.ui.models")
 local motion = require("avi.ui.motion")
 local picker = require("avi.ui.picker")
+local remote = require("avi.remote")
 local render = require("avi.ui.render")
 local slash = require("avi.ui.slash")
 
@@ -47,6 +48,13 @@ local function workspace_of(view)
   return session and client.state.workspaces[session.workspace]
 end
 
+-- The session's folder or, when that is on a cloud machine, one on this computer.
+local function folder_here(view)
+  local workspace = workspace_of(view)
+  local directory = workspace and workspace.cwd or (view.draft and view.draft.directory)
+  return directory and not remote.split(directory) and directory or vim.fn.getcwd()
+end
+
 local function valid(window)
   return window and vim.api.nvim_win_is_valid(window)
 end
@@ -72,7 +80,7 @@ local function context(view)
   local width = valid(transcript_window) and vim.api.nvim_win_get_width(transcript_window) or 100
   local pinned = view.id and first_prompt(view)
   return {
-    cwd = workspace and workspace.cwd, width = width, expanded = view.expanded, children = view.children,
+    cwd = workspace and select(2, remote.split(workspace.cwd)), width = width, expanded = view.expanded, children = view.children,
     pinned = pinned and pinned.id, pin_height = view.pin_height, agent = view.agent, delegate = delegate(view),
   }
 end
@@ -361,11 +369,14 @@ local function transcript_header(view, session, workspace, child)
   local function clip(text, limit)
     return vim.fn.strchars(text) > limit and (vim.fn.strcharpart(text, 0, limit - 1) .. "…") or text
   end
+  -- Where it runs, when that is not here.
+  local place, colour = remote.mark(session)
+  if place ~= "" then place = place .. (remote.status(session.cloud) == "connecting" and " connecting…" or " cloud") end
   if child then
     local owner = child.parent and client.transcripts[view.id].items[client.transcripts[view.id].index[child.parent]]
     local parent = owner and agents.label(owner) or session.name
     local prefix = width >= 56 and "  " .. clip(parent, math.floor(width / 4)) .. "  ›  " or "  ↳ "
-    local suffix = "  ·  " .. (agents.status[child.status] or "unknown") .. "  ·  q parent"
+    local suffix = "  ·  " .. (agents.status[child.status] or "unknown") .. place .. "  ·  q parent"
     local label = clip(agents.label(child), math.max(8, width - vim.fn.strdisplaywidth(prefix .. suffix) - 1))
     return escape(prefix) .. "%#AviAccent#" .. escape(label) .. "%*" .. suffix
   end
@@ -401,9 +412,10 @@ local function transcript_header(view, session, workspace, child)
       table.remove(parts)
     end
   end
-  local room = width - vim.fn.strdisplaywidth(table.concat(parts, "  ·  ")) - 4
+  local room = width - vim.fn.strdisplaywidth(table.concat(parts, "  ·  ") .. place) - 4
   parts[1] = view.draft and view.draft.name or clip(session.name or "", math.max(12, room))
   for index, part in ipairs(parts) do parts[index] = meter and meter.index == index and meter.text or escape(part) end
+  if place ~= "" then parts[1] = parts[1] .. paint(colour, escape(place)) end
   return "  " .. table.concat(parts, "  ·  ")
 end
 
@@ -540,8 +552,7 @@ end
 -- /model: another model, of any agent, at its default effort.
 local function pick_model(view)
   local session = session_of(view)
-  local workspace = workspace_of(view)
-  local directory = workspace and workspace.cwd or (view.draft and view.draft.directory) or vim.fn.getcwd()
+  local directory = folder_here(view)
   models.choose_model(models.available(session.provider), directory, function(provider, model)
     if session_of(view) then update_session(view, { provider = provider, model = model, effort = "" }) end
   end)
@@ -609,7 +620,13 @@ local function send(view, steer)
     end
   end
   local files = vim.list_extend({}, view.attachments)
-  local parts, input_error = attachments.inputs(files)
+  local machine = session.cloud
+  local parts, input_error = attachments.inputs(files, machine and function(path)
+    local data = require("avi.util").read_file(path)
+    if not data then return nil, "it cannot be read." end
+    if #data > 25 * 1024 * 1024 then return nil, "it is larger than 25 MB." end
+    return remote.write(remote.path(machine, "~/.avi-attachments/" .. vim.fn.sha256(data):sub(1, 12) .. "/" .. vim.fs.basename(path)), data)
+  end)
   if not parts then return notify_error(input_error) end
   local labels = vim.tbl_map(function(file) return file.label end, files)
   local message = { text = text, parts = #parts > 0 and parts or nil, labels = #labels > 0 and labels or nil }
@@ -740,8 +757,7 @@ end
 
 local function choose_model(view)
   local session = session_of(view)
-  local workspace = workspace_of(view)
-  local directory = workspace and workspace.cwd or (view.draft and view.draft.directory) or vim.fn.getcwd()
+  local directory = folder_here(view)
   models.choose_provider(directory, function(provider, model, effort)
     if not session_of(view) then return end
     update_session(view, { provider = provider, model = model, effort = effort })
@@ -822,16 +838,14 @@ local function edit_queue(view)
 end
 
 local function add_attachment(view, path, label)
-  local workspace = workspace_of(view)
-  local directory = workspace and workspace.cwd or (view.draft and view.draft.directory) or vim.fn.getcwd()
+  local directory = folder_here(view)
   local ok, err = attachments.add(view.attachments, path, directory, label)
   if not ok then vim.notify(err, vim.log.levels.WARN) end
   headers(view)
 end
 
 local function attach_file(view)
-  local workspace = workspace_of(view)
-  local directory = workspace and workspace.cwd or (view.draft and view.draft.directory) or vim.fn.getcwd()
+  local directory = folder_here(view)
   picker.input({ prompt = "Attach file: ", default = directory .. "/", completion = "file" }, function(path)
     if path ~= "" then add_attachment(view, path) end
   end)
@@ -1039,6 +1053,7 @@ local function create(key, draft)
   for _, buffer in ipairs({ view.transcript, view.composer }) do
     vim.bo[buffer].bufhidden = "hide"
     vim.bo[buffer].swapfile = false
+    vim.b[buffer].avi_cloud = (session_of(view) or {}).cloud
   end
   vim.bo[view.transcript].modifiable = false
   vim.bo[view.transcript].filetype = "markdown"

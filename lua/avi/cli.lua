@@ -25,7 +25,7 @@ Usage:
       --base <branch>         Base branch for the worktree
   avi ls                      List sessions
   avi stop                    Stop the background process and its dev servers
-  avi cloud                   Open this project on its own cloud machine (see the README)
+  avi cloud                   Set up this project's cloud machine (see the README)
       login [codex|claude|github]
                               Sign in on the machine
       ls                      List machines, their limits and spending
@@ -44,6 +44,11 @@ if command == "cloud" then
 end
 local ok, err = client.connect()
 if not ok then die(err) end
+
+if command == "bridge" then -- on a cloud machine, for the UI
+  require("avi.bridge").run()
+  os.exit(0)
+end
 
 if command == "new" then
   local params = { directory = vim.env.AVI_WORKSPACE or vim.fn.getcwd() }

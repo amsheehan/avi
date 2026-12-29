@@ -10,7 +10,7 @@ local M = {}
 
 local function owner(tree)
   for _, workspace in pairs(client.state.workspaces) do
-    if workspace.managed and worktree.root(workspace.repository) .. "/" .. workspace.slug == tree.path then
+    if workspace.managed and not workspace.cloud and worktree.root(workspace.repository) .. "/" .. workspace.slug == tree.path then
       return workspace
     end
   end

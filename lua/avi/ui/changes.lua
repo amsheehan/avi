@@ -289,7 +289,7 @@ local function edit(view)
   local path, line = M.locate(view, row)
   if not path then return end
   local full = workspace_of(view).dir .. "/" .. path
-  if not vim.uv.fs_stat(full) then return vim.notify(path .. " no longer exists.") end
+  if not workspace_of(view).cloud and not vim.uv.fs_stat(full) then return vim.notify(path .. " no longer exists.") end
   close(view)
   actions.edit(full, line)
 end
@@ -344,7 +344,9 @@ function M.pull_request(workspace_id)
   local pr = workspace.pr
   local items = {}
   if pr then
-    items[#items + 1] = { "Open #" .. tostring(pr.number) .. " in the browser", function() vim.ui.open(pr.url) end }
+    items[#items + 1] = { "Open #" .. tostring(pr.number) .. " in the browser", function()
+      if pr.url:match("^https?://") then vim.ui.open(pr.url) end
+    end }
     if pr.state == "open" then items[#items + 1] = { "Ask the agent to merge it", function() ask_agent(M.prompts.merge_pr) end } end
   else
     items[#items + 1] = { "Ask the agent to create a pull request", function() ask_agent(M.prompts.create_pr) end }
@@ -372,6 +374,7 @@ local function create(workspace_id)
     view[name .. "_buffer"] = buffer
     vim.bo[buffer].bufhidden = "hide"
     vim.bo[buffer].modifiable = false
+    vim.b[buffer].avi_cloud = client.state.workspaces[workspace_id].cloud
   end
   vim.bo[view.diff_buffer].tabstop = 4
   local function map_in(buffer, modes, key, action, description)

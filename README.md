@@ -34,7 +34,7 @@ avi                              # open the UI
 avi new "fix the login redirect" # start a session without opening the UI
 avi ls                           # list sessions, branches and preview URLs
 avi stop                         # stop the background process and dev servers
-avi cloud                        # open this project on a cloud machine (optional)
+avi cloud                        # set up a cloud machine for this project (optional)
 ```
 
 From a source checkout run `./avi`. `./avi test` runs the test suite.
@@ -157,7 +157,7 @@ once the server accepts connections.
 | `gA` | Pick an agent in the session under the cursor. |
 | `n` | New session in the project under the cursor, or a new chat on ChatGPT, Claude or Gemini. |
 | `N` / `b` | New project / the project's base branch. |
-| `C` | Open the project on its [cloud machine](#cloud-sessions-optional). |
+| `C` | New session on the project's [cloud machine](#cloud-sessions-optional). |
 | `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code, Codex or Gemini terminal, or a custom command. |
 | `d` | Changes: diff, commit, push. |
 | `p` | Pull request: create, open, merge. |
@@ -426,11 +426,15 @@ over directly, and archiving the workspace restores the checkout.
 
 ## Cloud sessions (optional)
 
-Sessions normally run on your computer and stop when it sleeps. `avi cloud`,
-or `C` in the sidebar, opens the project on a Linux machine of its own instead,
-where agents keep working after you close your laptop. Setup and signing in
-happen in a floating pane; avi on the machine then opens in a tab of its own. avi works without any
-of this.
+Sessions normally run on your computer and stop when it sleeps. `C` on a project
+in the sidebar starts one on a Linux machine of the project's own instead, where
+the agent keeps working after you close your laptop. avi works without any of
+this.
+
+Cloud sessions are in the same list as the others, under the same project. A
+cloud, 󰅟, follows their name there and in the bar above the conversation; it is
+dim while avi is not connected. They open, answer, and show changes, files, dev
+server logs and terminals like any other session, only from the machine.
 
 **You bring the machine and pay for it.** There is no shared account and no
 default: until you add your own, avi creates nothing. Put one of these in
@@ -448,9 +452,9 @@ default: until you add your own, avi creates nothing. Put one of these in
   Neovim 0.10, Git, tmux, `gh`, and `codex` or `claude`. avi sets no spending
   limit there. Avoid Neovim 0.11.6, which crashes.
 
-Then run `avi cloud` in a project with a GitHub `origin`. The first time, it
-asks before creating the machine, has you sign in, and clones the project from
-GitHub, so push what you want to see there. Git-ignored files such as `.env`
+Then press `C` on a project with a GitHub `origin`. The first time, a floating
+pane asks before creating the machine, has you sign in, and clones the project
+from GitHub, so push what you want to see there. Git-ignored files such as `.env`
 are not copied. To the agents it is an ordinary computer: all sessions of the
 project share it, with its sign-ins.
 
@@ -463,10 +467,12 @@ one. `gh` gives the machine access to your GitHub; at its prompt you can paste
 a token limited to one repository instead.
 
 **What it costs.** A Sprite costs about $0.17 an hour when fully busy, and about
-$0.20 a month asleep. It sleeps 30 seconds after you disconnect, or within
-about three minutes of an agent finishing. An open screen keeps it awake, so
-avi closes one after 30 minutes without a key press, unless an agent is
-working. A dev server or a command in a terminal does not keep it awake.
+$0.20 a month asleep. A connection keeps it awake, so avi connects when you use
+a cloud session, stays while an agent works, and leaves after two quiet minutes,
+or thirty with a terminal, log or preview open. The Sprite then sleeps within
+about three minutes. A dev server or a command in a terminal does not keep it
+awake. While it sleeps the list shows what avi last knew; opening a session
+wakes it in a few seconds.
 
 **The cap.** Fly has no spending limit for an organization, only for each
 Sprite, so avi divides `monthly_cap` among them: every machine gets a limit of
@@ -479,22 +485,21 @@ not counted, so set a spend alert in Fly's billing page too.
 
 | Command | |
 | --- | --- |
-| `avi cloud` | Open the project's machine, creating it the first time. |
+| `avi cloud` | Set up the project's machine, as the first `C` does. |
 | `avi cloud login [codex\|claude\|github]` | Sign in, or sign in again. |
 | `avi cloud ls` | Machines, their limits and what they spent this month. |
 | `avi cloud limit 20` | Change this machine's monthly limit, within the cap. |
 | `avi cloud rm` | Delete the machine, after listing work that is not on GitHub. |
 
-**Copying.** What you copy on the machine lands in your own clipboard, if your
-terminal accepts OSC 52, as most do. There is nothing to install: a machine
-without a screen has no clipboard for `xclip`, `xsel` or `wl-clipboard` to
-use, so avi brings a stand-in `xclip` for `gh` and the agents. Paste text with your terminal's
-own paste; `Ctrl-V` and `<Leader>p` cannot read your clipboard from there.
+**What differs.** `o` brings the dev server's port to your computer before it
+opens the browser. Attached files are copied to the machine. `Ctrl-\` in a cloud
+session opens a terminal over there; what you copy in it lands in your own
+clipboard if your terminal accepts OSC 52, as most do. Spotlight only works for
+sessions on this computer. Commits stay on the machine until they are pushed.
 
-On the machine the keys are the same, except that `Ctrl-Z` disconnects, as `q`
-does. Its sessions are listed there, not in the sidebar on your computer, and
-it sends no notifications. To see a dev server, forward its port:
-`fly sprites proxy -o <organization> -s <machine> 5173`, or `ssh -L`.
+**The icon** comes from [Nerd Fonts](https://www.nerdfonts.com), which Ghostty,
+kitty and WezTerm have built in. If you see an empty box, use a patched font or
+choose another mark: `"cloud": { "icon": "@", … }`.
 
 ## Configuration
 
@@ -528,5 +533,7 @@ optional.
 unset; set them to `false` to turn them off. `sound` is off when unset; it
 names a macOS sound from `/System/Library/Sounds`, played when a session you
 are not looking at needs an approval, an answer or a plan review. `"animations": false` keeps
-everything still; it is read from your own file only, when avi starts. Sessions, transcripts, logs and
+everything still; it is read from your own file only, when avi starts. On macOS,
+notifications come from a small aVi app that avi makes the first time; allow it
+when macOS asks. Clicking one brings your terminal to the front. Sessions, transcripts, logs and
 worktrees live under `~/.local/state/nvim/avi` (`AVI_STATE_DIR` overrides it).

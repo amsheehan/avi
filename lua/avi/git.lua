@@ -327,4 +327,14 @@ function M.pull_request(directory)
   }
 end
 
+-- In a folder on a cloud machine, the same function runs over there.
+for name, run in pairs(M) do
+  if name ~= "error" then
+    M[name] = function(directory, ...)
+      if vim.startswith(directory or "", "cloud://") then return require("avi.remote").git(name, directory, ...) end
+      return run(directory, ...)
+    end
+  end
+end
+
 return M

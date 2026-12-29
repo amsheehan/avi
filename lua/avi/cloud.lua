@@ -1,5 +1,5 @@
--- Cloud machines: one remote Linux machine per project that runs all of avi, so
--- its sessions keep going while this computer is off. A machine is a Fly.io
+-- Cloud machines: one remote Linux machine per project where sessions keep going
+-- while this computer is off. A machine is a Fly.io
 -- Sprite in the user's own organization, or any server reached over SSH.
 -- Nothing here reads or stores an agent's sign-in: the user signs in to the
 -- unmodified `codex`, `claude` and `gh` on the machine itself.
@@ -58,10 +58,10 @@ function M.machine(repository, cloud)
   }
 end
 
--- The command that runs `script` on the machine, with a terminal if asked.
-function M.ssh(machine, script, tty)
+-- The command that runs `script` on the machine; `options` are for ssh.
+function M.ssh(machine, script, options)
   local argv = { vim.env.AVI_SSH or "ssh", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15" }
-  if tty then argv[#argv + 1] = "-t" end
+  vim.list_extend(argv, options or {})
   if machine.org then
     vim.list_extend(argv, {
       "-o", "ProxyCommand=" .. fly() .. " sprites proxy --ssh -o " .. M.quote(machine.org) .. " -s " .. M.quote(machine.name),
@@ -205,13 +205,18 @@ end
 local function environment(machine)
   return "unset " .. table.concat(api_keys, " ") .. "; "
     .. (machine.org and 'export PATH="$HOME/.avi-tools/bin:$HOME/.local/bin:$PATH"; ' or "")
-    .. 'export PATH="$HOME/.avi-cloud/cloud-bin:$PATH"; '
+    .. 'export PATH="$HOME/.avi-cloud/cloud-bin:$PATH" AVI_CLOUD=1 COLORTERM=truecolor; '
+end
+
+function M.command(machine, script, options)
+  return M.ssh(machine, environment(machine) .. script, options)
 end
 
 -- Copy this avi to the machine: the repository is private, and both ends then
 -- run the same version. Files keep their times, which are avi's version. It has
--- its own folder, because a server may have an avi of its own in ~/.avi.
-function M.install(machine, version)
+-- its own folder, because a server may have an avi of its own in ~/.avi. With
+-- `only_avi` the tools stay as they are.
+function M.install(machine, version, only_avi)
   local root = vim.env.AVI_ROOT
   local archive = vim.fn.tempname()
   local packed = util.exec({ "tar", "-czf", archive, "-C", root, "avi", "init.lua", "lua", "scripts", "cloud-bin" }, { env = { COPYFILE_DISABLE = "1" } })
@@ -219,7 +224,7 @@ function M.install(machine, version)
   local data = util.read_file(archive)
   os.remove(archive)
   -- Ubuntu's own Neovim, 0.11.6, crashes in avi's tests.
-  local needs = machine.org and ([[
+  local needs = machine.org and not only_avi and ([[
 mkdir -p ~/.avi-tools/bin
 nvim=~/.avi-tools/nvim-]] .. neovim.version .. [[
 
@@ -286,7 +291,7 @@ M.logins = {
 }
 
 function M.login_command(machine, name)
-  return M.ssh(machine, environment(machine) .. M.logins[name], true)
+  return M.command(machine, M.logins[name], { "-t" })
 end
 
 function M.clone(machine, name, email)
@@ -298,11 +303,12 @@ function M.clone(machine, name, email)
   return result.ok, not result.ok and problem(result) or nil
 end
 
--- avi's own screen, running on the machine. AVI_CLOUD makes the UI quit when it
--- is left alone, and copy through the terminal.
-function M.open_command(machine)
-  return M.ssh(machine, environment(machine) .. "cd " .. M.quote(machine.dir)
-    .. ' && export AVI_CLOUD=1 COLORTERM=truecolor && exec ~/.avi-cloud/avi', true)
+-- avi's end of the connection from the UI (bridge.lua). It exits with
+-- M.outdated when the avi over there is not this one.
+M.outdated = 97
+function M.bridge_command(machine, version)
+  return M.command(machine, '[ "$(cat ~/.avi-cloud/version 2>/dev/null)" = ' .. M.quote(version) .. " ] || exit " .. M.outdated
+    .. "; exec ~/.avi-cloud/avi bridge")
 end
 
 -- Work on the machine that is not on GitHub, one line each.
