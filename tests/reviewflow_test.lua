@@ -1715,8 +1715,15 @@ function T.the_outcome_of_a_start_that_failed_is_told_once_with_its_flags()
   local release, before = hold_github(w, 7), rev()
   call("review_start", elsewhere)
   release()
-  t.wait(function() return rev() > before end, 5000, "the UI is told that it ended")
-  t.eq({ error = "avi has no project for me/other.", no_project = true }, outcome(elsewhere))
+  -- As the list does: ask at each change of state, since other work changes it too.
+  local told
+  t.wait(function()
+    local now = rev()
+    if now == before then return false end
+    before, told = now, outcome(elsewhere)
+    return not told.starting
+  end, 5000, "the UI is told that it ended")
+  t.eq({ error = "avi has no project for me/other.", no_project = true }, told)
   t.eq({}, outcome(elsewhere))
 
   local ws = own_workspace(w, 41)
