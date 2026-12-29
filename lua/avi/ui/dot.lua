@@ -2,9 +2,12 @@
 -- server so that it stays connected while something else is shown.
 local tmux = require("avi.tmux")
 local util = require("avi.util")
+local picker = require("avi.ui.picker")
+local search = require("avi.search")
 local M = {}
 
 M.id = "dot" -- also the tmux session's name
+M.name = "Dot"
 M.ready_ms = 20000 -- how long Codex may take to show its prompt
 local menu_ms = 3000 -- and then its menu of commands
 
@@ -42,6 +45,79 @@ local function in_menu(text) return text:find("open your Dot conversation", 1, t
 local function summoning(text) return text:find("Summoning your Dot", 1, true) ~= nil end
 local function in_dot(text) return text:find("⌃c to close", 1, true) ~= nil end
 local function at_coding_prompt(text) return text:find(">_ OpenAI Codex", 1, true) ~= nil end
+
+function M.refresh_name()
+  local captured = screen()
+  local name = captured.ok and in_dot(captured.stdout)
+    and captured.stdout:match("for shortcuts · ([^\n]-) · ")
+  if name and name ~= "" and name ~= "Dot" then
+    M.name = name
+  end
+end
+
+local function show_snapshot(lines, row)
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.bo[buffer].bufhidden = "wipe"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
+  vim.bo[buffer].modifiable = false
+  local width, height = math.min(110, vim.o.columns - 4), math.min(#lines, vim.o.lines - 5)
+  local window = vim.api.nvim_open_win(buffer, true, {
+    relative = "editor", style = "minimal", border = "rounded",
+    row = math.floor((vim.o.lines - height) / 2) - 1, col = math.floor((vim.o.columns - width) / 2),
+    width = width, height = height, title = " " .. M.name .. " transcript ", footer = " q close ",
+  })
+  vim.wo[window].cursorline = true
+  vim.api.nvim_win_set_cursor(window, { row, 0 })
+  vim.cmd("normal! zz")
+  for _, key in ipairs({ "q", "<Esc>", "<C-c>" }) do
+    vim.keymap.set("n", key, function() vim.api.nvim_win_close(window, true) end, { buffer = buffer })
+  end
+  vim.api.nvim_create_autocmd("WinLeave", { buffer = buffer, once = true, callback = function()
+    vim.schedule(function() if vim.api.nvim_win_is_valid(window) then vim.api.nvim_win_close(window, true) end end)
+  end })
+end
+
+-- Codex draws Dot in place. Search the captured transcript without typing into
+-- the live room or changing its scroll position.
+function M.search()
+  vim.cmd.stopinsert()
+  picker.input({ prompt = "Search " .. M.name .. ": " }, function(query)
+    if vim.trim(query) == "" then return end
+    local captured = tmux.run({ "capture-pane", "-p", "-J", "-t", "=" .. M.id .. ":" })
+    if not captured.ok or not in_dot(captured.stdout) then return vim.notify("Open Dot before searching its transcript.") end
+    local match, lines, messages = search.matcher(query), {}, {}
+    local current
+    for _, line in ipairs(vim.split(captured.stdout, "\n", { plain = true })) do
+      local header, text = line:match("^%s*(%d%d:%d%d.-)│%s*(.*)$")
+      local continuation = line:match("^%s*│%s*(.*)$")
+      if header then
+        current = { header = vim.trim(header), row = #lines + 1, text = { text } }
+        messages[#messages + 1] = current
+        lines[#lines + 1] = vim.trim(line)
+      elseif continuation then
+        if not current then
+          current = { header = "Earlier message", row = #lines + 1, text = {} }
+          messages[#messages + 1] = current
+        end
+        current.text[#current.text + 1] = continuation
+        lines[#lines + 1] = "  " .. continuation
+      elseif line:match("^%s*›") or line:find("⌃c to close", 1, true) then
+        break
+      end
+    end
+    local results = {}
+    for index = #messages, 1, -1 do
+      local message = messages[index]
+      local preview = match(table.concat(message.text, "\n"))
+      if preview then results[#results + 1] = { row = message.row, label = message.header .. "  ·  " .. preview } end
+    end
+    picker.open({
+      title = "Search " .. M.name, items = results, filter = false,
+      format = function(hit) return hit.label end,
+      on_choice = function(hit) show_snapshot(lines, hit.row) end,
+    })
+  end)
+end
 
 -- Whether Dot was reached in this Codex. Kept in tmux, which outlives avi.
 -- (Earlier versions of avi wrote "open" there without checking.)
@@ -96,10 +172,10 @@ local when_ready -- the latest on_ready; nil while nobody waits for Dot
 -- already, "starting" when `on_ready` will be called once Codex can be typed
 -- into (never, if it ends first), or nil and why not. Without `on_ready`, as
 -- when avi starts, problems wait to be reported until Dot is asked for.
-function M.start(on_ready)
+function M.start(on_ready, quiet)
   if not tmux.available() then return nil, "Dot needs tmux, which is not installed." end
   if starting then
-    when_ready = on_ready or when_ready
+    if on_ready then when_ready = { callback = on_ready, quiet = quiet } end
     return "starting"
   end
   if not tmux.sessions()[M.id] then
@@ -112,14 +188,16 @@ function M.start(on_ready)
   elseif opened() then
     return "open"
   end
-  starting, when_ready = true, on_ready
+  starting, when_ready = true, on_ready and { callback = on_ready, quiet = quiet }
   util.async(function()
     local ok, problem = pcall(enter_dot)
     starting = false
-    if not when_ready then return end
-    if problem then vim.notify(ok and problem or "avi: " .. tostring(problem), vim.log.levels.WARN) end
+    local ready = when_ready
+    when_ready = nil
+    if not ready then return end
+    if problem and not ready.quiet then vim.notify(ok and problem or "avi: " .. tostring(problem), vim.log.levels.WARN) end
     -- A terminal that is closing would swallow the next key.
-    if tmux.sessions()[M.id] then when_ready() end
+    if tmux.sessions()[M.id] and (not problem or not ready.quiet) then ready.callback() end
   end)
   return "starting"
 end

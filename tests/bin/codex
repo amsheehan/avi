@@ -41,7 +41,11 @@ def screen():
                     variant = ""
                     show(">_ OpenAI Codex", "Dot is unreachable", "\u203a Ask Codex to do anything", "footer")
                 else:
-                    show("DOT ROOM", "\u203a Ask Codex to do anything", "\u2303c to close")
+                    name = "Oona" if variant == "named" else "Dot"
+                    show("DOT ROOM", "    12:05 you │ How do I find the",
+                         "             │ lighthouse?", "    12:06 dot │ Try the harbor.",
+                         "\u203a Ask Codex to do anything",
+                         f"  ? for shortcuts · {name} · idle · \u2303c to close")
             typed = ""
         elif key == "1" and variant == "question":
             variant = ""

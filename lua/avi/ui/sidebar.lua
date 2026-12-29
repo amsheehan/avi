@@ -3,6 +3,7 @@
 -- server and pull request details.
 local agents = require("avi.agents")
 local client = require("avi.client")
+local dot_chat = require("avi.ui.dot")
 local floats = require("avi.floats")
 local motion = require("avi.ui.motion")
 local remote = require("avi.remote")
@@ -383,7 +384,7 @@ function M.draw(prefer)
   for _, name in ipairs({ "dot", "codex", "claude", "gemini" }) do
     local row
     if name == "dot" then
-      row = titled_row("◇", "AviAccent", "Dot", false, "")
+      row = titled_row("◇", "AviAccent", dot_chat.name, false, "")
     else
       local sessions = client.chats(name)
       local unread = false

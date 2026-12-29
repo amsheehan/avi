@@ -7,7 +7,7 @@ if not tmux.available() then return T end
 
 local function start(options)
   options = options or {}
-  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false }))
+  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false, dot_name = options.name }))
   vim.env.AVI_SOCKET = "avi-dot-test-" .. vim.fn.getpid()
   t.defer(function() tmux.run({ "kill-server" }) end)
   local fake = t.tmp()
@@ -97,6 +97,33 @@ function T.dot_is_ready_before_it_is_opened()
   child.shows("DOT ROOM")
   t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 1000, "it can be typed into at once")
   t.eq(before, child.log(), "nothing more is started or typed")
+end
+
+function T.dot_search_reads_the_loaded_transcript_without_typing_into_codex()
+  local child = start({ name = "Gunt" })
+  child.open()
+  child.shows("DOT ROOM")
+  t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 3000)
+  t.eq("Gunt", child.lua([[return require("avi.ui.dot").name]]))
+  local before = child.log()
+  child.lua([[vim.ui.input = function(_, callback) callback("the LIGHTHOUSE") end]])
+  child.type("<C-f>")
+  t.match("How do I find the lighthouse", child.lua([[return vim.api.nvim_get_current_line()]]))
+  child.type("<CR>")
+  t.match("Gunt transcript", child.lua([[return vim.inspect(vim.api.nvim_win_get_config(0).title)]]))
+  t.match("12:05 you", child.lua([[return vim.api.nvim_get_current_line()]]))
+  child.type("q")
+  t.eq(before, child.log(), "search never types into Dot")
+end
+
+function T.dot_uses_the_name_reported_by_codex()
+  local child = start({ name = "Gunt", screen = "named" })
+  t.wait(function()
+    return child.lua([[
+      local sidebar = require("avi.ui.sidebar")
+      return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(sidebar.window), 0, 1, false)[1]
+    ]]):find("Oona", 1, true)
+  end, 8000, "the sidebar never showed the Dot name")
 end
 
 function T.dot_is_asked_for_again_while_codex_refuses_it()
