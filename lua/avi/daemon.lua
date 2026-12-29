@@ -9,6 +9,7 @@ local devserver = require("avi.devserver")
 local floats = require("avi.floats")
 local git = require("avi.git")
 local names = require("avi.names")
+local reviewflow = require("avi.reviewflow")
 local spotlight = require("avi.spotlight")
 local tmux = require("avi.tmux")
 local util = require("avi.util")
@@ -1418,6 +1419,16 @@ function api.fork(params)
   return result
 end
 
+-- Code reviews, which reviewflow.lua drives.
+
+local review_host = {
+  state = function() return state end,
+  sessions_of = sessions_of, touch = touch,
+}
+reviewflow.setup(review_host)
+
+function api.reviews(params) return reviewflow.list(params) end
+
 local busy
 
 function api.busy()
@@ -1599,6 +1610,7 @@ function M._reset()
   state, rev, loaded, idle_ticks = { workspaces = {}, sessions = {}, projects = {} }, 1, false, 0
   runtimes, transcripts, requests, replays, refreshing, syncing = {}, {}, {}, {}, {}, {}
   floating, removing = {}, {}
+  reviewflow.setup(review_host)
 end
 M._state = function() return state end
 M._spotlight_sync = spotlight_sync
