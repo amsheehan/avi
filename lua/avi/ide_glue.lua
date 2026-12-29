@@ -35,9 +35,40 @@ local function screen_lost()
 end
 unseen.watch(AviIde.state.tui, screen_lost)
 
+-- Buffers with unsaved edits whose files changed on disk, which the user does not
+-- know yet. Neovim would ask what to do: while hidden it gets no answer and the
+-- warning is lost, and on arrival it would wait for one. So avi keeps the edits, and
+-- gives the warning once it can be seen.
+local conflicts = {}
+
+local function warn()
+  for buffer in pairs(conflicts) do
+    if vim.api.nvim_buf_is_valid(buffer) and vim.bo[buffer].modified then
+      local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buffer), ":~:.")
+      -- Not vim.notify, which plugins replace: this is to be in :messages.
+      vim.api.nvim_echo({ { ('W12: Warning: File "%s" has changed and the buffer was changed in Vim as well')
+        :format(name), "WarningMsg" } }, true, {})
+    end
+  end
+  conflicts = {}
+end
+
+-- Read files again that changed on disk: a buffer's, or those in all windows.
+local function check(buffer)
+  local answer
+  -- The user's own autocommand for this decides instead.
+  if #vim.api.nvim_get_autocmds({ event = "FileChangedShell" }) == 0 then
+    answer = vim.api.nvim_create_autocmd("FileChangedShell", { callback = function(args)
+      if vim.v.fcs_reason == "conflict" then conflicts[args.buf] = true else vim.v.fcs_choice = "ask" end
+    end })
+  end
+  vim.cmd("silent! checktime " .. (buffer or ""))
+  if answer then vim.api.nvim_del_autocmd(answer) end
+end
+
 local function uncover()
   -- Uncovering starts from the solid mosaic, so without a cover it would flash.
-  if dither.covered() then dither.uncover() end
+  if dither.covered() then dither.uncover(warn) end
 end
 
 -- A window to show a buffer in: the current one or else another of this tab page.
@@ -80,7 +111,7 @@ local function open_file(path, line)
   -- After an error the file is usually open all the same: a plugin failed, or
   -- there is a swap file from a crash.
   if vim.api.nvim_get_current_buf() == buffer then
-    vim.cmd("silent! checktime " .. buffer) -- or the line may not be there yet
+    check(buffer) -- or the line may not be there yet
     vim.api.nvim_win_set_cursor(0, { math.min(line or 1, vim.api.nvim_buf_line_count(0)), 0 })
   end
   if ok then return end
@@ -150,8 +181,17 @@ vim.api.nvim_create_autocmd("UIEnter", { group = group, callback = function()
       if not slow:is_closing() then slow:close() end
     end
     uncover()
-    vim.cmd("silent! checktime") -- the agent may have changed files meanwhile
+    check() -- the agent may have changed files meanwhile
+    if not dither.covered() then warn() end
   end)
+end })
+
+-- Neovim's own watcher noticed a change while no screen was attached. Not on
+-- FileChangedShell: an autocommand for that takes the decision from the user's.
+vim.api.nvim_create_autocmd("FileChangedShellPost", { group = group, callback = function(args)
+  if #vim.api.nvim_list_uis() == 0 and vim.v.fcs_reason == "conflict" and vim.bo[args.buf].modified then
+    conflicts[args.buf] = true
+  end
 end })
 
 -- Quitting returns the screen to avi. Not on ExitPre: Neovim can still refuse

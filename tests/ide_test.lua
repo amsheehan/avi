@@ -650,6 +650,63 @@ function T.files_changed_on_disk_are_reloaded_on_arrival()
   t.eq("agent was here", server.lua("return vim.fn.getline(1)"))
 end
 
+-- An agent changed a file that has unsaved edits in the IDE, which was hidden.
+-- `watched`: whether Neovim's own watcher notices that before the switch back.
+local function warns(watched, come_back)
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  server.lua("vim.cmd.edit('README.md'); vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'mine' })")
+  to_avi(ui)
+  if not watched then server.lua("vim.o.autoread = false") end
+  for _, text in ipairs({ "agent was here\n", "agent was here again\n" }) do
+    t.write(ui.repo .. "/README.md", text)
+    vim.wait(500)
+  end
+  server.lua("vim.o.autoread = true")
+  come_back(ui)
+  local warning = 'W12: Warning: File "README.md" has changed and the buffer was changed in Vim as well'
+  t.wait(function() return ui.screen():find(warning, 1, true) end, 3000, "no warning on screen\n" .. ui.screen())
+  t.eq({ mode = "n", blocking = false }, server.lua("return vim.api.nvim_get_mode()"))
+  t.eq(false, server.lua("return AviIde.dither.covered()"))
+  clean(ui)
+  local _, count = server.lua("return vim.fn.execute('messages')"):gsub("W12", "")
+  t.eq(1, count, "warnings in :messages")
+  t.eq({ "mine", true }, server.lua("return { vim.fn.getline(1), vim.bo.modified }"))
+  ui.keys("A", "!", "Escape")
+  t.wait(function() return server.lua("return vim.fn.mode() == 'n' and vim.fn.getline(1) == 'mine!'") end, 3000,
+    "it takes no keys")
+  -- Once is enough.
+  server.lua("vim.cmd('messages clear')")
+  to_avi(ui)
+  to_ide(ui)
+  vim.wait(300)
+  t.ok(not server.lua("return vim.fn.execute('messages')"):find("W12", 1, true), "it warned again")
+end
+
+function T.a_conflict_noticed_while_hidden_is_shown_on_arrival() warns(true, to_ide) end
+function T.a_conflict_noticed_on_arrival_is_shown() warns(false, to_ide) end
+function T.a_conflict_in_the_file_that_opens_is_shown()
+  warns(false, function(ui)
+    ui.lua("local file = ...; vim.schedule(function() require('avi').edit(file, 1, vim.fs.dirname(file)) end)",
+      ui.repo .. "/README.md")
+    ide_shown(ui)
+  end)
+end
+
+-- With an autocommand for it, that decides instead of avi.
+function T.the_users_own_answer_to_a_conflict_counts()
+  local ui = helpers.avi({ config = "vim.g.mapleader = ' '\nvim.cmd('au FileChangedShell * let v:fcs_choice = \"reload\"')" })
+  local server = to_ide(ui)
+  server.lua("vim.cmd.edit('README.md'); vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'mine' })")
+  to_avi(ui)
+  server.lua("vim.o.autoread = false")
+  t.write(ui.repo .. "/README.md", "agent was here\n")
+  vim.wait(300)
+  to_ide(ui)
+  t.wait(function() return server.lua("return vim.fn.getline(1)") == "agent was here" end, 3000, "not reloaded")
+  t.ok(not server.lua("return vim.fn.execute('messages')"):find("W12", 1, true))
+end
+
 function T.ctrl_g_semicolon_switches_from_the_composers_insert_mode()
   local ui = helpers.avi()
   ui.lua("require('avi').new_session(); require('avi.ui.chat').focus_composer(true)")

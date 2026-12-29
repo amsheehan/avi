@@ -314,7 +314,9 @@ under the cursor in the sidebar, otherwise the open session's. On a project's
 heading, or with no workspace, it opens on the main checkout. Each directory
 has its own IDE. Both sides stay alive while you look at the other: agents keep
 working, and the IDE keeps its files, windows and unsaved edits. Files an agent
-changed meanwhile are read again when you come back to them.
+changed meanwhile are read again when you come back to them. One with unsaved
+edits keeps them, and Neovim's warning about it (W12) is shown; `:e!` reads the
+file from disk instead.
 
 Quitting the IDE (`:qa`) ends it and returns the screen to avi. Neovim asks or
 refuses as usual when files are unsaved. When the terminal closes, on either
