@@ -1463,6 +1463,40 @@ function T.awkward_file_names_open_exactly()
   end
 end
 
+-- The IDE is uncovered, has its key and stops with its terminal.
+local function works(ui, server)
+  local process = server.lua("return vim.fn.getpid()")
+  to_avi(ui)
+  to_ide(ui)
+  ui.close()
+  t.wait(function() return vim.uv.kill(process, 0) ~= 0 end, 10000, "the IDE is still running")
+end
+
+-- The second line is no command either.
+function T.a_file_with_a_line_break_in_its_name_opens()
+  local name = "one\nlet g:ran = 1"
+  local ui = helpers.avi({ repo = t.repo({ [name] = "one\ntwo\nthree\n" }), config = [[
+    vim.g.mapleader = " "
+    _G.early = vim.fn.argv()
+  ]] })
+  local file = ui.repo .. "/" .. name
+  local server = edit_from_avi(ui, file, 2)
+  opens_at(server, file, 2)
+  t.eq({ file }, server.lua("return _G.early"))
+  t.eq(vim.NIL, server.lua("return vim.g.ran"))
+  works(ui, server)
+end
+
+-- No file can have this name, and every function of Neovim's refuses it.
+function T.a_name_that_neovim_refuses_does_not_break_the_ide()
+  local ui = helpers.avi({ repo = app_repo() })
+  local server = edit_from_avi(ui, ui.repo .. "/a\0b", 1)
+  t.wait(function() return ui.screen():find("E976", 1, true) and ui.screen():find("Press ENTER", 1, true) end, 3000,
+    "it said nothing\n" .. ui.screen())
+  ui.keys("Enter")
+  works(ui, server)
+end
+
 function T.a_file_opens_in_a_window_for_files()
   local ui = helpers.avi({ repo = app_repo() })
   local file = ui.repo .. "/src/app.lua"

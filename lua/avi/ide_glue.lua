@@ -25,7 +25,9 @@ local leaving = false
 -- the files that were open.
 local arriving = AviIde.state.file ~= nil and vim.v.startreason == "normal"
 -- What opens a dashboard or the last session looks here whether Neovim got a file.
-if arriving then vim.cmd("argadd " .. vim.fn.fnameescape(AviIde.state.file)) end
+-- Not as one string, in which a line break in the name would begin another command. An
+-- error must not stop the rest of this file, and comes again when the file is opened.
+if arriving then pcall(function() vim.cmd.argadd({ args = { vim.fn.fnameescape(AviIde.state.file) } }) end) end
 local escaped = false -- since avi last showed this IDE
 
 -- avi's terminal is gone, and with it the only way to reach this IDE until avi
