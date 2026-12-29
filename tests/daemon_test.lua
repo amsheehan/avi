@@ -1467,6 +1467,62 @@ function T.an_untrusted_workspace_is_not_shown_in_the_main_checkout()
   t.eq("main", t.sh(repo, "git branch --show-current"))
 end
 
+local function flag(run, name)
+  local index = vim.fn.index(run.args, name)
+  return index >= 0 and run.args[index + 2] or nil
+end
+
+function T.claude_does_not_load_the_settings_of_an_untrusted_checkout()
+  local repo, sha = untrusted_setup()
+  local fake = vim.env.FAKE_CLAUDE_DIR
+  start_untrusted(repo, sha)
+  t.eq("user", flag(invocations(fake)[1], "--setting-sources"))
+  idle(call("start", { directory = repo, text = "ECHO go" }).session)
+  t.ok(not vim.tbl_contains(invocations(fake)[2].args, "--setting-sources"))
+end
+
+function T.an_untrusted_workspace_is_never_on_full_auto()
+  local repo, sha = untrusted_setup()
+  local fake = vim.env.FAKE_CLAUDE_DIR
+  local plain = call("start", { directory = repo, permission = "auto" })
+  t.eq("auto", session(plain.session).permission)
+  local ws, id = start_untrusted(repo, sha)
+  t.eq("edits", session(id).permission)
+  t.eq("acceptEdits", flag(invocations(fake)[1], "--permission-mode"))
+  local added = call("session_create", { workspace = ws.id, permission = "auto" })
+  t.eq("edits", session(added.session).permission)
+
+  local refused = daemon.call("session_update", { session = id, fields = { permission = "auto" } })
+  t.eq("Full auto is off in a workspace that holds someone else's code.", refused.error)
+  t.eq("edits", session(id).permission)
+  call("session_update", { session = id, fields = { permission = "ask" } })
+  t.eq("ask", session(id).permission)
+  call("session_update", { session = plain.session, fields = { permission = "auto" } })
+end
+
+function T.a_turn_in_an_untrusted_workspace_does_not_commit()
+  local repo, sha = untrusted_setup()
+  local fake = vim.env.FAKE_CLAUDE_DIR
+  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, autosave = "commit" }))
+  local _, id = start_untrusted(repo, sha)
+  t.eq(nil, session(id).autosave)
+  local run = invocations(fake)[1]
+  t.ok(not flag(run, "--append-system-prompt"):find("save your work", 1, true))
+  t.ok(not vim.tbl_contains(run.args, "Bash(git commit:*)"))
+end
+
+function T.gemini_takes_no_turns_in_an_untrusted_workspace()
+  local repo, sha = untrusted_setup()
+  local started = call("start", {
+    directory = repo, text = "ECHO go", provider = "gemini", untrusted = true, checkout = { detach = sha },
+  })
+  idle(started.session)
+  t.eq("failed", session(started.session).agent)
+  t.eq("avi cannot stop Gemini from loading this code's own configuration. Use Claude or Codex here.",
+    session(started.session).error)
+  t.eq(nil, t.read(vim.env.FAKE_CLAUDE_DIR .. "/agy.jsonl"), "agy was never started")
+end
+
 function T.a_checkout_gets_its_own_worktree_and_keeps_its_branch_name()
   setup({ worktree = false })
   local repo = t.repo()

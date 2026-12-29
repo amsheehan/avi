@@ -826,6 +826,31 @@ function T.unified_diff_groups_removed_before_added_lines_and_numbers_them()
     { 0, 0, 21 }, { 20, 21, 21 }, { 21, 0, 22 } }, numbers)
 end
 
+function T.changes_view_does_not_commit_or_push_someone_elses_code()
+  local repo = setup()
+  local origin = t.tmp()
+  t.sh(origin, "git init -q --bare")
+  t.sh(repo, "git remote add origin " .. origin)
+  local head = t.sh(repo, "git rev-parse HEAD")
+  local started = client.call("start", { directory = repo, text = "ECHO go", untrusted = true, checkout = { detach = head } })
+  t.wait(function() return session(started.session) and session(started.session).agent == "done" end)
+  local workspace = client.state.workspaces[started.workspace]
+  t.write(workspace.dir .. "/notes.txt", "note\n")
+  local said, notify = {}, vim.notify
+  t.defer(function() vim.notify = notify end)
+  avi.open(started.session)
+  avi.changes()
+  vim.notify = function(message) said[#said + 1] = message end
+  keys("c")
+  keys("P")
+  vim.wait(300)
+  local refusal = "This workspace holds someone else's code, so avi does not commit or push from it."
+  t.eq({ refusal, refusal }, said)
+  t.ok(changes._views[workspace.id].tree_window, "no picker took over from the float")
+  t.eq(head, t.sh(workspace.dir, "git rev-parse HEAD"))
+  t.eq("", t.sh(origin, "git for-each-ref"))
+end
+
 function T.quoting_a_diff_puts_it_in_the_composer()
   setup()
   avi.new_session()

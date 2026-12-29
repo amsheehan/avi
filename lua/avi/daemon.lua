@@ -482,10 +482,11 @@ local function start_turn(session, message, is_retry)
     end
   end
   session.cwd = workspace.cwd
+  session.untrusted, session.untrusted_dir = workspace.untrusted, workspace.untrusted and workspace.dir or nil
   local loaded_settings = settings(workspace)
   session.suggestions = loaded_settings.suggestions
   if workspace.managed then
-    session.autosave = session.mode ~= "ask" and loaded_settings.autosave or nil
+    session.autosave = session.mode ~= "ask" and not workspace.untrusted and loaded_settings.autosave or nil
     session.git_dir = workspace.git_dir
     session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
   end
@@ -494,7 +495,12 @@ local function start_turn(session, message, is_retry)
   replays[session.id] = not is_retry and message or nil
   touch()
   -- A turn that cannot start must still end, or the session stays "active".
-  local called, ok, err = pcall(runtime.send, runtime, input)
+  local called, ok, err
+  if session.untrusted and session.provider == "gemini" then
+    called, ok, err = true, false, "avi cannot stop Gemini from loading this code's own configuration. Use Claude or Codex here."
+  else
+    called, ok, err = pcall(runtime.send, runtime, input)
+  end
   if not called then ok, err = false, tostring(ok) end
   if not ok then M.turn_done(session, { status = "failed", error = err }) end
 end
@@ -655,6 +661,7 @@ local function new_session(workspace, params)
     agent = "not_started", requests = {}, queue = {}, created_at = os.time(), cwd = workspace.cwd,
   }
   if kind == "chat" and not providers[session.provider] then fail("Unknown provider: " .. tostring(session.provider)) end
+  if workspace.untrusted and session.permission == "auto" then session.permission = "edits" end
   state.sessions[session.id] = session
   return session
 end
@@ -992,6 +999,9 @@ end
 function api.session_update(params)
   local session = get_session(params.session)
   local fields = params.fields or {}
+  if fields.permission == "auto" and (state.workspaces[session.workspace] or {}).untrusted then
+    fail("Full auto is off in a workspace that holds someone else's code.")
+  end
   if fields.name then
     session.name, session.renamed = vim.trim(fields.name), true
   end

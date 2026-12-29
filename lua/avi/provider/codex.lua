@@ -2,6 +2,7 @@
 -- it is started on the first send and closed by the daemon when idle.
 local common = require("avi.provider.common")
 local rpc = require("avi.rpc")
+local util = require("avi.util")
 local M = {}
 M.__index = M
 
@@ -32,6 +33,17 @@ function M.thread_params(session)
     -- A worktree's git data lives in the main repository; without this the
     -- sandbox blocks every commit.
     params.config = { ["sandbox_workspace_write.writable_roots"] = { session.git_dir } }
+  end
+  if session.untrusted then
+    -- A worktree inherits the main repository's trust, and Codex would then run
+    -- the checkout's MCP servers and hooks. It asks about the checkout and the
+    -- starting directory, so both are marked.
+    local projects = {}
+    for _, directory in ipairs({ session.untrusted_dir, session.cwd }) do
+      projects[util.realpath(directory)] = { trust_level = "untrusted" }
+    end
+    params.config = params.config or {}
+    params.config.projects = projects
   end
   if session.mode == "ask" then
     params.sandbox = "read-only"

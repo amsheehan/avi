@@ -294,8 +294,17 @@ local function edit(view)
   actions.edit(full, line)
 end
 
+-- A commit or a push would run hooks that can come from the checkout.
+local function someone_elses(workspace)
+  if workspace.untrusted then
+    vim.notify("This workspace holds someone else's code, so avi does not commit or push from it.", vim.log.levels.ERROR)
+  end
+  return workspace.untrusted
+end
+
 local function commit(view)
   local workspace = workspace_of(view)
+  if someone_elses(workspace) then return end
   if not git.is_dirty(workspace.dir) then return vim.notify("Nothing to commit.") end
   picker.open({
     title = "Commit", filter = false,
@@ -330,6 +339,7 @@ end
 
 local function push(view)
   local workspace = workspace_of(view)
+  if someone_elses(workspace) then return end
   vim.notify("Pushing " .. (workspace.branch or "") .. "…")
   require("avi.util").async(function()
     local ok, err = git.push(workspace.dir)
