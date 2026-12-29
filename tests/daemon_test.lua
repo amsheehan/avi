@@ -440,6 +440,33 @@ function T.modes_and_permissions_become_cli_flags_and_prefixes()
   t.match("PROMPT%[ECHO again%]", last_text(started.session))
 end
 
+function T.sessions_are_told_about_the_shared_browser_when_kb_is_installed()
+  local fake = setup({})
+  local function prompt()
+    local all = invocations(fake)
+    local args = all[#all].args
+    return args[vim.fn.index(args, "--append-system-prompt") + 2]
+  end
+  local first = call("start", { directory = t.repo(), text = "ECHO go" })
+  idle(first.session)
+  t.ok(not prompt():find("kb ctl", 1, true), "nothing without kb")
+
+  -- Installed while avi runs: the next turn knows.
+  vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
+  local before = #invocations(fake)
+  call("send", { session = first.session, text = "ECHO again" })
+  idle(first.session)
+  t.eq(before + 1, #invocations(fake))
+  t.match("kb ctl %-i avi%-" .. vim.pesc(session(first.session).workspace) .. " ", prompt())
+
+  -- Not only managed worktrees.
+  local plain = call("start", { directory = t.repo(), text = "ECHO go", worktree = false })
+  idle(plain.session)
+  t.match("kb ctl %-i avi%-", prompt())
+  t.match("avi%-title", prompt())
+  t.ok(not prompt():find("save your work", 1, true))
+end
+
 function T.worktree_sessions_are_told_to_commit_and_allowed_to()
   local fake = setup({ permission = "ask" })
   local started = call("start", { directory = t.repo(), text = "ECHO go" })

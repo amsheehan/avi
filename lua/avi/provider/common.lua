@@ -25,7 +25,8 @@ local save_steps = {
 }
 
 -- Standing instructions for a session: titling, plus saving work and the
--- base branch when the session runs in its own worktree.
+-- base branch when the session runs in its own worktree, and the shared
+-- browser (`browser`, a paragraph) when there is one.
 function M.instructions(options)
   local parts = { M.title_instruction }
   if save_steps[options.autosave] then
@@ -36,6 +37,7 @@ function M.instructions(options)
     parts[#parts + 1] = "This workspace is a git worktree on its own branch, created from " .. options.base
       .. ". Pull requests and merges should target " .. options.base .. " unless the user says otherwise."
   end
+  parts[#parts + 1] = options.browser
   return table.concat(parts, "\n\n")
 end
 

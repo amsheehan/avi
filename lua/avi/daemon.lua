@@ -2,6 +2,7 @@
 -- message queues, worktree preparation, dev servers and pull request tracking
 -- all keep going while no UI is attached. UIs talk to it through M.call.
 local agents = require("avi.agents")
+local browser = require("avi.browser")
 local cloud = require("avi.cloud")
 local common = require("avi.provider.common")
 local config = require("avi.config")
@@ -483,8 +484,11 @@ local function start_turn(session, message, is_retry)
   if workspace.managed then
     session.autosave = session.mode ~= "ask" and loaded_settings.autosave or nil
     session.git_dir = workspace.git_dir
-    session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
   end
+  session.instructions = common.instructions({
+    autosave = workspace.managed and session.autosave or nil, base = workspace.managed and workspace.base or nil,
+    browser = browser.available() and browser.instructions(browser.name(workspace.id)) or nil,
+  })
   session.agent, session.started_at, session.error = "active", os.time(), nil
   session.interrupting, session.suggestion = nil, nil
   replays[session.id] = not is_retry and message or nil
