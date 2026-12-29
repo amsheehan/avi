@@ -1079,6 +1079,56 @@ function T.closing_the_terminal_leaves_an_ide_another_avi_has_taken_over_alone()
   t.eq(editor, pid(to_ide(second)))
 end
 
+-- Another terminal can show the IDE, and the user type in it, at any moment.
+function T.an_edit_made_while_avi_stops_its_ides_is_kept()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  server.lua([[
+    vim.cmd.edit("README.md")
+    function _G.work() vim.api.nvim_buf_set_lines(0, 0, -1, false, { "changed" }); return 1 end
+  ]])
+  to_avi(ui)
+  local avi, editor = pid(ui), pid(server)
+  -- Right after avi's first question.
+  ui.lua([[
+    local ide = require("avi.ide")
+    local call = ide.call
+    ide.call = function(address, ...)
+      local reply = call(address, ...)
+      ide.call = call
+      call(address, "v:lua.work()")
+      return reply
+    end
+  ]])
+  -- Its own timer must not come first.
+  server.lua("vim.uv.kill = function() return 0 end")
+  ui.close()
+  ends(avi, "avi")
+  t.ok(not vim.wait(3000, function() return ended(editor) end), "the IDE ended")
+  t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
+end
+
+function T.closing_the_terminal_runs_no_mapping()
+  local ui = helpers.avi({ config = "vim.g.mapleader = ' '\nvim.keymap.set('n', '<Esc>', '<Cmd>write<CR>')" })
+  local server = to_ide(ui)
+  edit(server)
+  local avi = pid(ui)
+  ui.close()
+  ends(avi, "avi")
+  vim.wait(3000)
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+  t.eq(true, server.lua("return vim.bo.modified"))
+end
+
+function T.a_terminal_that_attaches_later_is_watched_too()
+  local ui = helpers.avi({ headless = true })
+  t.wait(function() return ui.on() == "avi" end, 5000, "no terminal attached")
+  local terminal = ui.lua("return vim.api.nvim_get_chan_info(vim.api.nvim_list_uis()[1].chan).client.attributes.pid")
+  local server = to_ide(ui)
+  t.eq(terminal, server.lua("return AviIde.state.tui"))
+  to_avi(ui)
+end
+
 -- A Neovim that waits at "-- More --" runs nothing it has scheduled.
 local function closed_at_more(ui, server)
   server.lua("local message = ...; vim.schedule(function() vim.api.nvim_echo({ { message } }, true, {}) end)",

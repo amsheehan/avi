@@ -204,6 +204,11 @@ local function own_address()
   return own_socket
 end
 
+-- Whether an IDE still waits for its first screen, and so has not loaded its glue.
+local function never_shown(address)
+  return ide.call(address, "luaeval('AviIde and 1 or 0')") == "0"
+end
+
 -- Start the directory's IDE, or tell the one it has what it needs to know to be
 -- shown again. Returns its address, or nil and why.
 local function prepare_ide(directory, arrival)
@@ -211,7 +216,7 @@ local function prepare_ide(directory, arrival)
   if not address then return nil, err end
   -- One that no screen ever showed still waits to start up, and would do so
   -- with what it was told then. There is no work in it to lose.
-  if ide.call(address, "luaeval('AviIde and 1 or 0')") == "0" then ide.stop(address) end
+  if never_shown(address) then ide.stop(address) end
   local running
   address, err, running = ide.start(directory, arrival)
   if not address then return nil, err end
@@ -254,15 +259,13 @@ function M.ide(options)
   end)
 end
 
--- The terminal is gone, so nobody can come back to this avi. IDEs with unsaved
--- files keep running for the next one.
+-- The terminal is gone, so nobody can come back to this avi. Its IDEs notice that
+-- too and decide for themselves (see ide_glue.lua): only they can look for unsaved
+-- edits and quit in one step. One that no screen ever showed cannot do so yet.
 function M._screen_lost()
   if starting then return end -- called again in 2 s, when it can be stopped too
-  -- Not one that is on a screen, or that another avi has shown since.
-  local ours = ("luaeval('(not AviIde or AviIde.state.tui == %d) and #vim.api.nvim_list_uis() == 0 and 1 or 0')"):format(tui)
   for _, address in pairs(ides) do
-    local files = ide.unsaved(address)
-    if files and #files == 0 and ide.call(address, ours) == "1" then ide.stop(address) end
+    if never_shown(address) then ide.stop(address) end
   end
   vim.cmd.qall({ bang = true })
 end
@@ -1157,13 +1160,11 @@ function M.setup()
   end })
   vim.api.nvim_create_autocmd("FocusLost", { callback = function() focused = false end })
   unseen.setup()
-  local screen = vim.api.nvim_list_uis()[1]
-  if screen then
-    -- After :restart the parent process is another one.
-    tui = vim.tbl_get(vim.api.nvim_get_chan_info(screen.chan), "client", "attributes", "pid") or vim.uv.os_getppid()
-    unseen.watch(tui, M._screen_lost)
-  end
   vim.api.nvim_create_autocmd("UIEnter", { callback = function()
+    -- Not always the parent process: after :restart that is another one.
+    local screen = vim.api.nvim_get_chan_info(vim.v.event.chan)
+    tui = vim.tbl_get(screen, "client", "attributes", "pid") or vim.uv.os_getppid()
+    unseen.watch(tui, M._screen_lost)
     if not hidden then return end -- avi's own start
     hidden, shown = false, nil
     dither.uncover()

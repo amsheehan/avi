@@ -27,7 +27,7 @@ local leaving = false
 local function screen_lost()
   if AviIde.unsaved() == "[]" then return vim.cmd("qa!") end
   unseen.unwatch()
-  vim.api.nvim_input("<Esc>") -- a question or a mapping that waits for a key would block the next arrival
+  unseen.escape() -- a question or a mapping that waits for a key would block the next arrival
 end
 unseen.watch(AviIde.state.tui, screen_lost)
 

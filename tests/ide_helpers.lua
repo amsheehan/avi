@@ -97,7 +97,7 @@ local avis = 0
 
 -- A real avi on a real terminal, which :connect needs. Options: `repo`;
 -- `settings`, avi's own configuration; `config`, the IDE's init.lua, or false
--- for none.
+-- for none; `headless`, to start it without a screen and then attach one.
 function M.avi(options)
   options = options or {}
   avis = avis + 1
@@ -122,6 +122,14 @@ function M.avi(options)
   end
   for variable, value in pairs(env) do command[#command + 1] = variable .. "=" .. value end
   vim.list_extend(command, { vim.v.progpath, "-u", vim.env.AVI_ROOT .. "/init.lua", "-i", "NONE", "--listen", address })
+  if options.headless then
+    command = vim.list_extend({ "/bin/sh", "-c", [[
+      nvim=$1; shift
+      "$@" --headless &
+      while [ ! -S "$0" ]; do sleep 0.1; done
+      exec "$nvim" --server "$0" --remote-ui
+    ]], address, vim.v.progpath }, command)
+  end
 
   -- Every IDE this avi can have: its repository's and its worktrees'. Kept, as
   -- an address can only be worked out while the directory exists.
