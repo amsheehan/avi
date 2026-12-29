@@ -1307,6 +1307,36 @@ function T.closing_the_terminal_keeps_an_ide_with_unsaved_files()
   ends(editor, "the IDE")
 end
 
+-- Ending Insert mode for the next arrival can itself save the last edit.
+function T.closing_the_terminal_stops_an_ide_that_saves_its_edits_afterwards()
+  local ui = helpers.avi({ config = [[
+    vim.g.mapleader = " "
+    vim.api.nvim_create_autocmd("InsertLeave", { command = "silent! write" })
+  ]] })
+  local server = to_ide(ui)
+  local editor = pid(server)
+  server.lua("vim.cmd.edit('README.md')")
+  ui.keys("i", "typed ")
+  t.wait(function() return server.lua("return vim.fn.getline(1)") == "typed hello" end, 3000, "nothing was typed")
+  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+  ui.close()
+  ends(editor, "the IDE", 8000)
+  t.eq("typed hello\n", t.read(ui.repo .. "/README.md"))
+end
+
+function T.closing_the_terminal_presses_escape_only_once()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  edit(server)
+  server.lua([[
+    _G.escapes = 0
+    vim.on_key(function(key) if key == "\27" then _G.escapes = _G.escapes + 1 end end)
+  ]])
+  ui.close()
+  vim.wait(7000) -- three times what the IDE watches at
+  t.eq(1, server.lua("return _G.escapes"))
+end
+
 function T.closing_the_terminal_on_avi_after_a_round_trip_stops_avi()
   local ui = helpers.avi()
   local avi, editor = pid(ui), pid(to_ide(ui))
@@ -1447,21 +1477,29 @@ function T.closing_the_terminal_at_a_more_prompt_stops_avi()
   ends(avi, "avi", 10000)
 end
 
+-- Neovim itself cancels its question on :qa when the screen goes, but not one a plugin asks.
 function T.closing_the_terminal_at_the_question_about_saving_keeps_unsaved_files_in_reach()
-  local ui = helpers.avi({ config = "vim.g.mapleader = ' '\nvim.o.confirm = true" })
+  local ui = helpers.avi({ config = [[
+    vim.g.mapleader = " "
+    vim.o.confirm = true
+    vim.keymap.set("n", "Q", function() vim.fn.confirm("Save changes to it?", "&Yes\n&No", 2) end)
+  ]] })
   local server = to_ide(ui)
   local editor = pid(server)
   edit(server)
-  ui.keys(":qa", "Enter")
-  t.wait(function() return ui.screen():find("Save changes to", 1, true) end, 3000, "no question\n" .. ui.screen())
-  ui.close()
-  t.ok(not vim.wait(5000, function() return ended(editor) end), "the IDE ended")
-  t.eq("hello\n", t.read(ui.repo .. "/README.md"))
-  local again = helpers.avi({ repo = ui.repo })
-  t.eq(editor, pid(to_ide(again)))
-  clean(again)
-  t.eq({ true, "changed" }, server.lua("return { vim.bo.modified, vim.fn.getline(1) }"))
-  to_avi(again)
+  for _, keys in ipairs({ { ":qa", "Enter" }, { "Q" } }) do
+    ui.keys(unpack(keys))
+    t.wait(function() return ui.screen():find("Save changes to", 1, true) end, 3000, "no question\n" .. ui.screen())
+    ui.close()
+    t.ok(not vim.wait(5000, function() return ended(editor) end), "the IDE ended")
+    t.eq("hello\n", t.read(ui.repo .. "/README.md"))
+    ui = helpers.avi({ repo = ui.repo })
+    t.eq(editor, pid(to_ide(ui)))
+    clean(ui)
+    t.eq({ "n", true, "changed" },
+      server.lua("return { vim.api.nvim_get_mode().mode, vim.bo.modified, vim.fn.getline(1) }"))
+  end
+  to_avi(ui)
 end
 
 function T.closing_the_terminal_while_an_ide_starts_leaves_no_ide()

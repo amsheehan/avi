@@ -22,12 +22,15 @@ unseen.setup()
 
 local leaving = false
 local arriving = false -- a file is to be opened once the screen is here
+local escaped = false -- since avi last showed this IDE
 
 -- avi's terminal is gone, and with it the only way to reach this IDE until avi
 -- runs again. Unsaved edits are kept for that; otherwise there is nothing to keep.
+-- Asked again every 2 s, as a plugin may save them later.
 local function screen_lost()
   if AviIde.unsaved() == "[]" then return vim.cmd("qa!") end
-  unseen.unwatch()
+  if escaped then return end
+  escaped = true
   unseen.escape() -- a question or a mapping that waits for a key would block the next arrival
 end
 unseen.watch(AviIde.state.tui, screen_lost)
@@ -82,6 +85,7 @@ function AviIde.arrive(json)
   if #vim.api.nvim_list_uis() > 0 then return "shown" end
   AviIde.state = decode(json)
   vim.env.AVI_IDE_STATE = json
+  escaped = false
   unseen.watch(AviIde.state.tui, screen_lost)
   dither.enabled = AviIde.state.animations
   -- Not now: avi waits for the answer, and opening a file can take long or fail.

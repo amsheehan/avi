@@ -42,7 +42,7 @@ local timer = vim.uv.new_timer()
 
 -- Call `lost` when no screen is attached and the terminal is gone too: its
 -- client, the process `client`, has ended. Neovim itself keeps running then,
--- once it has switched. Called again every 2 s until M.unwatch().
+-- once it has switched. Called again every 2 s while that is so.
 function M.watch(client, lost)
   local waiting = false
   timer:start(2000, 2000, function()
@@ -61,7 +61,5 @@ function M.watch(client, lost)
     end)
   end)
 end
-
-function M.unwatch() timer:stop() end
 
 return M
