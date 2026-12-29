@@ -56,7 +56,9 @@ A background process owns all of it. Agent turns, queued messages, setup
 commands, dev servers and pull request tracking keep running when you quit
 or suspend the UI, and conversations are saved to disk. The process exits
 by itself after five minutes with no UI and no work (thirty if dev servers
-are running).
+are running). After an update of avi, restart the UI; it replaces the older
+process once no agent has worked for a few seconds, and starts the dev servers
+that ran in it again.
 
 ## Starting a session
 

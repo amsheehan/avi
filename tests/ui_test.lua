@@ -2184,7 +2184,7 @@ function T.a_chat_starts_while_an_older_background_process_runs()
   t.eq(true, client.state.workspaces[session(id).workspace].chat)
 end
 
-function T.what_an_older_background_process_cannot_start_says_to_restart()
+function T.what_an_older_background_process_cannot_start_says_why()
   setup()
   client.stale = true
   t.defer(function() client.stale = nil end)
@@ -2195,7 +2195,7 @@ function T.what_an_older_background_process_cannot_start_says_to_restart()
   avi.new_chat("unheard-of") -- as Gemini is to one from before it was added
   type_prompt("hello")
   chat._send(chat.active())
-  t.match("Unknown provider.*[Rr]estart avi", table.concat(said, "\n"))
+  t.match("Unknown provider.*older avi", table.concat(said, "\n"))
   t.match("hello", buffer_text(chat.active().composer), "the prompt is kept")
 end
 

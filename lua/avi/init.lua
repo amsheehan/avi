@@ -371,7 +371,7 @@ end
 local function start_draft(draft, message)
   local result, err = client.call("start", start_params(draft, message))
   if not result then
-    if client.stale then err = err:gsub("%.?$", ".", 1) .. " The background process is an older avi; restart avi once no agent is working." end
+    if client.stale then err = err:gsub("%.?$", ".", 1) .. " The background process is an older avi, until no agent is working. Try again then." end
     return nil, err
   end
   client.poll()
@@ -1433,7 +1433,7 @@ function M.setup()
   sidebar.draw()
   dot.start() -- so that it is there when it is opened
   if client.stale then
-    vim.notify("avi was updated. The background process keeps the old version until its current work finishes; restart avi then.")
+    vim.notify("avi was updated. The background process follows once no agent is working.")
   end
   local spinner = vim.uv.new_timer()
   local beat = 0

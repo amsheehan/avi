@@ -9,8 +9,11 @@ M.terminals = {} -- project id -> its floating terminals that run something: { n
 M.transcripts = {} -- session id -> { items, index, cursor }
 M.on_state = function() end
 M.on_transcript = function() end -- (session id, changed item ids or nil for a reset)
+M.quiet_ms = 5000 -- how long no agent works before an older background process is replaced
 
 local channel, rev, timer, failed
+local connecting = false
+local quiet_since -- since when no agent works in an older background process
 local own = M.state -- of this computer's background process alone
 local watching = {}
 local watching_there = {} -- the same for sessions on cloud machines
@@ -256,6 +259,7 @@ local function connect_channel(path)
 end
 
 local function connect(path)
+  M.stale = nil
   local found = connect_channel(path)
   -- One that runs without its socket puts it back within a second.
   if not found and alive(tonumber(util.read_file(path .. ".pid") or "")) then
@@ -292,9 +296,14 @@ function M.connect()
   if in_process then return true end
   local path, err = socket_path()
   if not path then return false, err end
-  if not lock(path) then return false, "Another avi is still starting the background process." end
-  local ok, connected, why = pcall(connect, path)
-  os.remove(path .. ".lock")
+  connecting = true
+  local locked = lock(path)
+  local ok, connected, why = true, false, "Another avi is still starting the background process."
+  if locked then
+    ok, connected, why = pcall(connect, path)
+    os.remove(path .. ".lock")
+  end
+  connecting = false
   if not ok then return false, tostring(connected) end
   return connected, why
 end
@@ -435,12 +444,38 @@ end
 -- avi ends: keep what is open.
 function M.keep() for id in pairs(watching_there) do keep(id) end end
 
+-- Replace an older background process once its agents are done. Not at once:
+-- the end of a turn still has things to do.
+local function renew()
+  if not M.stale or M.call("busy") ~= false then
+    quiet_since = nil
+    return
+  end
+  quiet_since = quiet_since or vim.uv.now()
+  if vim.uv.now() - quiet_since < M.quiet_ms then return end
+  quiet_since = nil
+  local serving = {}
+  for id, workspace in pairs(own.workspaces) do
+    local status = workspace.dev and workspace.dev.status
+    if status == "running" or status == "starting" then serving[#serving + 1] = id end
+  end
+  pcall(vim.fn.chanclose, channel)
+  channel = nil
+  M.poll() -- connects again, which replaces it
+  if M.stale or not channel then return end
+  -- Its dev servers ended with it.
+  for _, id in ipairs(serving) do M.call("dev", { workspace = id, action = "start" }) end
+end
+
 function M.start_polling(interval)
   M.poll()
   timer = vim.uv.new_timer()
   timer:start(interval or 100, interval or 100, vim.schedule_wrap(function()
-    if remote.waiting() then return end -- a call is running, and expects the state to stay put
-    local ok, err = pcall(M.poll)
+    if connecting or remote.waiting() then return end -- a call is running, and expects the state to stay put
+    local ok, err = pcall(function()
+      M.poll()
+      renew()
+    end)
     if not ok then vim.notify("avi: " .. tostring(err), vim.log.levels.ERROR) end
   end))
 end
