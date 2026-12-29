@@ -4,11 +4,12 @@
 
 A Neovim cockpit for AI coding sessions. Describe a task; avi creates a git
 worktree for it, installs dependencies, starts a dev server on its own port,
-and runs Claude Code or Codex there, all in the background. You watch,
+and runs Claude Code, Codex or Gemini there, all in the background. You watch,
 steer, review the diff and ship from one keyboard-driven screen, and run as
 many sessions side by side as you like.
 
-Requires Neovim 0.10 or newer, Git, and at least one of `claude` or `codex`.
+Requires Neovim 0.10 or newer, Git, and at least one of `claude`, `codex` or
+`agy` (Google's Antigravity CLI, which runs Gemini).
 tmux is needed only for terminals and Dot, and `gh` for pull request status.
 
 ## Install
@@ -25,7 +26,7 @@ ln -sf ~/.avi/avi "$(brew --prefix)/bin/avi"
 
 It installs everything avi needs, adds Claude Code if you have neither agent,
 and puts `avi` on your `PATH`. The repository is private, so your GitHub
-account needs access to it. Run `claude` (or `codex`) once to sign in, then:
+account needs access to it. Run `claude` (or `codex`, or `agy login`) once to sign in, then:
 
 ```sh
 cd your/project
@@ -100,16 +101,16 @@ directory.
 
 ## Chats outside projects
 
-The three rows at the very top of the sidebar are for questions that belong to no
+The four rows at the very top of the sidebar are for questions that belong to no
 project.
 
-**ChatGPT** and **Claude** each keep a list of chats. `Enter` opens the list:
+**ChatGPT**, **Claude** and **Gemini** each keep a list of chats. `Enter` opens the list:
 `Enter` opens a chat, `n` starts one, `R` renames and `D` deletes. `n` on the
 row itself starts a chat right away, and `/clear` in a chat starts another
 with the same agent. An open chat can be pinned from the command palette, like
-any session. They run through Codex and Claude Code in one shared
-folder, with no worktree, so they are not the conversations you have on
-chatgpt.com or claude.ai.
+any session. They run through Codex, Claude Code and the Antigravity
+CLI in one shared folder, with no worktree, so they are not the conversations you
+have on chatgpt.com, claude.ai or gemini.google.com.
 
 **Dot** opens the conversation with your ChatGPT Dot. It is Codex's own
 screen, so its keys are Codex's, except that `Ctrl-C` and `Ctrl-]` return to
@@ -154,10 +155,10 @@ once the server accepts connections.
 | Hold `Cmd` | Number the sessions and agents on screen; `Cmd` and a number opens that one. See below. |
 | `Enter` on an agent count | Fold or unfold the session's delegated work. |
 | `gA` | Pick an agent in the session under the cursor. |
-| `n` | New session in the project under the cursor, or a new chat on ChatGPT or Claude. |
+| `n` | New session in the project under the cursor, or a new chat on ChatGPT, Claude or Gemini. |
 | `N` / `b` | New project / the project's base branch. |
 | `C` | New session on the project's [cloud machine](#cloud-sessions-optional). |
-| `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code or Codex terminal, or a custom command. |
+| `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code, Codex or Gemini terminal, or a custom command. |
 | `d` | Changes: diff, commit, push. |
 | `p` | Pull request: create, open, merge. |
 | `s` / `o` | Dev server log (starts the server if needed) / open the preview. |
@@ -279,6 +280,7 @@ still belong to the main session.
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |
 | `<Leader>@`, `Ctrl-G f` | Mention a file. |
 | `<Leader>f` / `<Leader>F` / `<Leader>p` | Attach a file / remove one / paste files or a screenshot from the clipboard. In Insert mode, `Ctrl-V` pastes the same way. The terminal's own paste (`Cmd-V`) can only deliver text, so it cannot paste an image. |
+| `/login` | Sign in to the session's agent, on the computer it runs on: this one or the cloud machine. "Sign in to an agent…" in the palette (`Ctrl-P`) offers all of them. |
 | `/clear` | Start a fresh session in the same workspace. |
 
 The leader key is Space (in Normal mode).
@@ -296,7 +298,8 @@ you accept it with `Tab` and press `Enter`. There is not always one: Claude Code
 skips it in plan mode and, usually, after a session's first turn. Each guess
 is one short request to the session's model that reuses the conversation's
 prompt cache; it counts towards your plan or API usage, but not in the cost
-shown in the header. Set `suggestions` to `false` to turn them off.
+shown in the header. Set `suggestions` to `false` to turn them off. Gemini
+sessions have none.
 
 **Permissions.** `ask first` asks before edits and commands, `auto-edit`
 (the default) applies edits and asks before other actions, `full auto` never
@@ -307,10 +310,12 @@ while the agent is working, the level applies from the end of that turn;
 the composer's status line shows both until then. Commands you already allow in Claude Code's own settings are not asked
 about again. For Codex, `ask first` and `auto-edit` both use the
 workspace-write sandbox with approvals on request; `full auto` turns the
-sandbox off.
+sandbox off. For Gemini, avi's level replaces the `toolPermission` in your
+Antigravity settings, and your own permission rules still apply. avi writes
+that copy of the settings under `~/.gemini/antigravity-cli/avi/`.
 
-**Switching agents.** `/model` and `<Leader>m` can move a conversation between Claude and
-Codex. The new agent receives the transcript as context. The same replay
+**Switching agents.** `/model` and `<Leader>m` can move a conversation between Claude,
+Codex and Gemini. The new agent receives the transcript as context. The same replay
 happens if a CLI loses its saved conversation.
 
 Attachments: PNG, JPEG, GIF and WebP are sent as images. Up to 64 KiB of
@@ -446,7 +451,7 @@ default: until you add your own, avi creates nothing. Put one of these in
   `fly auth login`, and name an organization that you own. Joining someone
   else's organization would put your machines on their bill.
 - **Your own server**: any Linux machine you can reach with `ssh` that has
-  Neovim 0.10, Git, tmux, `gh`, and `codex` or `claude`. avi sets no spending
+  Neovim 0.10, Git, tmux, `gh`, and `codex`, `claude` or `agy`. avi sets no spending
   limit there. Avoid Neovim 0.11.6, which crashes.
 
 Then press `C` on a project with a GitHub `origin`. The first time, a floating
@@ -455,13 +460,16 @@ from GitHub, so push what you want to see there. Git-ignored files such as `.env
 are not copied. To the agents it is an ordinary computer: all sessions of the
 project share it, with its sign-ins.
 
-**Signing in.** Agents use your ChatGPT or Claude subscription, not an API key.
-You sign in to the unmodified `codex`, `claude` and `gh` on each machine once;
-avi never sees, stores or copies a login. If ChatGPT refuses the one-time code, turn
-on device code login in ChatGPT's security settings. avi removes API keys from the
-environment there, and does not open a machine whose agent is signed in with
-one. `gh` gives the machine access to your GitHub; at its prompt you can paste
-a token limited to one repository instead.
+**Signing in.** Agents use your ChatGPT, Claude or Google subscription, not an
+API key. You sign in to the unmodified `codex`, `claude`, `agy` and `gh` on each
+machine once, and need only one of the agents. To add one later, send `/login`
+in a session of that agent, or run `avi cloud` again. avi never sees, stores or
+copies a login. If ChatGPT refuses the one-time code, turn on device code login
+in ChatGPT's security settings. avi removes API keys from the environment there,
+and does not open a machine whose agent is signed in with one. For Gemini choose
+your Google account: `agy` also offers to bill a Google Cloud project, which avi
+cannot tell apart. `gh` gives the machine access to your GitHub; at its prompt
+you can paste a token limited to one repository instead.
 
 **What it costs.** A Sprite costs about $0.17 an hour when fully busy, and about
 $0.20 a month asleep. A connection keeps it awake, so avi connects when you use
@@ -483,7 +491,7 @@ not counted, so set a spend alert in Fly's billing page too.
 | Command | |
 | --- | --- |
 | `avi cloud` | Set up the project's machine, as the first `C` does. |
-| `avi cloud login [codex\|claude\|github]` | Sign in, or sign in again. |
+| `avi cloud login [codex\|claude\|gemini\|github]` | Sign in, or sign in again. |
 | `avi cloud ls` | Machines, their limits and what they spent this month. |
 | `avi cloud limit 20` | Change this machine's monthly limit, within the cap. |
 | `avi cloud rm` | Delete the machine, after listing work that is not on GitHub. |

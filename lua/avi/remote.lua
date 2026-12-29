@@ -90,6 +90,8 @@ function M.for_repository(repository)
   end
 end
 
+function M.repository(name) return machines[name] and machines[name].repository end
+
 -- Where the project is on its machine.
 function M.directory(name) return M.path(name, "~/" .. machines[name].machine.dir) end
 

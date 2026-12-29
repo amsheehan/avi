@@ -111,6 +111,37 @@ function T.a_cloud_session_is_in_the_same_list_and_opens_here()
   t.wait(function() return sidebar_text():find("Pinned\n[^\n]*cloud work 󰅟 ") end, 3000, sidebar_text())
 end
 
+function T.login_signs_in_the_sessions_agent_where_it_runs()
+  local repo = setup()
+  local id = start_cloud_chat("ECHO one")
+  t.wait(function() return client.state.sessions[id].agent == "done" end)
+  local started, original = {}, vim.fn.termopen
+  vim.fn.termopen = function(command, options) started[#started + 1] = { command, options } return 1 end
+  t.defer(function() vim.fn.termopen = original end)
+  local view = chat.active()
+  local function starts()
+    local count = 0
+    for line in io.lines(vim.env.FAKE_CLAUDE_DIR .. "/invocations.jsonl") do count = count + 1 end
+    return count
+  end
+  local before = starts()
+  vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, { "/login" })
+  chat._send(view)
+  t.eq({ vim.env.AVI_ROOT .. "/avi", "cloud", "login", "claude" }, started[1][1])
+  t.eq(repo, started[1][2].cwd)
+  t.ok(vim.api.nvim_win_get_config(0).relative ~= "", "in a floating pane")
+  started[1][2].on_exit(1, 0)
+  t.wait(function() return vim.api.nvim_win_get_config(0).relative == "" end, 3000, "the pane closes")
+  -- The process from before the sign-in is not used again.
+  vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, { "ECHO two" })
+  chat._send(view)
+  t.wait(function() return transcript():find("PROMPT[ECHO two]", 1, true) end, 10000)
+  t.eq(before + 1, starts())
+  -- A session on this computer signs in here.
+  avi.sign_in("gemini")
+  t.eq({ "login" }, vim.list_slice(started[2][1], 2))
+end
+
 function T.changes_files_and_search_are_the_machines()
   local repo, clone = setup()
   local id = start_cloud_chat("ECHO hi")

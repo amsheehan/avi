@@ -8,6 +8,7 @@ local chat = require("avi.ui.chat")
 local chats = require("avi.ui.chats")
 local client = require("avi.client")
 local command_key = require("avi.command_key")
+local common = require("avi.provider.common")
 local config = require("avi.config")
 local dot = require("avi.ui.dot")
 local explore = require("avi.ui.explore")
@@ -361,6 +362,7 @@ function M.new_tab(workspace_id)
       { "Shell", function() create({ kind = "terminal", provider = "shell", name = "Shell" }) end },
       { "Claude Code terminal", function() create({ kind = "terminal", provider = "claude", name = "Claude Code" }) end },
       { "Codex terminal", function() create({ kind = "terminal", provider = "codex", name = "Codex" }) end },
+      { "Gemini terminal", function() create({ kind = "terminal", provider = "gemini", name = "Gemini" }) end },
       { "Custom command…", function()
         picker.input({ prompt = "Shell command: " }, function(command)
           if vim.trim(command) ~= "" then
@@ -804,11 +806,11 @@ local help_lines = {
   "Sidebar",
   "  j  k        move",
   "  Enter       open; on a project heading, start a session in it",
-  "  Enter       on ChatGPT or Claude, list its chats; on Dot, open it",
+  "  Enter       on ChatGPT, Claude or Gemini, list its chats; on Dot, open it",
   "  Enter       on an agent count, fold or unfold delegated work",
   "  Cmd         hold to number the sessions; with a number, open that one",
   "  gA          jump to a delegated agent",
-  "  n           new session; on ChatGPT or Claude, a new chat",
+  "  n           new session; on ChatGPT, Claude or Gemini, a new chat",
   "  a           add a chat or terminal to the workspace",
   "  N           new project",
   "  b           the project's base branch",
@@ -841,6 +843,7 @@ local help_lines = {
   "  Space m     agent, model and effort; Ctrl-G m in Insert mode",
   "  /           list the slash commands; Tab completes, Enter runs",
   "  /model      pick any agent's model; or directly, same agent: /model opus",
+  "  /login      sign in to the session's agent",
   "  /effort     change the effort only; or directly: /effort high",
   "  Space P     permissions: ask first → auto-edit → full auto",
   "  Space a     answer an approval, question or plan",
@@ -922,25 +925,70 @@ local function new_cloud_session(project)
   }, main)
 end
 
--- Set up the project's cloud machine, or sign in to it again, in a floating pane.
-function M.set_up_cloud(project, done)
+-- Run something that talks to the user in a floating pane. `done` follows if it
+-- succeeds; a failure stays on the screen, to be read.
+local function run_in_pane(title, command, directory, done)
   local buffer = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_open_win(buffer, true, vim.tbl_extend("force", terminal.layout(), {
-    style = "minimal", border = "rounded", title = " Cloud · " .. project.name .. " ", footer = " Ctrl-C cancel ",
+    style = "minimal", border = "rounded", title = " " .. title .. " ", footer = " Ctrl-C cancel ",
   }))
   vim.bo[buffer].bufhidden = "wipe"
-  vim.fn.termopen({ vim.env.AVI_ROOT .. "/avi", "cloud" }, {
-    cwd = project.dir, env = { AVI_WORKSPACE = project.dir },
+  vim.fn.termopen(command, {
+    cwd = directory, env = { AVI_WORKSPACE = directory },
     on_exit = vim.schedule_wrap(function(_, code)
-      -- A failure stays on the screen, to be read.
       if code ~= 0 or not vim.api.nvim_buf_is_valid(buffer) then return end
       vim.api.nvim_buf_delete(buffer, { force = true })
-      remote.sync()
-      if done then done() end
+      done()
     end),
   })
   vim.keymap.set("n", "q", "<Cmd>bdelete!<CR>", { buffer = buffer })
   vim.cmd.startinsert()
+end
+
+-- Set up the project's cloud machine, or finish what was skipped.
+function M.set_up_cloud(project, done)
+  run_in_pane("Cloud · " .. project.name, { vim.env.AVI_ROOT .. "/avi", "cloud" }, project.dir, function()
+    remote.sync()
+    if done then done() end
+  end)
+end
+
+local logins = { claude = { "auth", "login" }, codex = { "login" }, gemini = { "login" } }
+
+-- Sign in to an agent, or GitHub, with its own program: on a cloud machine or
+-- on this computer.
+function M.sign_in(name, machine)
+  local label = sidebar.agent_names[name] or "GitHub"
+  local command, directory
+  if machine then
+    command, directory = { vim.env.AVI_ROOT .. "/avi", "cloud", "login", name }, remote.repository(machine)
+  else
+    command, directory = vim.list_extend({ common.command(name) }, logins[name]), launch_directory()
+  end
+  if vim.fn.executable(command[1]) ~= 1 then return report("`" .. command[1] .. "` is not installed.") end
+  run_in_pane("Sign in to " .. label .. (machine and " on the cloud machine" or ""), command, directory, function()
+    if logins[name] then client.tell("signed_in", { provider = name, cloud = machine }) end
+    vim.notify("Signed in to " .. label .. (machine and " on the cloud machine." or "."))
+  end)
+end
+
+local function choose_sign_in()
+  local workspace, project = current_workspace(), current_project()
+  local machine = workspace and workspace.cloud or project and remote.for_repository(project.dir)
+  local items = {}
+  for _, place in ipairs(machine and { machine, false } or { false }) do
+    for _, name in ipairs({ "claude", "codex", "gemini", place and "github" or nil }) do
+      items[#items + 1] = { name = name, machine = place or nil }
+    end
+  end
+  picker.open({
+    title = "Sign in", items = items, filter = false,
+    format = function(item)
+      return (sidebar.agent_names[item.name] or "GitHub")
+        .. (item.machine and " on " .. (project and project.name .. "'s" or "the") .. " cloud machine " .. remote.icon or machine and " on this computer" or "")
+    end,
+    on_choice = function(item) M.sign_in(item.name, item.machine) end,
+  })
 end
 
 -- A new session on the project's cloud machine, which is set up the first time.
@@ -984,13 +1032,15 @@ local function palette()
     end },
     { "Add a chat or terminal to this workspace", function() M.new_tab() end },
     { "New session on the project's cloud machine", function() M.cloud() end },
-    { "Cloud: set up the project's machine, or sign in again", function()
+    { "Sign in to an agent…", choose_sign_in },
+    { "Cloud: set up the project's machine, or finish setting it up", function()
       local project = current_project()
       if project then M.set_up_cloud(project) else vim.notify("Select a project first.") end
     end },
     { "Dot", M.open_dot },
     { "ChatGPT chats", function() show_chats("codex") end },
     { "Claude chats", function() show_chats("claude") end },
+    { "Gemini chats", function() show_chats("gemini") end },
     { "Delegated work: jump to agent", pick_agent },
     { "New project…", new_project },
     { "Rename project", function() rename_project() end },
@@ -1178,7 +1228,7 @@ function M.setup()
     pick_agent = pick_agent, select_agent = sidebar.select_agent,
     focus_sidebar = focus_sidebar, changes = M.changes, dev = M.dev, open = M.open, new_tab = M.new_tab,
     start_draft = start_draft, choose_base = choose_base, session_gone = show_home, palette = palette, rename = rename,
-    explore = function() M.explore("files") end, spotlight = function() spotlight() end,
+    explore = function() M.explore("files") end, spotlight = function() spotlight() end, sign_in = function(...) M.sign_in(...) end,
   })
   changes.setup({
     prompt = prompt_agent, edit = M.edit, quote = chat.quote,

@@ -16,7 +16,8 @@ local worktree = require("avi.worktree")
 
 local M = {}
 local api = {}
-local providers = { claude = require("avi.provider.claude"), codex = require("avi.provider.codex") }
+local providers = { claude = require("avi.provider.claude"), codex = require("avi.provider.codex"),
+  gemini = require("avi.provider.gemini") }
 
 local state = { workspaces = {}, sessions = {}, projects = {} }
 local rev = 1
@@ -652,12 +653,12 @@ local function new_session(workspace, params)
 end
 
 local function terminal_argv(session, command)
-  if session.provider == "claude" or session.provider == "codex" then
-    local argv = { vim.fn.exepath(session.provider) }
-    if argv[1] == "" then fail("Executable is unavailable: " .. session.provider) end
+  if providers[session.provider] then
+    local argv = { vim.fn.exepath(common.command(session.provider)) }
+    if argv[1] == "" then fail("Executable is unavailable: " .. common.command(session.provider)) end
     if session.model ~= "" then vim.list_extend(argv, { "--model", session.model }) end
     if session.effort ~= "" then
-      if session.provider == "claude" then
+      if session.provider ~= "codex" then
         vim.list_extend(argv, { "--effort", session.effort })
       elseif session.effort:match("^[%w_]+$") then
         vim.list_extend(argv, { "-c", 'model_reasoning_effort="' .. session.effort .. '"' })
@@ -1001,6 +1002,18 @@ function api.session_update(params)
   if fields.unread ~= nil then session.unread = fields.unread or nil end
   if fields.pinned ~= nil then session.pinned_at = fields.pinned and (session.pinned_at or os.time()) or nil end
   touch()
+  return true
+end
+
+-- The user signed in to an agent. Its running processes still know the old
+-- sign-in, so the next message starts them again.
+function api.signed_in(params)
+  for id, session in pairs(state.sessions) do
+    if runtimes[id] and session.provider == params.provider and session.agent ~= "active" then
+      runtimes[id]:close()
+      runtimes[id] = nil
+    end
+  end
   return true
 end
 
@@ -1348,7 +1361,7 @@ function M.tick()
     if session.kind == "chat" and session.agent == "active" and workspace and ticks % 10 == 0 then
       refresh_git(workspace)
     end
-    -- Idle Codex app-servers are closed; the thread resumes on the next message.
+    -- Idle Codex and Gemini servers are closed; the conversation resumes on the next message.
     local runtime = runtimes[id]
     if runtime and not runtime:busy() and session.agent ~= "active"
         and now - (session.idle_since or now) > 5 * 60 * 1000 then
