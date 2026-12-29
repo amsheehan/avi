@@ -32,6 +32,16 @@ function M.is_managed(repository, path)
   return vim.startswith(util.realpath(path), util.realpath(util.mkdir(M.root(repository))) .. "/")
 end
 
+-- Whether `path` is still a whole worktree of this repository, on `branch` or,
+-- without one, detached at the commit `detach`.
+function M.is_intact(repository, path, branch, detach)
+  local toplevel = git.repository(path)
+  if not toplevel or util.realpath(toplevel) ~= util.realpath(path) then return false end
+  if git.common_dir(path) ~= git.common_dir(repository) then return false end
+  if git.current_branch(path) ~= branch then return false end
+  return branch ~= nil or git.head(path) == detach
+end
+
 -- Slugs already taken by a directory or an avi/* branch.
 function M.used_slugs(repository)
   local used = {}

@@ -1197,14 +1197,22 @@ local function teardown(workspace, force)
   devserver.forget(workspace.id)
   workspace.dev = nil
   if workspace.managed and workspace.dir then
+    if workspace.checkout and workspace.checkout.detach then
+      -- Un-archiving returns to where the worktree is now, not to where it began.
+      local head = git.head(workspace.dir)
+      if head then
+        workspace.checkout.detach, workspace.branch = head, git.current_branch(workspace.dir)
+      end
+    end
     local repository, directory, branch = workspace.repository, workspace.dir, workspace.branch
     workspace.worktree_deleted = true
     removing[workspace.id] = true
     util.async(function()
       -- Give the agent and dev server a moment to let go of the directory.
       util.sleep(300)
-      local removed, why = worktree.remove(repository, directory, { force = true, branch = branch })
+      local ok, removed, why = pcall(worktree.remove, repository, directory, { force = true, branch = branch })
       removing[workspace.id] = nil
+      if not ok then removed, why = false, removed end
       if not removed then
         workspace.worktree_deleted = nil
         workspace.cleanup_error = "Could not remove the worktree at " .. directory .. ": " .. tostring(why)
@@ -1255,12 +1263,18 @@ function api.unarchive(params)
     refresh_git(workspace, true)
     return true
   end
-  if workspace.dir and vim.uv.fs_stat(workspace.dir) then
-    fail("The old worktree is still being removed. Try again in a moment.")
-  end
+  -- Until it ends, the branch may still be deleted although the directory is gone.
+  if removing[workspace.id] then fail("The old worktree is still being removed. Try again in a moment.") end
   local checkout = workspace.branch and { branch = workspace.branch } or workspace.checkout or {}
   local gone
-  if checkout.branch and worktree.find_branch(repository, checkout.branch) ~= "local" then
+  if workspace.dir and vim.uv.fs_stat(workspace.dir) then
+    -- Its removal failed or was cut short. `prepare` uses a directory that is there.
+    if not worktree.is_intact(repository, workspace.dir, checkout.branch, checkout.detach) then
+      fail("The directory " .. workspace.dir .. " still exists but is not a usable worktree "
+        .. (checkout.branch and "on the branch " .. checkout.branch or "at the commit " .. checkout.detach:sub(1, 7))
+        .. ", so it must be removed first.")
+    end
+  elseif checkout.branch and worktree.find_branch(repository, checkout.branch) ~= "local" then
     -- Only origin can have it, and what is known of origin may be out of date.
     if git.has_remote(repository) then git.fetch(repository) end
     gone = not worktree.find_branch(repository, checkout.branch) and "branch " .. checkout.branch
@@ -1273,14 +1287,12 @@ function api.unarchive(params)
   -- Kept on the workspace, so that a retry after a failure uses it as well.
   workspace.checkout = next(checkout) and checkout or nil
   workspace.archived_at, workspace.worktree_deleted, workspace.cleanup_error = nil, nil, nil
-  workspace.archive_when_idle = nil -- or a merge seen before would archive it again
+  -- Forgotten, or a merge that happened while it was archived would look like
+  -- one avi watched, and archive it again.
+  workspace.archive_when_idle, workspace.pr = nil, nil
   workspace.status, workspace.error = "preparing", nil
   touch()
-  util.async(function()
-    -- The directory goes first; git holds on to the branch until its files are deleted.
-    while removing[workspace.id] do util.sleep(50) end
-    prepare(workspace)
-  end)
+  util.async(function() prepare(workspace) end)
   return true
 end
 

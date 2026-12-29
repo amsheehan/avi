@@ -1499,6 +1499,35 @@ local function archive(ws)
   t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 5000, "worktree should be removed")
 end
 
+local being_removed = "The old worktree is still being removed. Try again in a moment."
+
+-- The reply to un-archiving once the removal has ended, which is a little
+-- after the directory is gone.
+local function unarchive(ws)
+  local reply
+  t.wait(function()
+    reply = daemon.call("unarchive", { workspace = ws.id })
+    return reply.error ~= being_removed
+  end, 5000, "the removal should end")
+  return reply
+end
+
+local function comes_back(ws)
+  t.eq({ result = true }, unarchive(ws))
+  t.wait(function() return ws.status ~= "preparing" end)
+  t.eq("ready", ws.status, ws.error)
+  t.eq(nil, ws.archived_at)
+  t.eq(nil, ws.cleanup_error)
+end
+
+-- Replace a function of a module until the test ends.
+local function stub(module, name, fn)
+  local original = module[name]
+  t.defer(function() module[name] = original end)
+  module[name] = fn
+  return original
+end
+
 function T.an_archived_workspace_comes_back_with_its_branch_and_conversation()
   setup({ setup = "echo ran > setup-ran.txt" })
   local repo = t.repo({ [".gitignore"] = ".env\nsetup-ran.txt\n" })
@@ -1508,13 +1537,12 @@ function T.an_archived_workspace_comes_back_with_its_branch_and_conversation()
   local ws = workspace(started.workspace)
   local dir, branch, head = ws.dir, ws.branch, t.sh(ws.dir, "git rev-parse HEAD")
   call("archive", { workspace = ws.id })
-  t.eq("The old worktree is still being removed. Try again in a moment.",
-    daemon.call("unarchive", { workspace = ws.id }).error)
+  t.eq(being_removed, daemon.call("unarchive", { workspace = ws.id }).error)
   t.ok(ws.archived_at)
   t.wait(function() return not vim.uv.fs_stat(dir) end, 5000, "worktree should be removed")
   ws.cleanup_error = "left over"
 
-  t.eq(true, call("unarchive", { workspace = ws.id }))
+  t.eq({ result = true }, unarchive(ws))
   t.eq("preparing", ws.status)
   t.wait(function() return ws.status ~= "preparing" end)
   t.eq("ready", ws.status, ws.error)
@@ -1545,7 +1573,7 @@ function T.unarchiving_uses_the_branch_on_origin_when_the_local_one_is_gone()
   t.sh(ws.dir, "git push -q -u origin HEAD")
   archive(ws)
   t.wait(function() return t.sh(repo, "git branch --list 'avi/*'") == "" end, 5000, "a pushed branch is deleted")
-  call("unarchive", { workspace = ws.id })
+  unarchive(ws)
   t.wait(function() return ws.status ~= "preparing" end)
   t.eq("ready", ws.status, ws.error)
   t.eq("feature\n", t.read(ws.dir .. "/feature.txt"))
@@ -1554,7 +1582,7 @@ function T.unarchiving_uses_the_branch_on_origin_when_the_local_one_is_gone()
   archive(ws)
   t.wait(function() return t.sh(repo, "git branch --list 'avi/*'") == "" end)
   t.sh(origin, "git branch -D " .. ws.branch)
-  local refused = daemon.call("unarchive", { workspace = ws.id })
+  local refused = unarchive(ws)
   t.eq(true, refused.branch_gone)
   t.ok(ws.archived_at)
 end
@@ -1568,7 +1596,7 @@ function T.unarchiving_fails_when_the_branch_is_gone()
   archive(ws)
   -- The archived worktree may hold on to its branch a moment longer than to its directory.
   t.wait(function() return pcall(t.sh, repo, "git branch -D " .. ws.branch) end)
-  local refused = daemon.call("unarchive", { workspace = ws.id })
+  local refused = unarchive(ws)
   t.eq("The branch " .. ws.branch .. " no longer exists, so this workspace cannot be un-archived.", refused.error)
   t.eq(true, refused.branch_gone)
   t.ok(ws.archived_at)
@@ -1580,7 +1608,7 @@ function T.unarchiving_an_untrusted_workspace_still_runs_and_copies_nothing()
   local ws, id = start_untrusted(repo, sha)
   archive(ws)
   t.eq("", t.sh(repo, "git branch --list 'avi/*'"), "nothing to rescue")
-  call("unarchive", { workspace = ws.id })
+  unarchive(ws)
   t.wait(function() return ws.status ~= "preparing" end)
   t.eq("ready", ws.status, ws.error)
   t.eq(sha, t.sh(ws.dir, "git rev-parse HEAD"))
@@ -1613,6 +1641,158 @@ function T.unarchiving_in_the_users_own_checkout_needs_it_on_the_same_branch()
   call("send", { session = started.session, text = "ECHO again" })
   idle(started.session)
   t.match("again", last_text(started.session))
+end
+
+function T.unarchiving_is_refused_until_the_removal_has_ended()
+  setup()
+  local git, util = require("avi.git"), require("avi.util")
+  local reached, released
+  local run
+  run = stub(git, "run", function(directory, args, options)
+    if args[1] == "branch" and args[2] == "-d" then
+      reached = true
+      while not released do util.sleep(10) end
+    end
+    return run(directory, args, options)
+  end)
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "ECHO go" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  call("archive", { workspace = ws.id })
+  t.wait(function() return reached end)
+  -- The directory is gone, but its branch is only about to be deleted.
+  t.eq(nil, vim.uv.fs_stat(ws.dir))
+  t.ok(t.sh(repo, "git branch --list " .. ws.branch) ~= "")
+  local early = daemon.call("unarchive", { workspace = ws.id })
+  released = true
+  t.eq(being_removed, early.error)
+  t.ok(ws.archived_at)
+  t.eq("ready", ws.status)
+  t.eq(true, unarchive(ws).branch_gone, "nothing was on the branch, so it was deleted")
+  t.ok(ws.archived_at)
+end
+
+function T.a_merge_while_archived_does_not_archive_again_after_unarchiving()
+  setup()
+  local merged, open = fake_gh()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "COMMIT" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.sh(repo, "git update-ref refs/remotes/origin/" .. ws.branch .. " " .. ws.branch)
+  t.write(open, "1")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr and ws.pr.state == "open" end, 5000, "the open pull request should be noticed")
+  archive(ws)
+  t.write(merged, "1")
+  comes_back(ws)
+  t.wait(function() return ws.pr and ws.pr.state == "merged" end, 5000, "the merge should be noticed")
+  call("refresh", { workspace = ws.id })
+  vim.wait(500)
+  t.eq(nil, ws.archived_at)
+  t.ok(vim.uv.fs_stat(ws.dir))
+end
+
+local function commit_in(ws)
+  t.sh(ws.dir, "echo more > more.txt && git add more.txt && git commit -qm more")
+  return t.sh(ws.dir, "git rev-parse HEAD")
+end
+
+function T.unarchiving_a_detached_workspace_keeps_the_commits_made_in_it()
+  local repo, sha, marker = untrusted_setup()
+  local ws = start_untrusted(repo, sha)
+  local head = commit_in(ws)
+  archive(ws)
+  comes_back(ws)
+  t.eq(head, t.sh(ws.dir, "git rev-parse HEAD"))
+  t.eq({ detach = head }, ws.checkout)
+  t.eq("", t.sh(ws.dir, "git branch --show-current"))
+  nothing_ran(ws, marker, "un-archiving")
+end
+
+function T.unarchiving_a_detached_workspace_returns_to_where_it_was_not_to_a_branch_it_left()
+  local repo, sha = untrusted_setup()
+  local ws = start_untrusted(repo, sha)
+  t.sh(ws.dir, "git switch -q -c fix")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.branch == "fix" end)
+  t.sh(ws.dir, "git switch -q --detach")
+  local head = commit_in(ws)
+  archive(ws)
+  comes_back(ws)
+  t.eq(head, t.sh(ws.dir, "git rev-parse HEAD"))
+
+  -- And the other way round: on a branch that no refresh has seen yet.
+  t.sh(ws.dir, "git switch -q -c later")
+  archive(ws)
+  comes_back(ws)
+  t.eq("later", t.sh(ws.dir, "git branch --show-current"))
+end
+
+function T.a_worktree_that_could_not_be_removed_is_used_again()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "COMMIT" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  t.write(ws.dir .. "/unsaved.txt", "work\n")
+  local worktree = require("avi.worktree")
+  for _, remove in ipairs({ function() return false, "no luck" end, function() error("no luck") end }) do
+    stub(worktree, "remove", remove)
+    call("archive", { workspace = ws.id, force = true })
+    t.wait(function() return ws.cleanup_error end)
+    t.match("no luck", ws.cleanup_error)
+    comes_back(ws)
+    t.eq("work\n", t.read(ws.dir .. "/unsaved.txt"))
+    t.eq(ws.branch, t.sh(ws.dir, "git branch --show-current"))
+  end
+end
+
+function T.a_worktree_whose_removal_was_cut_short_by_a_restart_is_used_again()
+  local repo, sha, marker = untrusted_setup()
+  local ws = start_untrusted(repo, sha)
+  local head = commit_in(ws)
+  local removals = 0
+  stub(require("avi.worktree"), "remove", function()
+    removals = removals + 1
+    coroutine.yield() -- never resumed, as when the process ends here
+  end)
+  call("archive", { workspace = ws.id })
+  t.wait(function() return removals == 1 end)
+  t.eq(being_removed, daemon.call("unarchive", { workspace = ws.id }).error)
+  daemon._reset()
+  call("poll", { rev = 0 })
+  ws = workspace(ws.id)
+  t.ok(ws.archived_at)
+  comes_back(ws)
+  t.eq(head, t.sh(ws.dir, "git rev-parse HEAD"))
+  nothing_ran(ws, marker, "using the old directory")
+  t.eq(not_run, daemon.call("dev", { workspace = ws.id, action = "start" }).error)
+end
+
+function T.unarchiving_names_a_directory_that_is_in_the_way()
+  setup()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "COMMIT" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  stub(require("avi.worktree"), "remove", function() return false, "no luck" end)
+  call("archive", { workspace = ws.id })
+  t.wait(function() return ws.cleanup_error end)
+  local expected = "The directory " .. ws.dir .. " still exists but is not a usable worktree on the branch "
+    .. ws.branch .. ", so it must be removed first."
+  t.sh(ws.dir, "git switch -q -c elsewhere")
+  t.eq(expected, daemon.call("unarchive", { workspace = ws.id }).error)
+  t.sh(ws.dir, "git switch -q " .. ws.branch .. " && mv .git ../git-file")
+  t.eq(expected, daemon.call("unarchive", { workspace = ws.id }).error)
+  -- Another repository in its place, on a branch of the same name.
+  t.sh(ws.dir, "git init -q -b " .. ws.branch)
+  t.eq(expected, daemon.call("unarchive", { workspace = ws.id }).error)
+  t.ok(ws.archived_at)
+  t.ok(ws.cleanup_error)
+  t.eq("ready", ws.status)
+  t.sh(ws.dir, "rm -rf .git && mv ../git-file .git")
+  comes_back(ws)
 end
 
 return T
