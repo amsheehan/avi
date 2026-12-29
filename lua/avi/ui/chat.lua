@@ -579,6 +579,8 @@ end
 local commands = {
   { name = "/model", description = "Pick another model, of any agent", run = pick_model },
   { name = "/effort", description = "Pick another effort", run = pick_effort },
+  { name = "/login", description = "Sign in to this session's agent, where it runs",
+    run = function(view) actions.sign_in(session_of(view).provider, session_of(view).cloud) end },
   { name = "/clear", description = "Start a fresh session in this workspace",
     run = function(view) actions.new_tab(session_of(view).workspace) end },
 }

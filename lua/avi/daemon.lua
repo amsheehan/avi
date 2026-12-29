@@ -1124,6 +1124,18 @@ function api.session_update(params)
   return true
 end
 
+-- The user signed in to an agent. Its running processes still know the old
+-- sign-in, so the next message starts them again.
+function api.signed_in(params)
+  for id, session in pairs(state.sessions) do
+    if runtimes[id] and session.provider == params.provider and session.agent ~= "active" then
+      runtimes[id]:close()
+      runtimes[id] = nil
+    end
+  end
+  return true
+end
+
 function api.workspace_update(params)
   local workspace = get_workspace(params.workspace)
   local fields = params.fields or {}

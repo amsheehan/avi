@@ -4,7 +4,7 @@ local git = require("avi.git")
 local remote = require("avi.remote")
 local M = {}
 
-local names = { codex = "ChatGPT", claude = "Claude", github = "GitHub" }
+local names = { codex = "ChatGPT", claude = "Claude", gemini = "Gemini", github = "GitHub" }
 
 local function ask(question)
   io.stdout:write(question .. " ")
@@ -100,7 +100,7 @@ function M.run(args, say, die)
   local status, unreachable = cloud.status(machine)
   if not status then die(unreachable) end
   local version = require("avi.daemon").version()
-  if status.version ~= version then
+  if status.version ~= version or machine.org and not status.tools then
     say("Installing avi there…")
     local ok, why = cloud.install(machine, version)
     if not ok then die(why) end
@@ -123,21 +123,22 @@ function M.run(args, say, die)
 
   if action == "login" then
     local name = args[2]
-    if name and not names[name] then die("Choose codex, claude or github.") end
-    for _, each in ipairs(name and { name } or { "github", "codex", "claude" }) do
+    if name and not names[name] then die("Choose codex, claude, gemini or github.") end
+    for _, each in ipairs(name and { name } or { "github", "codex", "claude", "gemini" }) do
       if name or status[each] ~= "plan" then login(each) end
     end
-    return refuse_keys()
+    refuse_keys()
+    if name and not status[name] then die("Not signed in to " .. names[name] .. ".") end
+    return
   end
 
   if not status.github then login("github") end
   if not status.github then die("The machine needs GitHub to clone " .. machine.slug .. ". Try again with: avi cloud login github") end
   for _, name in ipairs(cloud.agents) do
-    local none = not status.codex and not status.claude
-    if not status[name] and (none or not status.cloned) and ask("Sign in to " .. names[name] .. " with your subscription? [y/N]") then login(name) end
+    if not status[name] and ask("Sign in to " .. names[name] .. " with your subscription? [y/N]") then login(name) end
   end
   refuse_keys()
-  if not status.codex and not status.claude then die("Sign in to at least one agent: avi cloud login codex, or avi cloud login claude") end
+  if not (status.codex or status.claude or status.gemini) then die("Sign in to at least one agent: avi cloud login codex, claude or gemini") end
   if not status.cloned then
     say("Cloning " .. machine.slug .. "…")
     local function identity(key) return vim.trim(git.run(repository, { "config", key }).stdout) end

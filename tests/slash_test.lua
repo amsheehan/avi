@@ -118,6 +118,20 @@ function T.model_switches_to_another_agents_model_from_the_keyboard()
   child.shows("codex gpt%-fake")
 end
 
+function T.the_palette_signs_in_to_any_agent()
+  local child = start()
+  child.lua([[vim.fn.termopen = function(command) _G.ran = command return 1 end]])
+  child.type("<Esc><C-p>")
+  child.type("Sign in to")
+  child.shows("Sign in to an agent")
+  child.type("<CR>")
+  child.shows("Gemini")
+  t.ok(not child.screen():find("GitHub", 1, true), "GitHub is for cloud machines")
+  child.type("<CR>")
+  t.wait(function() return child.lua("return _G.ran ~= nil") end, 3000)
+  t.eq({ vim.env.AVI_ROOT .. "/tests/bin/claude", "auth", "login" }, child.lua("return _G.ran"))
+end
+
 function T.clear_is_offered_once_the_session_exists()
   local child = start()
   child.type("ECHO one<CR>")

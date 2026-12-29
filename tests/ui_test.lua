@@ -301,12 +301,14 @@ function T.delegated_work_is_live_navigable_and_scoped()
   send("DELEGATE")
   local id = active_id()
   t.wait(function() return sidebar_text():find("3 agents · 2 running") end)
-  t.match("Review API.*Check types.*Run tests", sidebar_text())
+  t.match("▸ 3 agents", sidebar_text(), "agents start folded, even in the open session while it works")
+  t.ok(not sidebar_text():find("Review API"))
   t.ok(not transcript():find("Run test files"))
   local window, composer = chat.windows()
   type_prompt("Unsent prompt")
   keys("]a")
   t.eq(window, vim.api.nvim_get_current_win())
+  t.match("Review API.*Check types.*Run tests", sidebar_text(), "going to an agent unfolds them")
   t.match("Check all endpoints", transcript())
   t.match("Reviewing now", transcript())
   t.ok(not transcript():find("Testing now"))
@@ -357,8 +359,9 @@ function T.delegated_codex_agents_keep_the_parent_session_separate()
   t.ok(session(id).name ~= "Wrong title")
   t.match("Parent finished", transcript())
   t.ok(not transcript():find("Looks good"))
-  t.match("2 agents.*Ada: Review code.*helper", sidebar_text())
+  t.match("▸ 2 agents", sidebar_text())
   keys("]a")
+  t.match("2 agents.*Ada: Review code.*helper", sidebar_text())
   t.match("Explored  ls", transcript())
   t.match("Looks good", transcript())
   t.ok(not transcript():find("Parent finished"))
@@ -1751,7 +1754,7 @@ local function many_sessions(extra)
   add("b", "w3", "pin", { pinned_at = 1 })
   add("b", "w4", "four")
   for index = 1, extra or 0 do add("b", "z" .. index, ("more%02d"):format(index)) end
-  sidebar.draw()
+  sidebar.toggle_agents({ session = "one", open = false })
 end
 
 local function numbered()
@@ -2496,6 +2499,423 @@ function T.a_chat_can_be_pinned_between_the_chats_and_the_projects()
   keys("P")
   t.wait(function() return #pinned_rows() == 0 end, 3000, "P unpins it")
   t.ok(session(id), "and keeps the chat")
+end
+
+-- Code reviews ---------------------------------------------------------------------------
+
+local function to_reviews()
+  vim.api.nvim_set_current_win(sidebar.window)
+  to_row(function(row) return row.reviews end)
+end
+
+local function pull_request(number, title, fields)
+  return vim.tbl_extend("force", {
+    repo = "me/app", number = number, title = title, url = "https://github.com/me/app/pull/" .. number,
+    author = "me", draft = false, updated_at = os.time() - 2 * 3600, project = "p1",
+  }, fields or {})
+end
+
+-- Answer for the background process: `groups` in the list, and what
+-- `start(params)` returns when a review is started. Returns what the list
+-- replies, to change, and the parameters of each call.
+local function stub_reviews(groups, start)
+  local reply = { loading = false, groups = groups }
+  local calls = { reviews = {}, review_start = {} }
+  local original = client.call
+  t.defer(function() client.call = original end)
+  client.call = function(method, params)
+    if not calls[method] then return original(method, params) end
+    table.insert(calls[method], params or {})
+    if method == "reviews" then return vim.deepcopy(reply) end
+    return start(params)
+  end
+  return reply, calls
+end
+
+local function messages_said()
+  local said, notify = {}, vim.notify
+  vim.notify = function(message) said[#said + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  return said
+end
+
+local function open_reviews()
+  to_reviews()
+  keys("<CR>")
+  t.ok(in_float() and float_title():find("Code review", 1, true), "the list did not open")
+end
+
+local function title_has(text) return in_float() and float_title():find(text, 1, true) end
+local function wait_for_title(text)
+  t.wait(function() return title_has(text) end, 3000, "no float with the title " .. text)
+end
+
+-- The groups of highlights on the first line of the list with `text`.
+local function colours_of(text)
+  for row, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+    local column = line:find(text, 1, true)
+    if column then
+      local found = {}
+      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, -1, { row - 1, 0 }, { row - 1, -1 }, { details = true })) do
+        if mark[3] <= column - 1 and (mark[4].end_col or 0) >= column then found[#found + 1] = mark[4].hl_group end
+      end
+      return found
+    end
+  end
+  error("no line with " .. text .. " in\n" .. float_text(), 2)
+end
+
+function T.code_review_is_the_last_fixed_row_and_opens_the_list()
+  local repo = setup()
+  client.call("start", { directory = repo, text = "ECHO task" })
+  client.poll()
+  stub_reviews({ mine = { pull_request(41, "Add the feature") } })
+  local lines = vim.split(sidebar_text(), "\n")
+  t.match("Gemini", lines[4])
+  t.match("^ ◆ Code Review%s*$", lines[5])
+  t.eq("", lines[6], "the projects follow")
+  to_chats("gemini")
+  keys("j")
+  t.ok(sidebar.current().reviews, "j reaches it")
+  sidebar.draw()
+  t.ok(sidebar.current().reviews, "and a redraw leaves the cursor there")
+  keys("<CR>")
+  t.ok(in_float())
+  t.match("Code review", float_title())
+  t.match("Enter review · o open in browser · r refresh", vim.inspect(vim.api.nvim_win_get_config(0).footer))
+  t.match("app #41 +Add the feature", float_text())
+  keys("q")
+  t.ok(not in_float())
+  t.eq(sidebar.window, vim.api.nvim_get_current_win())
+end
+
+function T.workspace_keys_say_that_code_review_has_no_workspace()
+  setup()
+  local said = messages_said()
+  for _, key in ipairs({ "a", "d", "s", "gs", "S", "o", "p", "A", "D", "R", "u", "P", "x", "r" }) do
+    to_reviews()
+    keys(key)
+    t.eq({ "Code Review has no workspace." }, said, key)
+    said[1] = nil
+    t.ok(not in_float() and not chat.active(), key .. " opened something")
+  end
+end
+
+function T.the_palette_and_the_help_know_code_review()
+  setup()
+  stub_reviews({ mine = { pull_request(41, "Add the feature") } })
+  avi._palette()
+  local offered = false
+  for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
+    offered = offered or vim.api.nvim_buf_is_loaded(buffer) and buffer_text(buffer):find("\n  Code review\n", 1, true) ~= nil
+  end
+  t.ok(offered, "the palette lists it")
+  vim.cmd.stopinsert()
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Code review" })
+  vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+  keys("<CR>")
+  wait_for_title("Code review")
+  t.match("Add the feature", float_text())
+  keys("q")
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("?")
+  t.match("Enter +on Code Review, ", float_text())
+  keys("q")
+end
+
+function T.the_list_groups_pull_requests_and_says_what_is_known_of_each()
+  setup()
+  local elsewhere = pull_request(88, "Move settings to a drawer", { author = "sam", repo = "me/web" })
+  elsewhere.project = nil
+  stub_reviews({
+    mine = {
+      pull_request(41, "Show when GitHub needs a new sign-in", { workspace = "w1", status = "review", checks = "passing" }),
+      pull_request(212, "Rate-limit the export endpoint", { repo = "me/api", workspace = "w2", status = "archived", archived = true, checks = "failing", draft = true }),
+    },
+    review = {},
+    team = {
+      pull_request(230, "Cache the tenant lookup", { author = "maria", workspace = "w3", status = "active", stage = "reviewing", checks = "pending" }),
+      elsewhere,
+    },
+  })
+  open_reviews()
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  t.eq(6, #lines, "a group with nothing in it is left out")
+  t.eq(" Yours", lines[1])
+  t.match("^  ◆ app #41   Show when GitHub needs a new sign%-in +✓ +2h$", lines[2])
+  t.match("^  ▫ api #212  Rate%-limit the export endpoint +draft  ✗ +2h$", lines[3])
+  t.eq(" Needs your team's review", lines[4])
+  t.match("^  %S+ app #230  Cache the tenant lookup +@maria  ● +2h$", lines[5])
+  t.match("^    web #88   Move settings to a drawer +@sam  no project here +2h$", lines[6])
+  local width = vim.fn.strdisplaywidth(lines[2])
+  for _, row in ipairs({ 3, 5, 6 }) do t.eq(width, vim.fn.strdisplaywidth(lines[row]), "the ages line up") end
+  t.eq({ "AviTitle" }, colours_of("Yours"))
+  t.eq({ "AviOk" }, colours_of("✓"))
+  t.eq({ "AviError" }, colours_of("✗"))
+  t.eq({}, colours_of("Cache the tenant"))
+  t.eq({ "AviDim" }, colours_of("Move settings"), "without a project it is dimmed")
+end
+
+function T.a_long_title_leaves_room_for_the_rest_of_its_row()
+  setup()
+  stub_reviews({ review = { pull_request(41, ("word "):rep(40), { author = "maria" }) } })
+  open_reviews()
+  local line = vim.api.nvim_buf_get_lines(0, 1, 2, false)[1]
+  t.match("…  @maria +2h$", line)
+  t.ok(vim.fn.strdisplaywidth(line) <= vim.api.nvim_win_get_width(0), "the row fits")
+end
+
+function T.a_long_title_of_wide_characters_leaves_room_for_the_rest_of_its_row()
+  setup()
+  local emoji = pull_request(42, ("🎉"):rep(120), { author = "sam", draft = true })
+  emoji.project = nil
+  stub_reviews({ review = { pull_request(41, ("修复登录页面"):rep(20), { author = "maria" }), emoji } })
+  open_reviews()
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  for _, line in ipairs(lines) do
+    t.ok(vim.fn.strdisplaywidth(line) <= vim.api.nvim_win_get_width(0), "the row fits: " .. line)
+  end
+  t.match("修.*… +@maria +2h$", lines[2])
+  t.match("🎉.*… +@sam  draft  no project here +2h$", lines[3])
+end
+
+function T.the_three_groups_are_headed_in_order()
+  setup()
+  stub_reviews({
+    team = { pull_request(3, "Three") }, review = { pull_request(2, "Two") }, mine = { pull_request(1, "One") },
+  })
+  open_reviews()
+  local found = vim.tbl_filter(function(line) return not line:find("#", 1, true) end,
+    vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  t.eq({ " Yours", " Needs your review", " Needs your team's review" }, found)
+end
+
+function T.the_list_says_when_it_loads_is_empty_or_could_not_be_fetched()
+  setup()
+  local reply, calls = stub_reviews({ mine = {}, review = {}, team = {} })
+  reply.loading = true
+  open_reviews()
+  t.eq("  Loading…", (float_text():gsub("^ +", "  ")))
+  keys("<CR>")
+  reply.loading = false
+  avi._on_state()
+  t.match("^ +No open pull requests%.$", float_text())
+  reply.problem = "GitHub sign-in needed"
+  avi._on_state()
+  t.match("^ +GitHub sign%-in needed$", float_text())
+  reply.problem = "error connecting\n" .. ("check your connection "):rep(8)
+  avi._on_state()
+  t.match("^ +error connecting\n", float_text())
+  for _, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+    t.ok(vim.fn.strdisplaywidth(line) <= vim.api.nvim_win_get_width(0), "a long problem is wrapped")
+  end
+  keys("r")
+  t.eq({ refresh = true }, calls.reviews[#calls.reviews], "r works with nothing in the list")
+  t.eq(0, #calls.review_start)
+  reply.problem, reply.loading = nil, true
+  reply.groups = { mine = { pull_request(41, "Add the feature") } }
+  avi._on_state()
+  t.match("Add the feature", float_text(), "what is known stays while it loads again")
+  t.match("Loading…", float_title())
+end
+
+function T.the_cursor_passes_over_the_headings()
+  setup()
+  local _, calls = stub_reviews({
+    mine = { pull_request(1, "One"), pull_request(2, "Two") }, team = { pull_request(3, "Three"), pull_request(4, "Four") },
+  }, function() return nil, "no" end)
+  local said = messages_said()
+  open_reviews()
+  local function on() return vim.api.nvim_get_current_line():match("#(%d)") end
+  t.eq("1", on(), "it starts on the first pull request")
+  keys("k")
+  t.eq("1", on())
+  keys("jj")
+  t.eq("3", on())
+  keys("k")
+  t.eq("2", on())
+  keys("2j")
+  t.eq("4", on(), "a count counts pull requests")
+  keys("j")
+  t.eq("4", on())
+  -- Other ways to move can land on one, until Neovim tells that the cursor moved.
+  keys("gg<CR>")
+  t.eq({}, calls.review_start, "a heading starts nothing")
+  vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+  t.eq("1", on())
+  keys("<CR>")
+  t.eq({ { repo = "me/app", number = 1 } }, calls.review_start)
+  t.eq({ "no" }, said)
+end
+
+function T.the_list_follows_the_state_and_keeps_the_cursor_on_its_pull_request()
+  setup()
+  local reply = stub_reviews({ mine = { pull_request(1, "One"), pull_request(2, "Two") } })
+  open_reviews()
+  keys("j")
+  t.match("Two", vim.api.nvim_get_current_line())
+  local height = vim.api.nvim_win_get_height(0)
+  reply.groups = {
+    mine = { pull_request(5, "Five"), pull_request(1, "One"), pull_request(2, "Two", { workspace = "w", status = "needs_input", stage = "asking" }) },
+  }
+  avi._on_state()
+  t.match("%? app #2 +Two", vim.api.nvim_get_current_line())
+  t.eq(height + 1, vim.api.nvim_win_get_height(0), "the list grows with it")
+  reply.groups = { mine = { pull_request(5, "Five") } }
+  avi._on_state()
+  t.match("Five", vim.api.nvim_get_current_line())
+end
+
+function T.a_running_review_has_a_turning_mark()
+  setup()
+  local motion, reviews = require("avi.ui.motion"), require("avi.ui.reviews")
+  local now, enabled = motion.now, motion.enabled
+  t.defer(function() motion.now, motion.enabled = now, enabled end)
+  local time = 0
+  motion.now, motion.enabled = function() return time end, true
+  local _, calls = stub_reviews({ mine = { pull_request(1, "One", { workspace = "w", status = "review", stage = "fixing" }) } })
+  open_reviews()
+  t.match("^  ⠋ app", vim.api.nvim_get_current_line())
+  local asked = #calls.reviews
+  time = 120
+  reviews.tick()
+  t.match("^  ⠙ app", vim.api.nvim_get_current_line())
+  t.eq(asked, #calls.reviews, "without asking the background process")
+end
+
+function T.picking_a_pull_request_opens_the_session_of_its_review()
+  local repo = setup()
+  local id = client.call("start", { directory = repo, text = "ECHO reviewer" }).session
+  local _, calls = stub_reviews({ mine = { pull_request(41, "Add the feature") } }, function() return { session = id } end)
+  client.state.sessions[id] = nil -- the background process made it just now
+  open_reviews()
+  keys("<CR>")
+  t.wait(function() return chat.active() and chat.active().id == id end, 3000, "the session did not open")
+  t.eq({ { repo = "me/app", number = 41 } }, calls.review_start)
+  vim.wait(50)
+  t.ok(not in_float(), "the list is gone")
+  t.ok(vim.api.nvim_get_current_win() ~= sidebar.window, "the session keeps the focus")
+end
+
+function T.picking_one_with_an_archived_session_unarchives_it_only_after_a_yes()
+  local repo = setup()
+  local id = client.call("start", { directory = repo, text = "ECHO reviewer" }).session
+  local _, calls = stub_reviews({ mine = { pull_request(41, "Add the feature") } }, function(params)
+    if not params.unarchive then return nil, "It is archived.", { error = "It is archived.", archived = true, name = "Rate limits" } end
+    return { session = id }
+  end)
+  open_reviews()
+  keys("<CR>")
+  wait_for_title("is archived")
+  t.eq(' This pull request\'s session "Rate limits" is archived. Un-archive it to review? ',
+    vim.api.nvim_win_get_config(0).title[1][1])
+  vim.wait(50)
+  keys("n")
+  vim.wait(50)
+  t.eq(1, #calls.review_start, "no starts nothing")
+  t.ok(title_has("Code review"), "and leads back to the list")
+  keys("<CR>")
+  wait_for_title("is archived")
+  keys("y")
+  t.wait(function() return chat.active() and chat.active().id == id end, 3000, "the session did not open")
+  t.eq({ repo = "me/app", number = 41, unarchive = true }, calls.review_start[3])
+  t.eq(3, #calls.review_start)
+end
+
+function T.picking_one_asks_before_a_review_beside_a_working_session_or_in_a_new_workspace()
+  local repo = setup()
+  local id = client.call("start", { directory = repo, text = "ECHO reviewer" }).session
+  local _, calls = stub_reviews({ mine = { pull_request(41, "Add the feature") } }, function(params)
+    if not params.unarchive then return nil, "archived", { archived = true, name = "Rate limits" } end
+    if not params.fresh then return nil, "gone", { branch_gone = true } end
+    if not params.anyway then return nil, "busy", { busy = true } end
+    return { session = id }
+  end)
+  open_reviews()
+  keys("<CR>")
+  wait_for_title("is archived")
+  keys("y")
+  wait_for_title("Its branch no longer exists. Review in a new workspace instead?")
+  keys("y")
+  wait_for_title("A session in this workspace is still working. Review anyway?")
+  keys("y")
+  t.wait(function() return chat.active() and chat.active().id == id end, 3000, "the session did not open")
+  t.eq({ repo = "me/app", number = 41, unarchive = true, fresh = true, anyway = true }, calls.review_start[4],
+    "each answer is remembered")
+end
+
+function T.keys_typed_while_a_review_starts_do_not_answer_its_question()
+  setup()
+  stub_reviews({ mine = { pull_request(41, "Add the feature") } }, function()
+    vim.api.nvim_input("y")
+    return nil, "busy", { busy = true }
+  end)
+  open_reviews()
+  vim.fn.maparg("<CR>", "n", false, true).callback() -- keys() would keep what is typed out of reach
+  wait_for_title("Review anyway?")
+  t.eq(0, vim.fn.getchar(0), "what was typed is still waiting")
+end
+
+function T.a_review_that_cannot_start_says_why_and_leaves_the_list_open()
+  setup()
+  local why = "Your checkout is on main. Switch it to feature first."
+  stub_reviews({ mine = { pull_request(41, "Add the feature") } }, function() return nil, why, { wrong_branch = true } end)
+  local said = messages_said()
+  open_reviews()
+  keys("<CR>")
+  vim.wait(50)
+  t.eq({ why }, said)
+  t.ok(title_has(" Code review "), "the title no longer says that it starts")
+end
+
+function T.a_pull_request_without_a_project_only_says_so()
+  setup()
+  local pr = pull_request(88, "Move settings", { repo = "me/web" })
+  pr.project = nil
+  local _, calls = stub_reviews({ mine = { pr } })
+  local said = messages_said()
+  open_reviews()
+  keys("<CR>")
+  vim.wait(50)
+  t.eq({}, calls.review_start)
+  t.eq({ "avi has no project for me/web." }, said)
+  t.ok(title_has("Code review"), "the list stays")
+end
+
+function T.the_list_refreshes_and_opens_the_browser_without_closing()
+  setup()
+  local reply, calls = stub_reviews({ mine = { pull_request(1, "One"), pull_request(2, "Two") } })
+  local opened, open = {}, vim.ui.open
+  vim.ui.open = function(url) opened[#opened + 1] = url end
+  t.defer(function() vim.ui.open = open end)
+  open_reviews()
+  t.eq({}, calls.reviews[1], "opening it takes what is known")
+  keys("jo")
+  t.eq({ "https://github.com/me/app/pull/2" }, opened)
+  reply.groups = { mine = { pull_request(2, "Two, renamed") } }
+  keys("r")
+  t.eq({ refresh = true }, calls.reviews[#calls.reviews])
+  t.match("Two, renamed", vim.api.nvim_get_current_line())
+end
+
+function T.the_list_closes_when_the_user_goes_elsewhere()
+  setup()
+  local _, calls = stub_reviews({ mine = { pull_request(1, "One") } })
+  open_reviews()
+  local list = vim.api.nvim_get_current_win()
+  avi._palette()
+  vim.wait(50)
+  t.ok(vim.api.nvim_win_is_valid(list), "the palette on top of it leaves it open")
+  vim.cmd.stopinsert()
+  keys("<Esc>")
+  t.eq(list, vim.api.nvim_get_current_win(), "and leads back to it")
+  avi.new_session()
+  local composer = vim.api.nvim_get_current_win()
+  t.wait(function() return not vim.api.nvim_win_is_valid(list) end, 3000, "the list is still there")
+  t.eq(composer, vim.api.nvim_get_current_win(), "without taking the focus back")
+  local asked = #calls.reviews
+  avi._on_state()
+  t.eq(asked, #calls.reviews, "a closed list asks for nothing")
 end
 
 return T

@@ -231,9 +231,10 @@ start, unless you had scrolled elsewhere. The colours are the highlight groups
 
 ### Delegated work
 
-When Claude or Codex delegates work, the sidebar shows a tree under the
-session. Each agent has its own task and status. The count shows how many
-are running or failed. Press `Enter` on an agent to follow its assignment,
+When Claude or Codex delegates work, the sidebar shows a count under the
+session, with how many are running or failed. Press `Enter` on it to unfold
+the tree, where each agent has its own task and status; going to an agent
+unfolds it too. Press `Enter` on an agent to follow its assignment,
 tool calls, replies and result. The detail available depends on what the
 provider reports.
 
@@ -279,6 +280,7 @@ still belong to the main session.
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |
 | `<Leader>@`, `Ctrl-G f` | Mention a file. |
 | `<Leader>f` / `<Leader>F` / `<Leader>p` | Attach a file / remove one / paste files or a screenshot from the clipboard. In Insert mode, `Ctrl-V` pastes the same way. The terminal's own paste (`Cmd-V`) can only deliver text, so it cannot paste an image. |
+| `/login` | Sign in to the session's agent, on the computer it runs on: this one or the cloud machine. "Sign in to an agent…" in the palette (`Ctrl-P`) offers all of them. |
 | `/clear` | Start a fresh session in the same workspace. |
 
 The leader key is Space (in Normal mode).
@@ -449,7 +451,7 @@ default: until you add your own, avi creates nothing. Put one of these in
   `fly auth login`, and name an organization that you own. Joining someone
   else's organization would put your machines on their bill.
 - **Your own server**: any Linux machine you can reach with `ssh` that has
-  Neovim 0.10, Git, tmux, `gh`, and `codex` or `claude`. avi sets no spending
+  Neovim 0.10, Git, tmux, `gh`, and `codex`, `claude` or `agy`. avi sets no spending
   limit there. Avoid Neovim 0.11.6, which crashes.
 
 Then press `C` on a project with a GitHub `origin`. The first time, a floating
@@ -458,13 +460,16 @@ from GitHub, so push what you want to see there. Git-ignored files such as `.env
 are not copied. To the agents it is an ordinary computer: all sessions of the
 project share it, with its sign-ins.
 
-**Signing in.** Agents use your ChatGPT or Claude subscription, not an API key.
-You sign in to the unmodified `codex`, `claude` and `gh` on each machine once;
-avi never sees, stores or copies a login. If ChatGPT refuses the one-time code, turn
-on device code login in ChatGPT's security settings. avi removes API keys from the
-environment there, and does not open a machine whose agent is signed in with
-one. `gh` gives the machine access to your GitHub; at its prompt you can paste
-a token limited to one repository instead.
+**Signing in.** Agents use your ChatGPT, Claude or Google subscription, not an
+API key. You sign in to the unmodified `codex`, `claude`, `agy` and `gh` on each
+machine once, and need only one of the agents. To add one later, send `/login`
+in a session of that agent, or run `avi cloud` again. avi never sees, stores or
+copies a login. If ChatGPT refuses the one-time code, turn on device code login
+in ChatGPT's security settings. avi removes API keys from the environment there,
+and does not open a machine whose agent is signed in with one. For Gemini choose
+your Google account: `agy` also offers to bill a Google Cloud project, which avi
+cannot tell apart. `gh` gives the machine access to your GitHub; at its prompt
+you can paste a token limited to one repository instead.
 
 **What it costs.** A Sprite costs about $0.17 an hour when fully busy, and about
 $0.20 a month asleep. A connection keeps it awake, so avi connects when you use
@@ -486,7 +491,7 @@ not counted, so set a spend alert in Fly's billing page too.
 | Command | |
 | --- | --- |
 | `avi cloud` | Set up the project's machine, as the first `C` does. |
-| `avi cloud login [codex\|claude\|github]` | Sign in, or sign in again. |
+| `avi cloud login [codex\|claude\|gemini\|github]` | Sign in, or sign in again. |
 | `avi cloud ls` | Machines, their limits and what they spent this month. |
 | `avi cloud limit 20` | Change this machine's monthly limit, within the cap. |
 | `avi cloud rm` | Delete the machine, after listing work that is not on GitHub. |
