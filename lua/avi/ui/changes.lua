@@ -263,7 +263,7 @@ local function ask_agent(prompt)
   for _, view in pairs(views) do close(view) end
 end
 
--- Open the selected file in the editor: at the diff line under the cursor, or
+-- Open the selected file in the IDE: at the diff line under the cursor, or
 -- from the tree at the first change.
 local function edit(view)
   local row = 1
@@ -282,7 +282,7 @@ local function edit(view)
   local full = workspace_of(view).dir .. "/" .. path
   if not vim.uv.fs_stat(full) then return vim.notify(path .. " no longer exists.") end
   close(view)
-  actions.edit(full, line)
+  actions.edit(full, line, workspace_of(view).dir)
 end
 
 local function commit(view)

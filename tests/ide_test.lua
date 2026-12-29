@@ -351,13 +351,18 @@ end
 
 -- Switching ---------------------------------------------------------------------
 
--- Press the key and wait until the other side is on screen without its cover.
-local function to_ide(ui, directory)
-  ui.keys("Space", ";")
+-- Wait until the IDE is on screen without its cover.
+local function ide_shown(ui, directory)
   t.wait(function() return ui.on() == "ide" end, 5000, "the IDE never took the screen\n" .. ui.screen())
   local server = ui.ide(directory or ui.repo)
   t.wait(function() return not server.lua("return AviIde.dither.covered()") end, 3000, "the IDE stayed covered")
   return server
+end
+
+-- Press the key and wait until the other side is on screen without its cover.
+local function to_ide(ui, directory)
+  ui.keys("Space", ";")
+  return ide_shown(ui, directory)
 end
 
 local function to_avi(ui)
@@ -902,6 +907,223 @@ function T.a_bare_autocmd_in_the_configuration_does_not_remove_the_way_back()
   to_ide(ui)
   clean(ui)
   t.ok(not server.lua("return vim.fn.execute('messages')"):find("Error", 1, true))
+end
+
+-- Opening files -------------------------------------------------------------------
+
+local function app_repo() return t.repo({ ["src/app.lua"] = "one\ntwo\nthree\n" }) end
+
+-- The file and line the IDE's cursor is in.
+local function place(server) return server.lua("return { vim.api.nvim_buf_get_name(0), vim.fn.line('.') }") end
+
+-- Open a file as avi's panes do.
+local function edit_from_avi(ui, file, line)
+  ui.lua("local file, line, directory = ...; vim.schedule(function() require('avi').edit(file, line, directory) end)",
+    file, line, ui.repo)
+  return ide_shown(ui)
+end
+
+local function not_in_avi(ui, file)
+  t.eq(-1, ui.lua("return vim.fn.bufnr(...)", "^" .. file .. "$"), "avi opened the file itself")
+end
+
+-- Type a query into the Ctrl-F pane and wait until it found one thing.
+local function find(ui, query, found)
+  ui.keys("C-f")
+  t.wait(function() return ui.screen():find("Find a file", 1, true) end, 3000, "no pane\n" .. ui.screen())
+  ui.keys(query)
+  t.wait(function() return ui.screen():find(found, 1, true) end, 3000, "not found\n" .. ui.screen())
+end
+
+-- A workspace with a change on line 2 of src/app.lua, in its Changes pane.
+local function open_changes(ui)
+  local one = workspace(ui)
+  t.write(one.dir .. "/src/app.lua", "one\nchanged\nthree\n")
+  point_at(ui, one.id)
+  ui.keys("d")
+  t.wait(function() return ui.screen():find("changed", 1, true) end, 3000, "no diff\n" .. ui.screen())
+  return one
+end
+
+function T.a_file_chosen_in_the_changes_pane_opens_in_the_ide_at_that_line()
+  local ui = helpers.avi({ repo = app_repo() })
+  local one = open_changes(ui)
+  local file = one.dir .. "/src/app.lua"
+  ui.keys("Tab")
+  t.ok(ui.lua([[
+    local view = require("avi.ui.changes")._views[...]
+    vim.wait(1000, function() return vim.api.nvim_get_current_win() == view.diff_window end)
+    for row = 1, vim.api.nvim_buf_line_count(view.diff_buffer) do
+      local text = vim.api.nvim_buf_get_lines(view.diff_buffer, row - 1, row, false)[1]
+      if text:find("changed", 1, true) then
+        vim.api.nvim_win_set_cursor(view.diff_window, { row, 0 })
+        return true
+      end
+    end
+  ]], one.id), "the changed line is not in the diff")
+  ui.keys("Enter")
+  local server = ide_shown(ui, one.dir)
+  t.eq({ file, 2 }, place(server))
+  t.eq(one.dir, server.lua("return vim.uv.cwd()"))
+  not_in_avi(ui, file)
+
+  -- And with e, from the tree, at the first change.
+  server.lua("vim.cmd.edit('README.md')")
+  to_avi(ui)
+  t.eq("", ui.lua("return vim.api.nvim_win_get_config(0).relative"), "the pane is closed")
+  point_at(ui, one.id)
+  ui.keys("d")
+  t.wait(function() return ui.screen():find("changed", 1, true) end, 3000, "no diff\n" .. ui.screen())
+  ui.keys("e")
+  t.eq({ file, 2 }, place(ide_shown(ui, one.dir)))
+end
+
+function T.a_changed_file_that_is_gone_is_not_opened()
+  local ui = helpers.avi({ repo = app_repo() })
+  local one = open_changes(ui)
+  local said = listen(ui)
+  os.remove(one.dir .. "/src/app.lua")
+  ui.keys("e")
+  t.wait(function() return said() == "src/app.lua no longer exists." end, 3000, "it said nothing")
+  t.ok(not vim.wait(1000, function() return ui.on() ~= "avi" end), "avi stays on screen")
+end
+
+function T.a_file_found_with_ctrl_f_opens_in_the_ide()
+  local ui = helpers.avi({ repo = app_repo() })
+  find(ui, "app", " 1 file ")
+  ui.keys("Enter")
+  local file = ui.repo .. "/src/app.lua"
+  t.eq({ file, 1 }, place(ide_shown(ui)))
+  not_in_avi(ui, file)
+end
+
+function T.a_file_opens_in_an_ide_that_is_already_running()
+  local ui = helpers.avi({ repo = app_repo() })
+  local process = to_ide(ui).lua("return vim.fn.getpid()")
+  to_avi(ui)
+  find(ui, "three", "No matches")
+  ui.keys("Tab")
+  t.wait(function() return ui.screen():find("src/app.lua:3", 1, true) end, 3000, "not found\n" .. ui.screen())
+  ui.keys("Enter")
+  local server = ide_shown(ui)
+  t.eq({ ui.repo .. "/src/app.lua", 3 }, place(server))
+  t.eq(process, server.lua("return vim.fn.getpid()"), "the same IDE")
+end
+
+function T.a_file_found_in_a_workspace_opens_in_the_ide_of_that_workspace()
+  local ui = helpers.avi({ repo = app_repo() })
+  local one = workspace(ui)
+  point_at(ui, one.id)
+  find(ui, "app", " 1 file ")
+  ui.keys("Enter")
+  t.eq({ one.dir .. "/src/app.lua", 1 }, place(ide_shown(ui, one.dir)))
+end
+
+-- There is no switching from a popup, and Ctrl-F returns to the one it was opened over.
+function T.a_file_found_from_the_changes_pane_opens_too()
+  local ui = helpers.avi({ repo = app_repo() })
+  local one = open_changes(ui)
+  find(ui, "README", " 1 file ")
+  ui.keys("Enter")
+  t.eq({ one.dir .. "/README.md", 1 }, place(ide_shown(ui, one.dir)))
+end
+
+function T.the_configuration_opens_from_the_welcome_screen()
+  local ui = helpers.avi()
+  ui.keys("c")
+  t.eq({ vim.env.AVI_CONFIG, 1 }, place(ide_shown(ui)))
+  not_in_avi(ui, vim.env.AVI_CONFIG)
+end
+
+function T.awkward_file_names_open_exactly()
+  for _, name in ipairs({ "it's a #1 file%.txt", [["%" # $HOME `x` [a]* \n|.txt]] }) do
+    local ui = helpers.avi({ repo = t.repo({ [name] = "one\ntwo\nthree\n" }) })
+    local file = ui.repo .. "/" .. name
+    local server = edit_from_avi(ui, file, 3)
+    t.eq({ file, 3 }, place(server), "when it starts")
+    t.eq("three", server.lua("return vim.fn.getline('.')"))
+    server.lua("vim.cmd('edit README.md | bwipeout #')")
+    to_avi(ui)
+    edit_from_avi(ui, file, 3)
+    t.eq({ file, 3 }, place(server), "when it was running")
+    t.eq("three", server.lua("return vim.fn.getline('.')"))
+  end
+end
+
+function T.a_file_opens_in_a_window_for_files()
+  local ui = helpers.avi({ repo = app_repo() })
+  local file = ui.repo .. "/src/app.lua"
+  local server = to_ide(ui)
+  server.lua([[
+    -- A window with nothing but its own buffer in it, which has the cursor.
+    function _G.panel(fixed, float)
+      local buffer = vim.api.nvim_create_buf(false, true)
+      if fixed then vim.bo[buffer].buftype = "" end
+      _G.window = vim.api.nvim_open_win(buffer, true,
+        float and { relative = "editor", row = 1, col = 1, width = 20, height = 3 } or { split = "left", win = -1 })
+      _G.buffer = buffer
+      vim.wo[_G.window].winfixbuf = fixed
+    end
+    vim.cmd.edit("README.md")
+    _G.editor = vim.api.nvim_get_current_win()
+  ]])
+  local function opens(where, panel)
+    server.lua(panel)
+    to_avi(ui)
+    edit_from_avi(ui, file, 2)
+    t.eq({ file, 2 }, place(server), where)
+    t.eq("", server.lua("return vim.api.nvim_win_get_config(0).relative"), where)
+    t.eq(false, server.lua("return vim.wo.winfixbuf"), where)
+    t.eq(true, server.lua("return vim.api.nvim_win_get_buf(_G.window) == _G.buffer"), where .. ": the panel changed")
+  end
+  local function in_the_editor(where, panel)
+    opens(where, panel)
+    t.eq(true, server.lua("return vim.api.nvim_get_current_win() == _G.editor"), where)
+    server.lua("vim.api.nvim_win_close(_G.window, true); vim.cmd.edit('README.md')")
+  end
+  in_the_editor("from a window fixed to its buffer", "_G.panel(true)")
+  in_the_editor("from a sidebar", "_G.panel(false)")
+  in_the_editor("from a floating window", "vim.cmd.edit('README.md'); _G.panel(false, true)")
+  in_the_editor("from a floating window with a file", [[
+    _G.panel(false, true)
+    vim.cmd.edit("README.md")
+    _G.buffer = vim.api.nvim_get_current_buf()
+  ]])
+  opens("with only a sidebar", "_G.panel(false); vim.cmd.only()")
+  t.eq(2, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
+  opens("with only a fixed window and a floating one", "_G.panel(true); vim.cmd.only(); _G.panel(false, true)")
+  t.eq(3, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
+end
+
+-- A plugin's error, or a swap file of a Neovim that crashed: the file opens, and
+-- the switch must not fail with "is not answering".
+function T.an_error_while_the_file_opens_is_shown_in_the_ide()
+  local ui = helpers.avi({ repo = app_repo() })
+  local server = to_ide(ui)
+  server.lua([[vim.api.nvim_create_autocmd("BufReadPost", { callback = function() error("broken plugin") end })]])
+  local said = listen(server)
+  to_avi(ui)
+  edit_from_avi(ui, ui.repo .. "/src/app.lua", 2)
+  t.eq({ ui.repo .. "/src/app.lua", 2 }, place(server))
+  t.wait(function() return said():find("broken plugin", 1, true) end, 3000, "it said nothing")
+end
+
+-- What a crashed Neovim leaves behind. The question about it needs a screen.
+function T.a_file_with_a_swap_file_opens_in_a_running_ide()
+  local swap = t.tmp()
+  local ui = helpers.avi({ repo = app_repo(), config = "vim.g.mapleader = ' '\nvim.o.directory = '" .. swap .. "'" })
+  local file = ui.repo .. "/src/app.lua"
+  vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "--cmd", "set directory=" .. swap, file,
+    "-c", "call setline(1, 'lost')", "-c", "preserve", "-c", "lua vim.uv.kill(vim.fn.getpid(), 'sigkill')" },
+    { env = ide.env(), clear_env = true }):wait()
+  t.ok(vim.uv.fs_stat(swap .. "/app.lua.swp"), "no swap file")
+  local server = to_ide(ui)
+  to_avi(ui)
+  edit_from_avi(ui, file, 2)
+  t.eq({ file, 2 }, place(server))
+  t.wait(function() return ui.screen():find("E325: ATTENTION", 1, true) end, 3000, "it said nothing\n" .. ui.screen())
+  t.eq("n", server.lua("return vim.api.nvim_get_mode().mode"))
+  to_avi(ui)
 end
 
 -- Leaving -------------------------------------------------------------------------

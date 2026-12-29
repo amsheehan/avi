@@ -36,6 +36,40 @@ local function uncover()
   if dither.covered() then dither.uncover() end
 end
 
+-- A window to show a file in: the current one or else another of this tab page.
+-- Not one that floats, is fixed to its buffer or shows no file, as a file tree.
+local function file_window()
+  local windows = vim.api.nvim_tabpage_list_wins(0)
+  table.insert(windows, 1, vim.api.nvim_get_current_win())
+  for _, window in ipairs(windows) do
+    if vim.api.nvim_win_get_config(window).relative == "" and not vim.wo[window].winfixbuf
+        and vim.bo[vim.api.nvim_win_get_buf(window)].buftype == "" then
+      return window
+    end
+  end
+end
+
+local function open_file(path, line)
+  local buffer = vim.fn.bufadd(path)
+  vim.bo[buffer].buflisted = true
+  local ok, err = pcall(function()
+    local window = file_window()
+    if not window then return vim.cmd("botright vertical sbuffer " .. buffer) end
+    vim.api.nvim_set_current_win(window)
+    -- Not :edit, which refuses a file that is already open with unsaved edits;
+    -- and :hide, as the file being left may have some too.
+    vim.cmd("hide buffer " .. buffer)
+  end)
+  if vim.api.nvim_get_current_buf() ~= buffer then error(err) end
+  vim.api.nvim_win_set_cursor(0, { math.min(line or 1, vim.api.nvim_buf_line_count(0)), 0 })
+  if ok then return end
+  -- The file is open all the same: a plugin failed, or there is a swap file from
+  -- a crash. Say so once somebody can see it.
+  vim.api.nvim_create_autocmd("UIEnter", { once = true, callback = vim.schedule_wrap(function()
+    vim.notify(err:match("E%d+: [^\n]*") or err, vim.log.levels.ERROR)
+  end) })
+end
+
 -- avi is about to show this IDE again. Returns "ok", or "shown" when it is on
 -- another avi's screen: it has one way back, which the new one would take over.
 function AviIde.arrive(json)
@@ -44,14 +78,7 @@ function AviIde.arrive(json)
   vim.env.AVI_IDE_STATE = json
   unseen.watch(AviIde.state.tui, screen_lost)
   dither.enabled = AviIde.state.animations
-  if AviIde.state.file then
-    -- Not :edit, which refuses a file that is already open with unsaved edits;
-    -- and :hide, as the file being left may have some too.
-    local buffer = vim.fn.bufadd(AviIde.state.file)
-    vim.bo[buffer].buflisted = true
-    vim.cmd("hide buffer " .. buffer)
-    vim.api.nvim_win_set_cursor(0, { math.min(AviIde.state.line or 1, vim.api.nvim_buf_line_count(0)), 0 })
-  end
+  if AviIde.state.file then open_file(AviIde.state.file, AviIde.state.line) end
   -- Without animations nothing would remove the cover it was left with.
   if dither.enabled then dither.solid() else dither.close() end
   return "ok"

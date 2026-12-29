@@ -39,8 +39,9 @@ From a source checkout run `./avi`. `./avi test` runs the test suite.
 
 avi opens on a welcome screen with single-key shortcuts: `n` new session,
 `N` new project, `p` pick a project to start a session in, `r` recent
-sessions, `f` find a file, `t` find text, `c` edit the configuration file,
-`?` keys and `q` quit. `Ctrl-]` goes to the sidebar from anywhere.
+sessions, `f` find a file, `t` find text, `c` edit the configuration file in
+the [IDE](#ide-mode), `?` keys and `q` quit. `Ctrl-]` goes to the sidebar from
+anywhere.
 
 ## How it works
 
@@ -261,8 +262,8 @@ tree changes the diff. Going to another pane closes it.
 | `j` / `k` | In the tree: next / previous file. |
 | `]f` / `[f` | Next / previous file, from either side. |
 | `Tab` | Switch between the tree and the diff. |
-| `Enter` | In the tree: go to the diff. On a diff line: open the file there. |
-| `e` | Open the file, from either side. |
+| `Enter` | In the tree: go to the diff. On a diff line: open the file there, in the [IDE](#ide-mode). |
+| `e` | Open the file in the IDE, from either side. |
 | `Ctrl-D` / `Ctrl-U` | Scroll the diff, from either side. |
 | `t` | Switch between unified and side by side. Side by side cuts long lines. |
 | `b` | Switch between all changes since the base and uncommitted changes only. |
@@ -293,12 +294,13 @@ you type a capital letter. Files ignored by Git are left out of both.
 | --- | --- |
 | `Ctrl-N` / `Ctrl-P`, arrows | Move through the results. |
 | `Ctrl-D` / `Ctrl-U` | Scroll the preview. |
-| `Enter` | Open the file, at the matching line, in the main window. |
+| `Enter` | Open the file, at the matching line, in the [IDE](#ide-mode). |
 | `Tab` | Switch between files and text. |
 | `Esc` | Close. |
 
 With no workspace selected the pane looks at the repository itself. Files
-open as normal Neovim buffers, so you can edit alongside the agent.
+open in your own Neovim, the IDE of the workspace, so you can edit alongside
+the agent.
 
 ## IDE mode
 

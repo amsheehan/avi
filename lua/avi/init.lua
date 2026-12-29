@@ -937,18 +937,17 @@ function M.explore(mode)
   local directory = workspace and workspace.dir or current_repository()
   return explore.open({
     dir = directory, name = workspace and (workspace.name or workspace.id) or vim.fn.fnamemodify(directory, ":t"),
-    mode = mode, on_open = M.edit,
+    mode = mode, on_open = function(path, line) M.edit(path, line, workspace and workspace.dir) end,
   })
 end
 
--- Edit a workspace file in the main window. Ctrl-] returns to the sidebar.
-function M.edit(path, line)
-  if not valid(main) then return end
-  vim.api.nvim_set_current_win(main)
-  vim.cmd.edit(vim.fn.fnameescape(path))
-  pcall(vim.api.nvim_win_set_cursor, main, { line or 1, 0 })
-  vim.wo[main].winbar = "  " .. vim.fn.fnamemodify(path, ":~"):gsub("%%", "%%%%") .. "  ·  Ctrl-] sidebar"
-  vim.wo[main].number = true
+-- Open a file in the IDE of a directory or, with none, in that of what the user
+-- is pointing at.
+function M.edit(path, line, directory)
+  -- Ctrl-F can be used over another popup, such as Changes. Leaving that closes
+  -- it, and M.ide does nothing in one.
+  if valid(main) and vim.api.nvim_win_get_config(0).relative ~= "" then vim.api.nvim_set_current_win(main) end
+  M.ide({ directory = directory, file = path, line = line })
 end
 
 -- State changes -----------------------------------------------------------------
