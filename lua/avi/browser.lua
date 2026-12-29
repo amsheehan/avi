@@ -1,0 +1,58 @@
+-- The shared browser: one kittybrowser (`kb`) per workspace, which the user
+-- sees in a Ghostty window of its own and the agent drives with `kb ctl`.
+local util = require("avi.util")
+local M = {}
+
+local function kb() return vim.env.AVI_KB or "kb" end
+
+function M.available() return vim.fn.executable(kb()) == 1 end
+
+-- kb takes a lowercase letter, then up to 31 of a-z, 0-9, - and _.
+function M.name(workspace_id)
+  return ("avi-" .. workspace_id:lower():gsub("[^a-z0-9_-]", "-")):sub(1, 32)
+end
+
+-- Opens a Ghostty window that runs the browser. kb is given by its full path:
+-- the window does not have Homebrew on its PATH.
+function M.window_command(name, url)
+  local command = { vim.env.AVI_OPEN or "open", "-na", "Ghostty", "--args", "-e", vim.fn.exepath(kb()), "--name", name }
+  if url and url:match("^https?://") then command[#command + 1] = url end
+  return command
+end
+
+local function running(name)
+  return util.exec({ kb(), "ctl", "-i", name, "status" }).ok
+end
+
+-- Returns true, or false and what to tell the user.
+function M.open(name, url)
+  if not M.available() then
+    return false, "The shared browser needs kittybrowser. Install it with: brew install graiz/tap/kittybrowser"
+  end
+  if running(name) then return false, "The shared browser is already open." end
+  local result = util.exec(M.window_command(name, url))
+  if not result.ok then return false, "Could not open a Ghostty window: " .. vim.trim(result.stderr) end
+  return true
+end
+
+-- What a session is told, as part of its standing instructions.
+function M.instructions(name)
+  return ("A shared browser: you and the user can look at the same web page. It is kittybrowser, and this workspace's is named %s. "
+    .. "The user sees it in a window of its own; you drive it from the shell with `kb ctl -i %s <command>`: `open <url>`, `text`, "
+    .. "`find <text>`, `click <selector>`, `type <selector> <text>`, `screenshot --out <file>`, `console`. `kb ctl --help` lists the rest. "
+    .. "If it is not running, open its window with: `%s <url>`. "
+    .. "Use it when the user refers to a page you should both see, or to show them one; it is not for reading the web in general.")
+    :format(name, name, table.concat(M.window_command(name), " "))
+end
+
+-- A workspace is gone for good: stop its browser and remove its logins, so
+-- that a later workspace with the same name starts signed out.
+function M.forget(name)
+  local profile = vim.env.HOME .. "/.kittybrowser/profiles/" .. name
+  if not vim.uv.fs_stat(profile) then return end
+  local function remove() vim.fn.delete(profile, "rf") end
+  if not M.available() then return remove() end
+  util.exec({ kb(), "ctl", "-i", name, "quit" }, {}, vim.schedule_wrap(remove))
+end
+
+return M

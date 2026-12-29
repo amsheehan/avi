@@ -8,6 +8,8 @@ function M.reset()
   vim.env.AVI_STATE_DIR = dir .. "/state"
   vim.env.AVI_CONFIG = dir .. "/config.json"
   vim.env.AVI_WORKTREES_DIR = nil
+  -- No test sees a kittybrowser unless it points these at the stand-ins.
+  vim.env.AVI_KB, vim.env.AVI_OPEN = "/nonexistent/kb", nil
 end
 
 function M.defer(fn) table.insert(cleanups, 1, fn) end

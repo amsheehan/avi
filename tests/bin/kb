@@ -1,0 +1,9 @@
+#!/bin/sh
+# A stand-in for kb: logs its arguments; a browser NAME runs while
+# $FAKE_KB_DIR/running-NAME exists.
+printf '%s\n' "$*" >> "$FAKE_KB_DIR/kb.log"
+[ "$1" = ctl ] && [ "$2" = -i ] || exit 0
+case "$4" in
+  status) [ -e "$FAKE_KB_DIR/running-$3" ] ;;
+  quit) rm -f "$FAKE_KB_DIR/running-$3" ;;
+esac
