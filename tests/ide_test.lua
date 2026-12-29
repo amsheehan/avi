@@ -764,10 +764,12 @@ end
 
 -- An agent changed a file that has unsaved edits in the IDE, which was hidden.
 -- `watched`: whether Neovim's own watcher notices that before the switch back.
-local function warns(watched, come_back)
-  local ui = helpers.avi()
+-- `config`: the IDE's; `more`: run in the IDE once it has the edits.
+local function warns(watched, come_back, config, more)
+  local ui = helpers.avi({ config = config })
   local server = to_ide(ui)
   server.lua("vim.cmd.edit('README.md'); vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'mine' })")
+  if more then server.lua(more) end
   to_avi(ui)
   if not watched then server.lua("vim.o.autoread = false") end
   for _, text in ipairs({ "agent was here\n", "agent was here again\n" }) do
@@ -797,12 +799,18 @@ end
 
 function T.a_conflict_noticed_while_hidden_is_shown_on_arrival() warns(true, to_ide) end
 function T.a_conflict_noticed_on_arrival_is_shown() warns(false, to_ide) end
-function T.a_conflict_in_the_file_that_opens_is_shown()
-  warns(false, function(ui)
-    ui.lua("local file = ...; vim.schedule(function() require('avi').edit(file, 1, vim.fs.dirname(file)) end)",
-      ui.repo .. "/README.md")
-    ide_shown(ui)
-  end)
+local function by_opening_it(ui)
+  ui.lua("local file = ...; vim.schedule(function() require('avi').edit(file, 1, vim.fs.dirname(file)) end)",
+    ui.repo .. "/README.md")
+  ide_shown(ui)
+end
+function T.a_conflict_in_the_file_that_opens_is_shown() warns(false, by_opening_it) end
+-- Neovim looks at the file as soon as a window shows it again.
+function T.a_conflict_in_a_file_without_a_window_that_opens_is_shown()
+  warns(false, by_opening_it, nil, "vim.cmd('hide enew')")
+end
+function T.an_autocommand_for_other_files_does_not_stop_the_warning()
+  warns(false, to_ide, "vim.g.mapleader = ' '\nvim.cmd('au FileChangedShell *.foo let v:fcs_choice = \"reload\"')")
 end
 
 -- With an autocommand for it, that decides instead of avi.
@@ -817,6 +825,32 @@ function T.the_users_own_answer_to_a_conflict_counts()
   to_ide(ui)
   t.wait(function() return server.lua("return vim.fn.getline(1)") == "agent was here" end, 3000, "not reloaded")
   t.ok(not server.lua("return vim.fn.execute('messages')"):find("W12", 1, true))
+end
+
+-- One that sets no choice has decided too: to do nothing.
+function T.the_users_own_silence_about_a_conflict_counts()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  for _, pattern in ipairs({ "*.md", "docs/*.md", ui.repo .. "/docs/*", "*.{txt,md}", "<buffer>" }) do
+    t.write(ui.repo .. "/docs/a.md", "hello\n")
+    server.lua([[
+      vim.cmd("edit! docs/a.md")
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "mine" })
+      _G.asked = 0
+      vim.api.nvim_create_autocmd("FileChangedShell", { group = vim.api.nvim_create_augroup("User", {}),
+        pattern = ..., callback = function() _G.asked = _G.asked + 1 end })
+    ]], pattern)
+    to_avi(ui)
+    server.lua("vim.o.autoread = false")
+    t.write(ui.repo .. "/docs/a.md", "agent was here\n")
+    vim.wait(300)
+    server.lua("vim.o.autoread = true")
+    to_ide(ui)
+    t.wait(function() return server.lua("return _G.asked") == 1 end, 3000, pattern .. ": it was not asked")
+    vim.wait(100)
+    t.ok(not server.lua("return vim.fn.execute('messages')"):find("W12", 1, true), pattern .. ": avi warned")
+    t.eq({ "mine", "n" }, server.lua("return { vim.fn.getline(1), vim.api.nvim_get_mode().mode }"), pattern)
+  end
 end
 
 function T.ctrl_g_semicolon_switches_from_the_composers_insert_mode()
@@ -1412,11 +1446,14 @@ function T.neovims_question_about_a_swap_file_can_be_answered()
     { env = ide.env(), clear_env = true }):wait()
   t.ok(vim.uv.fs_stat(swap .. "/app.lua.swp"), "no swap file")
   local server = to_ide(ui)
-  local function asks(where)
+  local function question(where, answer)
     to_avi(ui)
     edit_from_avi(ui, file, 2)
     t.wait(function() return ui.screen():find("(E)dit anyway", 1, true) end, 3000, where .. ": no question\n" .. ui.screen())
-    ui.keys("e")
+    ui.keys(answer)
+  end
+  local function asks(where)
+    question(where, "e")
     opens_at(server, file, 2)
     t.eq("n", server.lua("return vim.api.nvim_get_mode().mode"), where)
     clean(ui)
@@ -1425,6 +1462,22 @@ function T.neovims_question_about_a_swap_file_can_be_answered()
   server.lua("vim.cmd('%bwipeout | setlocal buftype=nofile | vnew | setlocal buftype=nofile')")
   asks("in a split")
   t.eq(3, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
+  -- When the file is not to be opened, nothing is left of the split.
+  for _, answer in ipairs({ "a", "q" }) do
+    server.lua("vim.cmd('%bwipeout! | setlocal buftype=nofile | vnew | setlocal buftype=nofile | wincmd p')")
+    local function windows()
+      return server.lua([[
+        local unnamed = vim.tbl_filter(function(buffer) return vim.api.nvim_buf_get_name(buffer) == "" end, vim.api.nvim_list_bufs())
+        return { vim.api.nvim_tabpage_list_wins(0), vim.api.nvim_get_current_win(), #unnamed }
+      ]])
+    end
+    local before = windows()
+    question("answer " .. answer, answer)
+    t.wait(function() return server.lua("return vim.api.nvim_get_mode().mode") == "n" end, 3000,
+      answer .. ": it still waits\n" .. ui.screen())
+    vim.wait(100)
+    t.eq(before, windows(), answer)
+  end
   to_avi(ui)
 end
 

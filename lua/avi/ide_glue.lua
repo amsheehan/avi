@@ -53,17 +53,33 @@ local function warn()
   conflicts = {}
 end
 
+-- Whether an autocommand is for this buffer, by Neovim's rules for patterns.
+local function applies(autocommand, buffer)
+  if autocommand.buflocal then return autocommand.buffer == buffer end
+  local path = vim.api.nvim_buf_get_name(buffer)
+  local names = { vim.fs.basename(path) }
+  if autocommand.pattern:find("/", 1, true) then names = { path, vim.fn.fnamemodify(path, ":.") } end
+  local pattern = (vim.o.fileignorecase and "\\c" or "\\C") .. vim.fn.glob2regpat(autocommand.pattern)
+  return vim.iter(names):any(function(name) return vim.fn.match(name, pattern) >= 0 end)
+end
+
+-- pcall for what can make Neovim look whether files changed on disk: it notes a
+-- conflict instead of asking.
+local function note_conflicts(run)
+  local users = vim.api.nvim_get_autocmds({ event = "FileChangedShell" })
+  local answer = vim.api.nvim_create_autocmd("FileChangedShell", { callback = function(args)
+    -- The user's own autocommand for this file decides instead.
+    if vim.iter(users):any(function(one) return applies(one, args.buf) end) then return end
+    if vim.v.fcs_reason == "conflict" then conflicts[args.buf] = true else vim.v.fcs_choice = "ask" end
+  end })
+  local ok, err = pcall(run)
+  vim.api.nvim_del_autocmd(answer)
+  return ok, err
+end
+
 -- Read files again that changed on disk: a buffer's, or those in all windows.
 local function check(buffer)
-  local answer
-  -- The user's own autocommand for this decides instead.
-  if #vim.api.nvim_get_autocmds({ event = "FileChangedShell" }) == 0 then
-    answer = vim.api.nvim_create_autocmd("FileChangedShell", { callback = function(args)
-      if vim.v.fcs_reason == "conflict" then conflicts[args.buf] = true else vim.v.fcs_choice = "ask" end
-    end })
-  end
-  vim.cmd("silent! checktime " .. (buffer or ""))
-  if answer then vim.api.nvim_del_autocmd(answer) end
+  note_conflicts(function() vim.cmd("silent! checktime " .. (buffer or "")) end)
 end
 
 local function uncover()
@@ -93,7 +109,9 @@ end
 local function open_file(path, line)
   local buffer = vim.fn.bufadd(path)
   vim.bo[buffer].buflisted = true
-  local ok, err = pcall(function()
+  local split
+  -- Neovim looks at the file when a window shows it again.
+  local ok, err = note_conflicts(function()
     local window = file_window(buffer)
     if window then
       vim.api.nvim_set_current_win(window)
@@ -102,7 +120,7 @@ local function open_file(path, line)
       -- file at once, as Neovim would fail instead of asking about a swap file.
       local empty = vim.api.nvim_create_buf(false, true)
       vim.bo[empty].bufhidden = "wipe"
-      vim.api.nvim_open_win(empty, true, { split = "right", win = -1 })
+      split = vim.api.nvim_open_win(empty, true, { split = "right", win = -1 })
     end
     -- Not :edit, which refuses a file that is already open with unsaved edits;
     -- and :hide, as the file being left may have some too.
@@ -113,6 +131,13 @@ local function open_file(path, line)
   if vim.api.nvim_get_current_buf() == buffer then
     check(buffer) -- or the line may not be there yet
     vim.api.nvim_win_set_cursor(0, { math.min(line or 1, vim.api.nvim_buf_line_count(0)), 0 })
+  elseif split and vim.api.nvim_win_is_valid(split) then
+    -- The user answered Quit or Abort: Neovim put a new empty buffer there.
+    local left = vim.api.nvim_win_get_buf(split)
+    if vim.api.nvim_buf_get_name(left) == "" and not vim.bo[left].modified then
+      vim.bo[left].bufhidden = "wipe"
+      vim.api.nvim_win_close(split, true)
+    end
   end
   if ok then return end
   vim.schedule(function() vim.notify(err:match("E%d+: [^\n]*") or err, vim.log.levels.ERROR) end)
