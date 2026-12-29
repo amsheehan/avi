@@ -26,6 +26,28 @@ local function socket_path()
   return directory .. "/" .. vim.fn.sha256(util.state_dir()):sub(1, 24) .. ".sock"
 end
 
+local function alive(pid) return pid ~= nil and vim.uv.kill(pid, 0) == 0 end
+
+-- Only one client at a time may start or replace the background process. Two
+-- of them would work on the same sessions, and the first to end would delete
+-- the socket of the other.
+local function lock(path)
+  local mine
+  vim.wait(20000, function()
+    mine = vim.uv.fs_open(path .. ".lock", "wx", 384)
+    if mine then return true end
+    local holder = tonumber(util.read_file(path .. ".lock") or "")
+    local stat = vim.uv.fs_stat(path .. ".lock")
+    -- Left behind by a client that was killed.
+    if holder and not alive(holder) or not holder and stat and os.time() - stat.mtime.sec > 5 then os.remove(path .. ".lock") end
+    return false
+  end, 20)
+  if not mine then return false end
+  vim.uv.fs_write(mine, tostring(vim.fn.getpid()))
+  vim.uv.fs_close(mine)
+  return true
+end
+
 local function launch(path)
   os.remove(path)
   local script = "vim.opt.runtimepath:prepend(vim.env.AVI_ROOT); require('avi.daemon').run()"
@@ -83,13 +105,13 @@ local function connect_channel(path)
   return false
 end
 
--- Connect, starting the daemon when none is running. A daemon left over from
--- older avi code is replaced as soon as it has no work in flight.
-function M.connect()
-  if in_process then return true end
-  local path, err = socket_path()
-  if not path then return false, err end
-  if not connect_channel(path) then
+local function connect(path)
+  local found = connect_channel(path)
+  -- One that runs without its socket puts it back within a second.
+  if not found and alive(tonumber(util.read_file(path .. ".pid") or "")) then
+    found = vim.wait(3000, function() return connect_channel(path) end, 50)
+  end
+  if not found then
     if not launch(path) then return false, "Could not start the avi background process." end
     if not vim.wait(5000, function() return connect_channel(path) end, 50) then
       return false, "The avi background process did not start. See " .. util.state_dir() .. "/daemon.log"
@@ -112,6 +134,19 @@ function M.connect()
     end
   end
   return true
+end
+
+-- Connect, starting the daemon when none is running. A daemon left over from
+-- older avi code is replaced as soon as it has no work in flight.
+function M.connect()
+  if in_process then return true end
+  local path, err = socket_path()
+  if not path then return false, err end
+  if not lock(path) then return false, "Another avi is still starting the background process." end
+  local ok, connected, why = pcall(connect, path)
+  os.remove(path .. ".lock")
+  if not ok then return false, tostring(connected) end
+  return connected, why
 end
 
 local function apply_transcript(id, update)

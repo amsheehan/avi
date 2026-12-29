@@ -1403,12 +1403,19 @@ end
 function M.run()
   -- The code this process loaded; a UI started from newer files replaces it.
   running_version = M.version()
+  local socket = vim.v.servername
+  util.write_file(socket .. ".pid", tostring(vim.fn.getpid()))
   M.load()
   idle_ticks = 0
   local timer = vim.uv.new_timer()
   timer:start(1000, 1000, vim.schedule_wrap(function()
     local ok, err = pcall(M.tick)
     if not ok then vim.notify("avi tick: " .. tostring(err)) end
+    if not vim.uv.fs_stat(socket) then
+      -- Deleted from outside: without it no UI finds this process.
+      pcall(vim.fn.serverstop, socket)
+      pcall(vim.fn.serverstart, socket)
+    end
   end))
   vim.api.nvim_create_autocmd("VimLeavePre", { callback = M.shutdown })
 end
