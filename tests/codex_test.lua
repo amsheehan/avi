@@ -69,6 +69,28 @@ function T.a_turn_streams_text_tools_todos_and_usage()
   t.eq(2, #vim.tbl_filter(function(entry) return entry.turn end, log(fake)), "one app-server serves both turns")
 end
 
+function T.an_untrusted_checkout_is_marked_untrusted_for_codex()
+  local fake = setup()
+  local repo = t.repo()
+  t.sh(repo, "mkdir sub && touch sub/a && git add -A && git commit -qm sub")
+  local started = call("start", {
+    directory = repo .. "/sub", text = "ECHO go", untrusted = true, checkout = { detach = t.sh(repo, "git rev-parse HEAD") },
+  })
+  idle(started.session)
+  local ws = daemon._state().workspaces[started.workspace]
+  local untrusted = { trust_level = "untrusted" }
+  -- Codex takes trust from the main repository unless the worktree says otherwise.
+  t.eq({ [vim.uv.fs_realpath(ws.dir)] = untrusted, [vim.uv.fs_realpath(ws.cwd)] = untrusted },
+    log(fake)[1]["thread/start"].config.projects)
+  t.ok(ws.git_dir)
+  t.eq(nil, log(fake)[1]["thread/start"].config["sandbox_workspace_write.writable_roots"],
+    "code run in the sandbox could plant a hook in the main repository")
+
+  idle(call("start", { directory = repo, text = "ECHO go" }).session)
+  local plain = vim.tbl_filter(function(entry) return entry["thread/start"] end, log(fake))[2]["thread/start"]
+  t.eq(nil, plain.config.projects)
+end
+
 function T.delegated_thread_with_only_lifecycle_events_reads_its_final_turn()
   setup()
   local id = call("start", { directory = t.repo(), text = "SUMMARYONLY" }).session

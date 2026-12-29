@@ -488,6 +488,25 @@ function M.set_title(session, title)
   end
 end
 
+-- The providers that can be told to leave out a checkout's own configuration,
+-- which can name programs to run, each with the arguments that tell its own
+-- screen so. No other provider runs on someone else's code.
+local leaves_out_configuration = {
+  claude = function() return { "--setting-sources", "user" } end,
+  codex = function(session) return { "-c", providers.codex.untrusted_argument(session) } end,
+}
+
+-- Tell the session where it runs and whose code is there. Returns why its
+-- provider must not run there, if so.
+local function place(session, workspace)
+  session.cwd = workspace.cwd
+  session.untrusted, session.untrusted_dir = workspace.untrusted, workspace.untrusted and workspace.dir or nil
+  if session.untrusted and not leaves_out_configuration[session.provider] then
+    return "avi cannot stop " .. session.provider:gsub("^%l", string.upper)
+      .. " from loading this code's own configuration. Use Claude or Codex here."
+  end
+end
+
 local function start_turn(session, message, is_retry)
   local workspace = state.workspaces[session.workspace]
   local runtime = runtime_for(session)
@@ -518,12 +537,13 @@ local function start_turn(session, message, is_retry)
       end
     end
   end
-  session.cwd = workspace.cwd
+  local refusal = place(session, workspace)
   local loaded_settings = settings(workspace)
   session.suggestions = loaded_settings.suggestions
   if workspace.managed then
-    session.autosave = session.mode ~= "ask" and loaded_settings.autosave or nil
-    session.git_dir = workspace.git_dir
+    session.autosave = session.mode ~= "ask" and not workspace.untrusted and loaded_settings.autosave or nil
+    -- Codex may write there, and so plant a hook. avi makes no commits in someone else's code.
+    session.git_dir = not workspace.untrusted and workspace.git_dir or nil
     session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
   end
   session.agent, session.started_at, session.error = "active", os.time(), nil
@@ -531,7 +551,12 @@ local function start_turn(session, message, is_retry)
   replays[session.id] = not is_retry and message or nil
   touch()
   -- A turn that cannot start must still end, or the session stays "active".
-  local called, ok, err = pcall(runtime.send, runtime, input)
+  local called, ok, err
+  if refusal then
+    called, ok, err = true, false, refusal
+  else
+    called, ok, err = pcall(runtime.send, runtime, input)
+  end
   if not called then ok, err = false, tostring(ok) end
   if not ok then M.turn_done(session, { status = "failed", error = err }) end
 end
@@ -692,12 +717,15 @@ local function new_session(workspace, params)
     agent = "not_started", requests = {}, queue = {}, created_at = os.time(), cwd = workspace.cwd,
   }
   if kind == "chat" and not providers[session.provider] then fail("Unknown provider: " .. tostring(session.provider)) end
+  if workspace.untrusted and session.permission == "auto" then session.permission = "edits" end
   state.sessions[session.id] = session
   return session
 end
 
 local function terminal_argv(session, command)
   if providers[session.provider] then
+    local refusal = place(session, state.workspaces[session.workspace])
+    if refusal then fail(refusal) end
     local argv = { vim.fn.exepath(common.command(session.provider)) }
     if argv[1] == "" then fail("Executable is unavailable: " .. common.command(session.provider)) end
     if session.model ~= "" then vim.list_extend(argv, { "--model", session.model }) end
@@ -708,6 +736,7 @@ local function terminal_argv(session, command)
         vim.list_extend(argv, { "-c", 'model_reasoning_effort="' .. session.effort .. '"' })
       end
     end
+    if session.untrusted then vim.list_extend(argv, leaves_out_configuration[session.provider](session)) end
     return argv
   elseif command and vim.trim(command) ~= "" then
     return { "/bin/sh", "-c", command }
@@ -1037,6 +1066,9 @@ end
 function api.session_update(params)
   local session = get_session(params.session)
   local fields = params.fields or {}
+  if fields.permission == "auto" and (state.workspaces[session.workspace] or {}).untrusted then
+    fail("Full auto is off in a workspace that holds someone else's code.")
+  end
   if fields.name then
     session.name, session.renamed = vim.trim(fields.name), true
   end

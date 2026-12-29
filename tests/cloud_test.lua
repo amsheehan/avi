@@ -137,6 +137,22 @@ function T.unsaved_work_is_listed_before_deleting()
   t.match("uncommitted changes in ", unsaved[2])
 end
 
+function T.looking_for_unsaved_work_runs_no_hooks()
+  setup()
+  local repo = vim.env.FAKE_REMOTE_HOME .. "/avi-projects/me/app"
+  vim.fn.mkdir(vim.fs.dirname(repo), "p")
+  assert(vim.uv.fs_rename(t.repo(), repo))
+  local sha, marker = t.commit_with_hooks(repo)
+  local tree = t.tmp() .. "/theirs"
+  t.sh(repo, "git -c core.hooksPath=/dev/null worktree add -q --detach " .. tree .. " " .. sha)
+  -- A new time without a new content has `git status` write the index.
+  t.sh(tree, "touch -t 202001010101 README.md")
+  t.ok(cloud.unsaved(machine("one")))
+  t.eq(nil, t.read(marker))
+  t.sh(tree, "touch -t 202001010102 README.md && git status")
+  t.match("post%-index%-change", t.read(marker), "git runs the hook otherwise")
+end
+
 function T.the_machine_stays_awake_only_while_an_agent_works()
   local function state(agent, requests) return { workspaces = {}, sessions = { a = { kind = "chat", agent = agent, requests = requests } } } end
   t.eq(true, cloud.working(state("active", {})))

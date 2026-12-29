@@ -6,11 +6,36 @@ local M = {}
 local empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 local env = { GIT_TERMINAL_PROMPT = "0", GIT_ASKPASS = "echo", SSH_ASKPASS = "echo", GIT_OPTIONAL_LOCKS = "0" }
 
+-- A worktree that holds someone else's code has a file of its name plus this
+-- beside it, out of reach of that code. It is a file because the background
+-- process, the UI and a cloud machine's bridge each run git.
+local untrusted_suffix = ".avi-untrusted"
+
+-- From here on no git command of avi's runs a hook in this worktree.
+function M.distrust(directory) return util.write_file(directory .. untrusted_suffix, "") end
+function M.trust(directory) os.remove(directory .. untrusted_suffix) end
+
+-- The environment for a program that runs git in `directory`. With a relative
+-- core.hooksPath hooks come from the checkout, so in someone else's they are off.
+local function environment(directory, variables)
+  local path = directory and util.realpath(directory)
+  while path and not vim.uv.fs_stat(path .. untrusted_suffix) do
+    local parent = vim.fs.dirname(path)
+    path = parent ~= path and parent or nil
+  end
+  if not path then return variables end
+  local count = tonumber(vim.env.GIT_CONFIG_COUNT) or 0
+  return vim.tbl_extend("force", variables, {
+    GIT_CONFIG_COUNT = tostring(count + 1),
+    ["GIT_CONFIG_KEY_" .. count] = "core.hooksPath", ["GIT_CONFIG_VALUE_" .. count] = "/dev/null",
+  })
+end
+
 function M.run(directory, args, options)
   local argv = { "git", "-C", directory }
   vim.list_extend(argv, args)
   options = options or {}
-  return util.exec(argv, { env = env, timeout = options.timeout or 60000, stdin = options.stdin })
+  return util.exec(argv, { env = environment(directory, env), timeout = options.timeout or 60000, stdin = options.stdin })
 end
 
 local function out(directory, args)
@@ -323,7 +348,7 @@ local function gh(args, options)
   options = options or {}
   return util.exec(vim.list_extend({ "gh" }, args), {
     cwd = options.cwd, stdin = options.stdin, timeout = options.timeout or 30000,
-    env = { GH_PROMPT_DISABLED = "1", GIT_TERMINAL_PROMPT = "0" },
+    env = environment(options.cwd, { GH_PROMPT_DISABLED = "1", GIT_TERMINAL_PROMPT = "0" }),
   })
 end
 

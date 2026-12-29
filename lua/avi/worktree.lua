@@ -116,8 +116,9 @@ end
 
 -- Create a worktree for `slug` on branch avi/<slug>, started from the newest
 -- version of the base branch; or on the existing `branch`, or detached at the
--- commit `detach`. `hooks = false` skips git hooks: the user's own post-checkout
--- hook may well run something from the code being checked out, as an install does.
+-- commit `detach`. `hooks = false` skips git hooks, now and in every later git
+-- command of avi's there: the user's own post-checkout hook may well run
+-- something from the code being checked out, as an install does.
 -- Returns { path, branch, base, base_ref, warning, copied }.
 function M.create(options)
   local repository = options.repository
@@ -148,6 +149,12 @@ function M.create(options)
     vim.list_extend(args, { "--no-track", "-b", branch, path, base_ref })
   end
   forget_leftovers(repository, options.slug)
+  if options.hooks == false then
+    local marked, why = git.distrust(path)
+    if not marked then return nil, "Could not turn git hooks off for the worktree: " .. tostring(why) end
+  else
+    git.trust(path)
+  end
   local result = git.run(repository, args, { timeout = 600000 })
   if not result.ok then return nil, git.error(result) end
   local copied = M.copy_ignored(repository, path, options.copy)
@@ -171,6 +178,7 @@ function M.remove(repository, path, options)
   if not M.is_managed(repository, path) then return false, "Not an avi-managed worktree: " .. path end
   if not vim.uv.fs_stat(path) then
     git.run(repository, { "worktree", "prune" })
+    git.trust(path)
     return true
   end
   if not options.force and git.is_dirty(path) then
@@ -198,6 +206,7 @@ function M.remove(repository, path, options)
   end
   git.run(repository, { "worktree", "prune" })
   if branch then git.run(repository, { "branch", "-d", branch }) end
+  git.trust(path)
   return true
 end
 

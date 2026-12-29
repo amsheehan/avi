@@ -1578,6 +1578,23 @@ function T.sessions_started_from_an_untrusted_workspace_are_untrusted_too()
   nothing_ran(inside, marker, "a session in its directory")
 end
 
+function T.naming_the_branch_of_a_forked_untrusted_workspace_runs_no_hooks()
+  setup()
+  local repo = t.repo()
+  local sha, marker = t.commit_with_hooks(repo)
+  local started = call("start", { directory = repo, name = "Theirs", text = "hello", untrusted = true, checkout = { detach = sha } })
+  idle(started.session)
+  local forked = call("fork", { session = started.session })
+  local fork = workspace(forked.workspace)
+  t.wait(function() return fork.status == "ready" end)
+  call("send", { session = forked.session, text = "hello" })
+  idle(forked.session)
+  t.wait(function() return fork.branch == "avi/" .. fork.slug .. "-friendly-greeting" end)
+  t.eq(nil, t.read(marker))
+  t.sh(fork.dir, "git branch other")
+  t.match("reference%-transaction", t.read(marker), "git runs the hook otherwise")
+end
+
 function T.an_untrusted_worktree_is_recognised_through_a_symlink()
   local repo, sha = untrusted_setup()
   local link = t.tmp() .. "/trees"
@@ -1594,6 +1611,126 @@ function T.an_untrusted_workspace_is_not_shown_in_the_main_checkout()
   local ws = start_untrusted(repo, sha)
   t.match("someone else's code", daemon.call("spotlight", { workspace = ws.id }).error)
   t.eq("main", t.sh(repo, "git branch --show-current"))
+end
+
+local function flag(run, name)
+  local index = vim.fn.index(run.args, name)
+  return index >= 0 and run.args[index + 2] or nil
+end
+
+function T.claude_does_not_load_the_settings_of_an_untrusted_checkout()
+  local repo, sha = untrusted_setup()
+  local fake = vim.env.FAKE_CLAUDE_DIR
+  start_untrusted(repo, sha)
+  t.eq("user", flag(invocations(fake)[1], "--setting-sources"))
+  idle(call("start", { directory = repo, text = "ECHO go" }).session)
+  t.ok(not vim.tbl_contains(invocations(fake)[2].args, "--setting-sources"))
+end
+
+function T.an_untrusted_workspace_is_never_on_full_auto()
+  local repo, sha = untrusted_setup()
+  local fake = vim.env.FAKE_CLAUDE_DIR
+  local plain = call("start", { directory = repo, permission = "auto" })
+  t.eq("auto", session(plain.session).permission)
+  local ws, id = start_untrusted(repo, sha)
+  t.eq("edits", session(id).permission)
+  t.eq("acceptEdits", flag(invocations(fake)[1], "--permission-mode"))
+  local added = call("session_create", { workspace = ws.id, permission = "auto" })
+  t.eq("edits", session(added.session).permission)
+
+  local refused = daemon.call("session_update", { session = id, fields = { permission = "auto" } })
+  t.eq("Full auto is off in a workspace that holds someone else's code.", refused.error)
+  t.eq("edits", session(id).permission)
+  call("session_update", { session = id, fields = { permission = "ask" } })
+  t.eq("ask", session(id).permission)
+  call("session_update", { session = plain.session, fields = { permission = "auto" } })
+end
+
+function T.a_turn_in_an_untrusted_workspace_does_not_commit()
+  local repo, sha = untrusted_setup()
+  local fake = vim.env.FAKE_CLAUDE_DIR
+  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, autosave = "commit" }))
+  local _, id = start_untrusted(repo, sha)
+  t.eq(nil, session(id).autosave)
+  local run = invocations(fake)[1]
+  t.ok(not flag(run, "--append-system-prompt"):find("save your work", 1, true))
+  t.ok(not vim.tbl_contains(run.args, "Bash(git commit:*)"))
+end
+
+function T.gemini_takes_no_turns_in_an_untrusted_workspace()
+  local repo, sha = untrusted_setup()
+  local started = call("start", {
+    directory = repo, text = "ECHO go", provider = "gemini", untrusted = true, checkout = { detach = sha },
+  })
+  idle(started.session)
+  t.eq("failed", session(started.session).agent)
+  t.eq("avi cannot stop Gemini from loading this code's own configuration. Use Claude or Codex here.",
+    session(started.session).error)
+  t.eq(nil, t.read(vim.env.FAKE_CLAUDE_DIR .. "/agy.jsonl"), "agy was never started")
+end
+
+function T.a_provider_not_known_to_be_safe_takes_no_turns_in_an_untrusted_workspace()
+  local repo, sha = untrusted_setup()
+  local sent = 0
+  daemon._providers.later = { new = function(_, hooks)
+    return {
+      send = function()
+        sent = sent + 1
+        vim.schedule(function() hooks.done({ status = "done" }) end)
+        return true
+      end,
+      busy = function() return false end, close = function() end,
+    }
+  end }
+  t.defer(function() daemon._providers.later = nil end)
+  local started = call("start", {
+    directory = repo, text = "go", provider = "later", untrusted = true, checkout = { detach = sha },
+  })
+  idle(started.session)
+  t.eq("avi cannot stop Later from loading this code's own configuration. Use Claude or Codex here.",
+    session(started.session).error)
+  t.eq(0, sent)
+  idle(call("start", { directory = repo, text = "go", provider = "later" }).session)
+  t.eq(1, sent)
+end
+
+function T.agent_terminals_in_an_untrusted_workspace_are_restricted_like_chats()
+  local repo, sha = untrusted_setup()
+  local tmux = require("avi.tmux")
+  local create, argv = tmux.create, nil
+  t.defer(function() tmux.create = create end)
+  tmux.create = function(_, _, command)
+    argv = command
+    return true
+  end
+  local function terminal(ws, provider, command)
+    argv = nil
+    local reply = daemon.call("session_create", { workspace = ws.id, kind = "terminal", provider = provider, command = command })
+    return argv and vim.list_slice(argv, 2), reply.error
+  end
+  local ws = start_untrusted(repo, sha)
+  t.eq({ "--setting-sources", "user" }, (terminal(ws, "claude")))
+  t.eq({ "-c", 'projects={"' .. vim.uv.fs_realpath(ws.dir) .. '"={trust_level="untrusted"}}' }, (terminal(ws, "codex")))
+  local ran, refused = terminal(ws, "gemini")
+  t.eq(nil, ran)
+  t.eq("avi cannot stop Gemini from loading this code's own configuration. Use Claude or Codex here.", refused)
+  t.eq({ "-l" }, (terminal(ws, "shell")))
+  t.eq({ "-c", "make" }, (terminal(ws, "custom", "make")))
+
+  local plain = call("start", { directory = repo, text = "ECHO go" })
+  idle(plain.session)
+  for _, provider in ipairs({ "claude", "codex", "gemini" }) do
+    t.eq({}, (terminal(workspace(plain.workspace), provider)), provider)
+  end
+end
+
+function T.a_codex_terminal_marks_a_directory_with_quotes_and_its_subdirectory()
+  local codex = require("avi.provider.codex")
+  local dir = t.tmp() .. '/a "b" \\c'
+  t.write(dir .. "/sub/x", "")
+  local value = codex.untrusted_argument({ untrusted_dir = dir, cwd = dir .. "/sub" })
+  local quoted = dir:gsub('[\\"]', "\\%0")
+  t.eq('projects={"' .. quoted .. '"={trust_level="untrusted"},"' .. quoted .. '/sub"={trust_level="untrusted"}}', value)
 end
 
 function T.a_checkout_gets_its_own_worktree_and_keeps_its_branch_name()

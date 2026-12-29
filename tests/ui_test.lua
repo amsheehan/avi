@@ -826,6 +826,145 @@ function T.unified_diff_groups_removed_before_added_lines_and_numbers_them()
     { 0, 0, 21 }, { 20, 21, 21 }, { 21, 0, 22 } }, numbers)
 end
 
+function T.changes_view_does_not_commit_or_push_someone_elses_code()
+  local repo = setup()
+  local origin = t.tmp()
+  t.sh(origin, "git init -q --bare")
+  t.sh(repo, "git remote add origin " .. origin)
+  local head = t.sh(repo, "git rev-parse HEAD")
+  local started = client.call("start", { directory = repo, text = "ECHO go", untrusted = true, checkout = { detach = head } })
+  t.wait(function() return session(started.session) and session(started.session).agent == "done" end)
+  local workspace = client.state.workspaces[started.workspace]
+  t.write(workspace.dir .. "/notes.txt", "note\n")
+  local said, notify = {}, vim.notify
+  t.defer(function() vim.notify = notify end)
+  avi.open(started.session)
+  avi.changes()
+  vim.notify = function(message) said[#said + 1] = message end
+  keys("c")
+  keys("P")
+  vim.wait(300)
+  local refusal = "This workspace holds someone else's code, so avi does not commit or push from it."
+  t.eq({ refusal, refusal }, said)
+  t.ok(changes._views[workspace.id].tree_window, "no picker took over from the float")
+  t.eq(head, t.sh(workspace.dir, "git rev-parse HEAD"))
+  t.eq("", t.sh(origin, "git for-each-ref"))
+end
+
+-- Open a workspace that holds someone else's code, and collect what avi says.
+local function open_theirs(repo, sha)
+  local started = client.call("start", { directory = repo, text = "ECHO go", untrusted = true, checkout = { detach = sha } })
+  t.wait(function() return session(started.session) and session(started.session).agent == "done" end)
+  local said, notify = {}, vim.notify
+  t.defer(function() vim.notify = notify end)
+  avi.open(started.session)
+  vim.notify = function(message) said[#said + 1] = message end
+  return client.state.workspaces[started.workspace], started.session, said
+end
+
+function T.changes_view_commits_and_pushes_an_ordinary_workspace()
+  local repo = setup()
+  local origin = t.tmp()
+  t.sh(origin, "git init -q --bare")
+  t.sh(repo, "git remote add origin " .. origin)
+  avi.new_session()
+  send("ECHO go")
+  local id = active_id()
+  settled(id)
+  local workspace = client.state.workspaces[session(id).workspace]
+  local before = t.sh(workspace.dir, "git rev-parse HEAD")
+  t.write(workspace.dir .. "/notes.txt", "note\n")
+  local input = vim.ui.input
+  t.defer(function() vim.ui.input = input end)
+  vim.ui.input = function(_, callback) callback("Add notes") end
+  avi.changes()
+  keys("c")
+  keys("1")
+  t.wait(function() return t.sh(workspace.dir, "git rev-parse HEAD") ~= before end, 5000, "nothing was committed")
+  t.eq("Add notes", t.sh(workspace.dir, "git log -1 --format=%s"))
+  t.eq("notes.txt", t.sh(workspace.dir, "git show --format= --name-only HEAD"))
+  t.wait(function() return vim.api.nvim_get_current_win() == changes._views[workspace.id].tree_window end)
+  keys("P")
+  local branch = t.sh(workspace.dir, "git branch --show-current")
+  t.wait(function() return t.sh(origin, "git for-each-ref") ~= "" end, 5000, "nothing was pushed")
+  t.eq(t.sh(workspace.dir, "git rev-parse HEAD") .. " refs/heads/" .. branch,
+    t.sh(origin, "git for-each-ref --format='%(objectname) %(refname)'"))
+end
+
+function T.discarding_a_change_to_someone_elses_code_runs_no_hooks()
+  local repo = setup()
+  local sha, marker = t.commit_with_hooks(repo)
+  local workspace = open_theirs(repo, sha)
+  t.write(workspace.dir .. "/src/app.lua", "local a = 2\nreturn a\n")
+  avi.changes()
+  diff_cursor(changes._views[workspace.id], "src/app.lua", "local a = 2")
+  keys("x")
+  keys("y")
+  t.wait(function() return t.read(workspace.dir .. "/src/app.lua") == "local a = 1\nreturn a\n" end)
+  vim.wait(300)
+  t.eq(nil, t.read(marker))
+  t.write(workspace.dir .. "/src/app.lua", "local a = 2\nreturn a\n")
+  t.sh(workspace.dir, "git checkout HEAD -- src/app.lua")
+  t.match("post%-checkout", t.read(marker), "git runs the hook otherwise")
+end
+
+function T.the_agent_is_not_asked_to_merge_or_push_someone_elses_code()
+  local repo = setup()
+  local workspace, id, said = open_theirs(repo, t.sh(repo, "git rev-parse HEAD"))
+  local refusal = "This workspace holds someone else's code, so avi does not commit or push from it."
+  local turns = #vim.tbl_filter(function(item) return item.type == "user" end, daemon._transcript(id).items)
+  local opened, open = nil, vim.ui.open
+  t.defer(function() vim.ui.open = open end)
+  vim.ui.open = function(url) opened = url end
+  local function refused(how)
+    t.wait(function() return #said > 0 end, 2000, how .. " said nothing")
+    vim.wait(100)
+    t.eq({ refusal }, said, how)
+    table.remove(said)
+  end
+  avi.changes()
+  keys("S")
+  refused("S")
+  keys("p")
+  keys("1")
+  refused("creating a pull request")
+  keys("q")
+  daemon._state().workspaces[workspace.id].pr = { url = "https://example.com/1", number = 1, state = "open" }
+  client.state.workspaces[workspace.id].pr = { url = "https://example.com/1", number = 1, state = "open" }
+  vim.api.nvim_set_current_win(sidebar.window)
+  sidebar.draw(id)
+  keys("p")
+  keys("2")
+  refused("merging a pull request from the sidebar")
+  keys("p")
+  keys("1")
+  t.wait(function() return opened end)
+  t.eq("https://example.com/1", opened)
+  t.eq(turns, #vim.tbl_filter(function(item) return item.type == "user" end, daemon._transcript(id).items))
+end
+
+function T.the_permission_key_skips_full_auto_for_someone_elses_code()
+  local repo = setup()
+  local _, id, said = open_theirs(repo, t.sh(repo, "git rev-parse HEAD"))
+  local function levels()
+    vim.api.nvim_set_current_win(vim.fn.bufwinid(chat.active().composer))
+    vim.cmd.stopinsert()
+    local seen = { session(id).permission }
+    for _ = 1, 3 do
+      keys("<Space>P")
+      client.poll()
+      seen[#seen + 1] = session(id).permission
+    end
+    return seen
+  end
+  t.eq({ "edits", "ask", "edits", "ask" }, levels())
+  t.eq({}, said)
+  id = client.call("start", { directory = repo, text = "ECHO go" }).session
+  settled(id)
+  avi.open(id)
+  t.eq({ "ask", "edits", "auto", "ask" }, levels())
+end
+
 function T.quoting_a_diff_puts_it_in_the_composer()
   setup()
   avi.new_session()
