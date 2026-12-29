@@ -1694,7 +1694,7 @@ function T.a_provider_not_known_to_be_safe_takes_no_turns_in_an_untrusted_worksp
   t.eq(1, sent)
 end
 
-function T.agent_terminals_in_an_untrusted_workspace_are_restricted_like_chats()
+function T.agent_terminals_in_an_untrusted_workspace_are_refused()
   local repo, sha = untrusted_setup()
   local tmux = require("avi.tmux")
   local create, argv = tmux.create, nil
@@ -1709,28 +1709,35 @@ function T.agent_terminals_in_an_untrusted_workspace_are_restricted_like_chats()
     return argv and vim.list_slice(argv, 2), reply.error
   end
   local ws = start_untrusted(repo, sha)
-  t.eq({ "--setting-sources", "user" }, (terminal(ws, "claude")))
-  t.eq({ "-c", 'projects={"' .. vim.uv.fs_realpath(ws.dir) .. '"={trust_level="untrusted"}}' }, (terminal(ws, "codex")))
-  local ran, refused = terminal(ws, "gemini")
-  t.eq(nil, ran)
-  t.eq("avi cannot stop Gemini from loading this code's own configuration. Use Claude or Codex here.", refused)
+  local refusal = "This workspace holds someone else's code, so avi does not start an agent's own terminal in it. "
+    .. "Use a chat instead."
+  for _, provider in ipairs({ "claude", "codex", "gemini" }) do
+    local ran, refused = terminal(ws, provider)
+    t.eq(nil, ran, provider)
+    t.eq(refusal, refused, provider)
+  end
   t.eq({ "-l" }, (terminal(ws, "shell")))
   t.eq({ "-c", "make" }, (terminal(ws, "custom", "make")))
+
+  local notify, told = vim.notify, {}
+  t.defer(function() vim.notify = notify end)
+  vim.notify = function(message) table.insert(told, message) end
+  for _, provider in ipairs({ "claude", "codex", "gemini" }) do
+    argv, told = nil, {}
+    local started = call("start", {
+      directory = repo, kind = "terminal", provider = provider, untrusted = true, checkout = { detach = sha },
+    })
+    t.wait(function() return not workspace(started.workspace) end, 5000, provider)
+    t.eq(nil, argv, provider)
+    t.eq({ "avi: " .. refusal }, told, provider)
+  end
+  vim.notify = notify
 
   local plain = call("start", { directory = repo, text = "ECHO go" })
   idle(plain.session)
   for _, provider in ipairs({ "claude", "codex", "gemini" }) do
     t.eq({}, (terminal(workspace(plain.workspace), provider)), provider)
   end
-end
-
-function T.a_codex_terminal_marks_a_directory_with_quotes_and_its_subdirectory()
-  local codex = require("avi.provider.codex")
-  local dir = t.tmp() .. '/a "b" \\c'
-  t.write(dir .. "/sub/x", "")
-  local value = codex.untrusted_argument({ untrusted_dir = dir, cwd = dir .. "/sub" })
-  local quoted = dir:gsub('[\\"]', "\\%0")
-  t.eq('projects={"' .. quoted .. '"={trust_level="untrusted"},"' .. quoted .. '/sub"={trust_level="untrusted"}}', value)
 end
 
 function T.a_checkout_gets_its_own_worktree_and_keeps_its_branch_name()

@@ -86,11 +86,13 @@ function T.an_untrusted_checkout_is_marked_untrusted_for_codex()
   t.eq(nil, log(fake)[1]["thread/start"].config["sandbox_workspace_write.writable_roots"],
     "code run in the sandbox could plant a hook in the main repository")
   t.eq("untrusted", log(fake)[1]["thread/start"].approvalPolicy, "with on-request, what the sandbox allows runs unasked")
+  t.eq("user", log(fake)[1]["thread/start"].approvalsReviewer, "not a subagent in the user's place")
 
   idle(call("start", { directory = repo, text = "ECHO go" }).session)
   local plain = vim.tbl_filter(function(entry) return entry["thread/start"] end, log(fake))[2]["thread/start"]
   t.eq(nil, plain.config.projects)
   t.eq("on-request", plain.approvalPolicy)
+  t.eq(nil, plain.approvalsReviewer)
 end
 
 function T.someone_elses_code_never_loosens_what_codex_asks_about()
@@ -102,6 +104,10 @@ function T.someone_elses_code_never_loosens_what_codex_asks_about()
   t.eq("untrusted", policy({ untrusted = true, permission = "edits", mode = "ask" }))
   t.eq("never", policy({ permission = "auto" }))
   t.eq("on-request", policy({ permission = "edits" }))
+
+  -- The same parameters resume a thread.
+  local resumed = codex.thread_params({ cwd = "/x", untrusted_dir = "/x", model = "", untrusted = true, tool_session_id = "t" })
+  t.eq({ "t", "user" }, { resumed.threadId, resumed.approvalsReviewer })
 end
 
 function T.delegated_thread_with_only_lifecycle_events_reads_its_final_turn()

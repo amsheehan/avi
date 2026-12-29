@@ -29,13 +29,6 @@ local function untrusted_directories(session)
   return vim.fn.uniq({ util.realpath(session.untrusted_dir), util.realpath(session.cwd) })
 end
 
--- The same for Codex's own screen, as the value of its -c option.
-function M.untrusted_argument(session)
-  return "projects={" .. table.concat(vim.tbl_map(function(directory)
-    return '"' .. directory:gsub('[\\"]', "\\%0") .. '"={trust_level="untrusted"}'
-  end, untrusted_directories(session)), ",") .. "}"
-end
-
 function M.thread_params(session)
   local params = {
     threadId = session.tool_session_id, cwd = session.cwd,
@@ -54,6 +47,8 @@ function M.thread_params(session)
     for _, directory in ipairs(untrusted_directories(session)) do projects[directory] = { trust_level = "untrusted" } end
     params.config = params.config or {}
     params.config.projects = projects
+    -- Some accounts default to a subagent that answers in the user's place.
+    params.approvalsReviewer = "user"
   end
   if session.mode == "ask" then
     params.sandbox = "read-only"

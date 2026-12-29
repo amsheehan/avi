@@ -491,12 +491,8 @@ function M.set_title(session, title)
 end
 
 -- The providers that can be told to leave out a checkout's own configuration,
--- which can name programs to run, each with the arguments that tell its own
--- screen so. No other provider runs on someone else's code.
-local leaves_out_configuration = {
-  claude = function() return { "--setting-sources", "user" } end,
-  codex = function(session) return { "-c", providers.codex.untrusted_argument(session) } end,
-}
+-- which can name programs to run. No other provider runs on someone else's code.
+local leaves_out_configuration = { claude = true, codex = true }
 
 -- Tell the session where it runs and whose code is there. Returns why its
 -- provider must not run there, if so.
@@ -740,8 +736,14 @@ end
 
 local function terminal_argv(session, command)
   if providers[session.provider] then
-    local refusal = place(session, state.workspaces[session.workspace])
-    if refusal then fail(refusal) end
+    local workspace = state.workspaces[session.workspace]
+    -- An agent's own screen follows the user's configuration, which may allow
+    -- everything, and avi cannot restrict it reliably.
+    if workspace.untrusted then
+      fail("This workspace holds someone else's code, so avi does not start an agent's own terminal in it. "
+        .. "Use a chat instead.")
+    end
+    place(session, workspace)
     local argv = { vim.fn.exepath(common.command(session.provider)) }
     if argv[1] == "" then fail("Executable is unavailable: " .. common.command(session.provider)) end
     if session.model ~= "" then vim.list_extend(argv, { "--model", session.model }) end
@@ -752,7 +754,6 @@ local function terminal_argv(session, command)
         vim.list_extend(argv, { "-c", 'model_reasoning_effort="' .. session.effort .. '"' })
       end
     end
-    if session.untrusted then vim.list_extend(argv, leaves_out_configuration[session.provider](session)) end
     return argv
   elseif command and vim.trim(command) ~= "" then
     return { "/bin/sh", "-c", command }

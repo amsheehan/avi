@@ -484,7 +484,9 @@ A workspace avi creates to review someone else's pull request gets no setup
 command, no dev server and no copied `.env` files. Agents do not load the
 checkout's own agent settings, full auto is off, Gemini is not available, and
 only Claude or Codex reviews. avi does not commit or push from it or show it
-with Spotlight, and git hooks are off for avi's own git commands there.
+with Spotlight, and git hooks are off for avi's own git commands there. You
+cannot add a Claude Code, Codex or Gemini terminal to it. A plain shell is
+available.
 
 This is not so for a workspace of your own that is on that pull request or its
 branch, such as your own checkout switched to a colleague's branch. The
@@ -505,9 +507,7 @@ The limits, in a workspace avi made for someone else's pull request:
   avi.
 - **Your agent settings.** Commands you have allowed in your own Claude Code or
   Codex settings are still allowed there. A rule that allows a project script,
-  such as `./test.sh`, runs the pull request's version of it. A Codex terminal
-  also keeps the `approval_policy` and `sandbox_mode` of your Codex
-  configuration: with `never`, Codex does not ask there.
+  such as `./test.sh`, runs the pull request's version of it.
 - **What the agents read.** They read the pull request's text and files, which
   can contain instructions aimed at them. avi restricts what they may do without
   asking. Whether to approve a command they ask for is your decision.
