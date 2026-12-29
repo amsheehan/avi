@@ -1147,16 +1147,44 @@ function T.a_file_opens_in_a_window_for_files()
     .. " _G.window, _G.buffer = _G.editor, vim.api.nvim_get_current_buf()")
   t.eq(1, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
   server.lua("vim.bo.bufhidden = ''; vim.cmd('silent undo')")
-  opens("with only a sidebar", "_G.panel(false); vim.cmd.only()")
-  t.eq(2, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
+  opens("with only a file tree and a start screen", "_G.panel(false); vim.cmd.only(); _G.panel(false)")
+  t.eq(3, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
   opens("with only a fixed window and a floating one", "_G.panel(true); vim.cmd.only(); _G.panel(false, true)")
   t.eq(3, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
-  opens("with only a sidebar and a preview of the file", [[
+  opens("with only two sidebars and a preview of the file", [[
     vim.o.switchbuf = "useopen"
     _G.panel(false)
     vim.cmd.only()
+    _G.panel(false)
     vim.api.nvim_open_win(vim.fn.bufadd("src/app.lua"), true, { relative = "editor", row = 1, col = 1, width = 20, height = 3 })
   ]])
+end
+
+-- As a dashboard plugin leaves it: a buffer that is no file, in the only window.
+function T.a_file_takes_the_place_of_a_start_screen()
+  local ui = helpers.avi({ repo = app_repo() })
+  local file = ui.repo .. "/src/app.lua"
+  local server = to_ide(ui)
+  -- Show a new buffer of this kind in a single window, and open the file.
+  local function opens(kind, windows, more)
+    server.lua([[
+      vim.cmd("silent! only | enew")
+      vim.bo.buftype, vim.bo.bufhidden = ..., "wipe"
+      vim.api.nvim_buf_set_name(0, "special")
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "special" })
+      _G.special = vim.api.nvim_get_current_buf()
+    ]], kind)
+    if more then server.lua(more) end
+    to_avi(ui)
+    edit_from_avi(ui, file, 2)
+    t.eq({ file, 2 }, place(server), kind)
+    t.eq(windows, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"), kind .. ": windows")
+  end
+  opens("nofile", 1)
+  opens("nofile", 2, "vim.cmd('vsplit | enew | setlocal buftype=nofile winfixbuf')") -- a file tree
+  -- Edits that would be lost with their buffer.
+  opens("acwrite", 2)
+  t.eq({ "special" }, server.lua("return vim.api.nvim_buf_get_lines(_G.special, 0, -1, false)"))
 end
 
 -- The file opens all the same.
@@ -1215,13 +1243,19 @@ function T.neovims_question_about_a_swap_file_can_be_answered()
     { env = ide.env(), clear_env = true }):wait()
   t.ok(vim.uv.fs_stat(swap .. "/app.lua.swp"), "no swap file")
   local server = to_ide(ui)
-  to_avi(ui)
-  edit_from_avi(ui, file, 2)
-  t.wait(function() return ui.screen():find("(E)dit anyway", 1, true) end, 3000, "no question")
-  ui.keys("e")
-  opens_at(server, file, 2)
-  t.eq("n", server.lua("return vim.api.nvim_get_mode().mode"))
-  clean(ui)
+  local function asks(where)
+    to_avi(ui)
+    edit_from_avi(ui, file, 2)
+    t.wait(function() return ui.screen():find("(E)dit anyway", 1, true) end, 3000, where .. ": no question\n" .. ui.screen())
+    ui.keys("e")
+    opens_at(server, file, 2)
+    t.eq("n", server.lua("return vim.api.nvim_get_mode().mode"), where)
+    clean(ui)
+  end
+  asks("in the window that is there")
+  server.lua("vim.cmd('%bwipeout | setlocal buftype=nofile | vnew | setlocal buftype=nofile')")
+  asks("in a split")
+  t.eq(3, server.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
   to_avi(ui)
 end
 

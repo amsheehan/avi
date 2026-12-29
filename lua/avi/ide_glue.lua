@@ -41,19 +41,21 @@ local function uncover()
 end
 
 -- A window to show a buffer in: the current one or else another of this tab page.
--- Not one that floats, is fixed to its buffer or shows no file, as a file tree;
--- nor one whose unsaved edits would be lost with its buffer.
+-- Not one that floats or is fixed to its buffer, nor one whose unsaved edits would
+-- be lost with its buffer. One that shows no file, as a file tree, only when there
+-- is no other: a start screen makes way for the file.
 local function file_window(buffer)
-  local windows = vim.api.nvim_tabpage_list_wins(0)
-  table.insert(windows, 1, vim.api.nvim_get_current_win())
+  local windows = vim.tbl_filter(function(window)
+    return vim.api.nvim_win_get_config(window).relative == "" and not vim.wo[window].winfixbuf
+  end, vim.api.nvim_tabpage_list_wins(0))
+  local single = #windows == 1
+  local current = vim.api.nvim_get_current_win()
+  if vim.list_contains(windows, current) then table.insert(windows, 1, current) end
   for _, window in ipairs(windows) do
     local shown = vim.api.nvim_win_get_buf(window)
     local options = vim.bo[shown]
     local stays = shown == buffer or not options.modified or options.bufhidden == "" or options.bufhidden == "hide"
-    if vim.api.nvim_win_get_config(window).relative == "" and not vim.wo[window].winfixbuf
-        and options.buftype == "" and stays then
-      return window
-    end
+    if (single or options.buftype == "") and stays then return window end
   end
 end
 
@@ -62,9 +64,15 @@ local function open_file(path, line)
   vim.bo[buffer].buflisted = true
   local ok, err = pcall(function()
     local window = file_window(buffer)
-    -- Not :sbuffer, which can go to a floating window under 'switchbuf'.
-    if not window then return vim.api.nvim_open_win(buffer, true, { split = "right", win = -1 }) end
-    vim.api.nvim_set_current_win(window)
+    if window then
+      vim.api.nvim_set_current_win(window)
+    else
+      -- Not :sbuffer, which can go to a floating window under 'switchbuf'; nor the
+      -- file at once, as Neovim would fail instead of asking about a swap file.
+      local empty = vim.api.nvim_create_buf(false, true)
+      vim.bo[empty].bufhidden = "wipe"
+      vim.api.nvim_open_win(empty, true, { split = "right", win = -1 })
+    end
     -- Not :edit, which refuses a file that is already open with unsaved edits;
     -- and :hide, as the file being left may have some too.
     vim.cmd("hide buffer " .. buffer)
