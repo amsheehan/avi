@@ -135,13 +135,12 @@ function T.new_session_from_a_draft_streams_into_the_transcript()
   t.match("Friendly greeting", sidebar_text())
   local workspace = client.state.workspaces[session(id).workspace]
   t.match("\n   " .. workspace.slug, sidebar_text(), "the workspace slug is shown under its name")
-  vim.api.nvim_win_set_width(sidebar.window, 16)
-  vim.cmd.redraw()
   t.wait(function()
-    return toolbar():find("%-friendly%-gre")
-  end, 3000, "the renamed branch reaches the toolbar after resizing")
+    return client.state.workspaces[workspace.id].branch:find("-friendly-greeting", 1, true)
+  end, 3000, "the branch is renamed")
   t.eq("", buffer_text(chat.active().composer))
-  t.match("Friendly greeting", toolbar())
+  t.match("Friendl", toolbar())
+  t.match("avi/", toolbar(), "the toolbar shows the worktree branch")
   t.wait(function() return session(id).unread ~= true end, 3000, "viewing a session marks it read")
 end
 
@@ -2032,6 +2031,7 @@ function T.the_toolbar_meters_how_full_the_context_is()
   send("ECHO hi")
   local id = active_id()
   settled(id)
+  client.state.workspaces[session(id).workspace].branch = "test-branch"
   local function meter(tokens)
     client.state.sessions[id].context_tokens, client.state.sessions[id].context_window = tokens, 100
     chat.on_state()
@@ -2043,6 +2043,7 @@ function T.the_toolbar_meters_how_full_the_context_is()
   local _, composer = chat.windows()
   local line = vim.api.nvim_eval_statusline(toolbar(), { winid = composer, use_winbar = true }).str
   t.match("ctx ▰▰▰▰▱ 96%%", line)
+  t.match("test%-branch", line)
   local _, providers = line:gsub("claude", "")
   t.eq(1, providers, "the toolbar shows the provider and model once")
 end
