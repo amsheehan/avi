@@ -639,10 +639,13 @@ local function new_session(workspace, params)
   local number = (workspace.session_count or 0) + 1
   workspace.session_count = number
   local kind = params.kind or "chat"
+  local provider = params.provider or loaded_settings.provider
+  local configured = provider == loaded_settings.provider -- the model is that agent's, and means nothing to another
   local session = {
     id = workspace.id .. "-s" .. number, workspace = workspace.id, kind = kind,
-    provider = params.provider or loaded_settings.provider,
-    model = params.model or loaded_settings.model or "", effort = params.effort or loaded_settings.effort or "",
+    provider = provider,
+    model = params.model or configured and loaded_settings.model or "",
+    effort = params.effort or configured and loaded_settings.effort or "",
     mode = params.mode or "code",
     permission = params.permission or (state.projects[workspace.project] or {}).permission or loaded_settings.permission,
     name = params.name or (kind == "terminal" and "Terminal" or "New session"), renamed = params.name ~= nil or nil,

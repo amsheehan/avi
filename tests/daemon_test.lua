@@ -441,6 +441,15 @@ function T.modes_and_permissions_become_cli_flags_and_prefixes()
   t.match("PROMPT%[ECHO again%]", last_text(started.session))
 end
 
+function T.the_configured_model_is_not_given_to_another_agent()
+  setup({ provider = "codex", model = "gpt-fake", effort = "medium" })
+  local started = call("start", { directory = t.repo(), text = "ECHO q", provider = "claude" })
+  idle(started.session)
+  t.eq({ "", "" }, { session(started.session).model, session(started.session).effort })
+  local tab = session(call("session_create", { workspace = started.workspace }).session)
+  t.eq({ "codex", "gpt-fake", "medium" }, { tab.provider, tab.model, tab.effort })
+end
+
 function T.worktree_sessions_are_told_to_commit_and_allowed_to()
   local fake = setup({ permission = "ask" })
   local started = call("start", { directory = t.repo(), text = "ECHO go" })
