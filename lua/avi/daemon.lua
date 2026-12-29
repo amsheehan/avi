@@ -232,8 +232,44 @@ local function public_request(request)
   return {
     id = request.id, kind = request.kind, title = request.title, tool = request.tool, item = request.item,
     detail = common.trim(request.detail), questions = common.trim(request.questions), plan = request.plan,
-    can_allow_session = request.kind == "approval",
+    can_allow_session = request.kind == "approval", own = request.own, data = request.data,
   }
+end
+
+-- Questions avi asks itself, with no agent waiting for the answer. A question
+-- names the step that follows it, rather than holding a function, so that it
+-- is saved with its session and still works after a restart.
+
+local answer_handlers = {} -- step -> function(session, answer, data)
+
+function M.on_answer(step, handler) answer_handlers[step] = handler end
+
+function M.ask(session, step, question, data)
+  if session.agent == "active" then fail("The agent is still working in this session.") end
+  -- Counted on the session: an id must not come back after a restart, when a
+  -- UI may still show the question that had it.
+  session.own_count = (session.own_count or 0) + 1
+  local request = public_request({
+    id = "own-" .. session.own_count, kind = "question", own = step, questions = { question }, data = data,
+  })
+  request.item = emit(session.id, { type = "question", questions = request.questions }).id
+  table.insert(session.requests, request)
+  session.unread = true
+  touch()
+  return request.id
+end
+
+local function withdraw_own_questions(session)
+  local data = transcript(session.id)
+  session.requests = vim.tbl_filter(function(request)
+    if not request.own then return true end
+    local item = vim.deepcopy(data.items[data.index[request.item]])
+    if item then
+      item.answer_text = "(not answered)"
+      emit(session.id, item)
+    end
+    return false
+  end, session.requests)
 end
 
 -- Git and pull requests ----------------------------------------------------------
@@ -455,6 +491,7 @@ end
 local function start_turn(session, message, is_retry)
   local workspace = state.workspaces[session.workspace]
   local runtime = runtime_for(session)
+  withdraw_own_questions(session)
   local input = { text = message.text or "", parts = message.parts }
   if is_retry then
     -- The message being retried is already in the transcript: leave it out.
@@ -946,12 +983,17 @@ end
 
 function api.respond(params)
   local session = get_session(params.session)
-  local request = requests[session.id] and requests[session.id][params.request]
+  local own = vim.tbl_filter(function(pending) return pending.own and pending.id == params.request end, session.requests)[1]
+  local request = own or requests[session.id] and requests[session.id][params.request]
   local runtime = runtimes[session.id]
-  if not request or not runtime then fail("That request is no longer pending.") end
+  if not request or not (own or runtime) then fail("That request is no longer pending.") end
   local response = params.response or {}
-  if not runtime:respond(request, response) then fail("Could not deliver the response.") end
-  requests[session.id][request.id] = nil
+  local handler = own and (answer_handlers[own.own]
+    or fail("avi no longer knows what follows this question. Send a message to continue without it."))
+  if not own then
+    if not runtime:respond(request, response) then fail("Could not deliver the response.") end
+    requests[session.id][request.id] = nil
+  end
   session.requests = vim.tbl_filter(function(pending) return pending.id ~= request.id end, session.requests)
   local data = transcript(session.id)
   local item = request.item and data.index[request.item] and vim.deepcopy(data.items[data.index[request.item]])
@@ -970,6 +1012,9 @@ function api.respond(params)
     notice(session.id, "Declined: " .. tostring(what or "request"))
   end
   touch()
+  if own then
+    handler(session, response.answers and response.answers[own.questions[1].question] or response.message, own.data)
+  end
   return true
 end
 
@@ -1370,7 +1415,9 @@ function M.load()
   if saved and type(saved.workspaces) == "table" and type(saved.sessions) == "table" then state = saved end
   local live = tmux.available() and tmux.sessions() or {}
   for id, session in pairs(state.sessions) do
-    session.requests, session.queue = {}, session.queue or {}
+    -- An agent's requests ended with its process; avi's own questions still work.
+    session.requests = vim.tbl_filter(function(request) return request.own end, session.requests or {})
+    session.queue = session.queue or {}
     if session.kind == "terminal" then
       if not live[id] then state.sessions[id] = nil end
     elseif session.agent == "active" then

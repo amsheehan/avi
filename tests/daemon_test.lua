@@ -307,6 +307,135 @@ function T.question_is_answered_with_choices_or_text()
   t.eq("You said: neither, green", last_text(id))
 end
 
+local fix_question = {
+  header = "Review", question = "What next?",
+  options = { { label = "Fix the findings" }, { label = "Leave it" } },
+}
+
+-- A session whose turn has ended, and the answers its own questions get.
+local function own_question_setup()
+  local fake = setup()
+  local id = call("start", { directory = t.repo(), text = "ECHO" }).session
+  idle(id)
+  local answered = {}
+  daemon.on_answer("test-step", function(asked, answer, data)
+    answered[#answered + 1] = { session = asked.id, answer = answer, data = data, waiting = #asked.requests }
+  end)
+  return id, answered, fake
+end
+
+function T.avi_asks_a_question_of_its_own()
+  local id = own_question_setup()
+  call("session_update", { session = id, fields = { unread = false } })
+  local request_id = daemon.ask(session(id), "test-step", fix_question, { round = 1 })
+  t.eq(1, #session(id).requests)
+  local request = session(id).requests[1]
+  t.eq(request_id, request.id)
+  t.match("^own%-%d+$", request.id)
+  t.eq("question", request.kind)
+  t.eq("test-step", request.own)
+  t.eq({ fix_question }, request.questions)
+  t.eq({ round = 1 }, request.data)
+  t.eq(true, session(id).unread)
+  local item = items(id, "question")[1]
+  t.eq(item.id, request.item)
+  t.eq({ fix_question }, item.questions)
+  t.eq("done", session(id).agent)
+end
+
+function T.an_answer_to_avis_own_question_goes_to_its_step()
+  local id, answered = own_question_setup()
+  local first = daemon.ask(session(id), "test-step", fix_question, { round = 1 })
+  local response = { answers = { ["What next?"] = "Fix the findings" } }
+  call("respond", { session = id, request = first, response = response })
+  t.eq({ { session = id, answer = "Fix the findings", data = { round = 1 }, waiting = 0 } }, answered)
+  t.eq({}, session(id).requests)
+  t.eq("Fix the findings", items(id, "question")[1].answers["What next?"])
+  t.match("no longer pending", daemon.call("respond", { session = id, request = first, response = response }).error)
+
+  local second = daemon.ask(session(id), "test-step", fix_question)
+  t.ok(second ~= first, "a late answer to the first question must not reach the second")
+  call("respond", { session = id, request = second, response = { message = "only the first one" } })
+  t.eq("only the first one", answered[2].answer)
+  t.eq("only the first one", items(id, "question")[2].answer_text)
+  t.eq(2, #answered)
+end
+
+function T.avis_own_question_needs_no_agent_process()
+  local id, answered, fake = own_question_setup()
+  -- Changing the model closes the agent's process.
+  call("session_update", { session = id, fields = { model = "other" } })
+  local request = daemon.ask(session(id), "test-step", fix_question)
+  call("respond", { session = id, request = request, response = { answers = { ["What next?"] = "Leave it" } } })
+  t.eq("Leave it", answered[1].answer)
+  t.eq("done", session(id).agent)
+  t.eq(1, #invocations(fake), "no agent was started for it")
+end
+
+function T.a_message_withdraws_avis_own_question()
+  local id, answered = own_question_setup()
+  local request = daemon.ask(session(id), "test-step", fix_question)
+  t.eq({ started = true }, call("send", { session = id, text = "ECHO something else" }))
+  t.eq({}, session(id).requests)
+  idle(id)
+  t.match("ECHO something else", last_text(id))
+  t.eq("(not answered)", items(id, "question")[1].answer_text)
+  t.match("no longer pending", daemon.call("respond", { session = id, request = request }).error)
+  t.eq({}, answered)
+end
+
+function T.avis_own_question_survives_a_restart()
+  local id, answered = own_question_setup()
+  local first = daemon.ask(session(id), "test-step", fix_question, { round = 2, files = { "a.lua" } })
+  daemon._reset()
+  daemon.load()
+  t.eq(1, #session(id).requests)
+  t.eq(first, session(id).requests[1].id)
+  call("respond", { session = id, request = first, response = { answers = { ["What next?"] = "Leave it" } } })
+  t.eq({ { session = id, answer = "Leave it", data = { round = 2, files = { "a.lua" } }, waiting = 0 } }, answered)
+  t.eq({}, session(id).requests)
+  t.eq("Leave it", items(id, "question")[1].answers["What next?"])
+  t.ok(daemon.ask(session(id), "test-step", fix_question) ~= first, "ids are not used again after a restart")
+end
+
+function T.a_lost_transcript_does_not_block_messages_while_avis_question_waits()
+  local id = own_question_setup()
+  daemon.ask(session(id), "test-step", fix_question)
+  daemon._reset()
+  os.remove(vim.env.AVI_STATE_DIR .. "/transcripts/" .. id .. ".jsonl")
+  call("send", { session = id, text = "ECHO again" })
+  t.eq({}, session(id).requests)
+  idle(id)
+  t.match("ECHO again", last_text(id))
+end
+
+function T.an_agents_question_does_not_survive_a_restart()
+  setup()
+  local id = call("start", { directory = t.repo(), text = "ASK" }).session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  daemon._reset()
+  daemon.load()
+  t.eq({}, session(id).requests)
+end
+
+function T.avis_own_question_stays_when_nothing_knows_its_step()
+  local id = own_question_setup()
+  local request = daemon.ask(session(id), "unknown-step", fix_question)
+  t.match("Send a message", daemon.call("respond", { session = id, request = request, response = { message = "x" } }).error)
+  t.eq(1, #session(id).requests)
+end
+
+function T.avi_does_not_ask_while_the_agent_works()
+  setup()
+  local id = call("start", { directory = t.repo(), text = "ASK" }).session
+  t.wait(function() return session(id) and #session(id).requests == 1 end)
+  local ok, err = pcall(daemon.ask, session(id), "test-step", fix_question)
+  t.eq(false, ok)
+  t.match("still working", err.avi)
+  t.eq(1, #session(id).requests)
+  t.eq(1, #items(id, "question"))
+end
+
 function T.plan_review_approve_revise_and_new_session()
   local fake = setup({ permission = "edits" })
   local started = call("start", { directory = t.repo(), text = "PLAN", mode = "plan" })
