@@ -219,6 +219,24 @@ function T.unsaved_buffers_are_reported_with_their_text()
   t.ok(ide.busy(directory))
 end
 
+-- A buffer as a picker's preview: unnamed, unlisted and filled by a plugin.
+local preview = [[
+  local preview = vim.api.nvim_create_buf(false, false)
+  vim.api.nvim_buf_set_lines(preview, 0, -1, false, { "previewed" })
+]]
+
+function T.unnamed_buffers_are_unsaved_only_when_listed()
+  local address, server, directory = open()
+  server.lua(preview)
+  t.eq({}, ide.unsaved(address))
+  edit(server)
+  server.lua([[
+    vim.cmd.enew()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "typed" })
+  ]])
+  t.eq({ directory .. "/README.md", "" }, vim.tbl_map(function(file) return file.path end, ide.unsaved(address)))
+end
+
 -- Neovim refuses to quit with these too; a plugin writes them somewhere.
 function T.unsaved_edits_that_a_plugin_writes_are_reported()
   local address, server = open()
@@ -1862,6 +1880,15 @@ function T.closing_the_terminal_on_the_ide_stops_everything_clean()
   local avi, editor = pid(ui), pid(to_ide(ui))
   ui.close()
   ends(avi, "avi")
+  ends(editor, "the IDE")
+end
+
+function T.closing_the_terminal_stops_an_ide_with_only_a_plugins_unlisted_buffer()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  local editor = pid(server)
+  server.lua(preview)
+  ui.close()
   ends(editor, "the IDE")
 end
 

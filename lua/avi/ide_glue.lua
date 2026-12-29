@@ -351,10 +351,12 @@ local function disk(buffer)
 end
 
 -- A plugin writes "acwrite" buffers itself. Other types are plugins' windows,
--- prompts and terminals.
+-- prompts and terminals. So is a buffer with neither a name nor a place in the buffer
+-- list, such as a file picker's preview.
 local function is_unsaved(buffer)
   local kind = vim.bo[buffer].buftype
   return vim.bo[buffer].modified and (kind == "" or kind == "acwrite")
+    and (vim.bo[buffer].buflisted or vim.api.nvim_buf_get_name(buffer) ~= "")
 end
 
 function AviIde.unsaved()
