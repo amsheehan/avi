@@ -317,17 +317,17 @@ end
 -- util.exec reports a command that ran out of time with this code.
 local function timed_out(result) return result.code == 124 end
 
-local function fetch(repository, args, timeout)
-  local result = M.run(repository, vim.list_extend({ "fetch" }, args), { timeout = timeout or 120000 })
-  if timed_out(result) then return false, "The remote did not answer. Try again.", true end
+local function fetch(repository, args)
+  local result = M.run(repository, vim.list_extend({ "fetch" }, args), { timeout = 120000 })
+  if timed_out(result) then return false, "Fetching from the remote did not finish in time. Try again.", true end
   if not result.ok then return false, M.error(result) end
   return true
 end
 
 -- Fetch all of origin, or only `refspec`. On failure returns false, why, and
--- whether that is because the remote did not answer in time.
-function M.fetch(repository, timeout, refspec)
-  return fetch(repository, refspec and { "origin", refspec } or { "--prune", "origin" }, timeout)
+-- whether that is because it did not finish in time.
+function M.fetch(repository, refspec)
+  return fetch(repository, refspec and { "origin", refspec } or { "--prune", "origin" })
 end
 
 local function checks(rollup)
@@ -481,9 +481,9 @@ function M.pull_request_details(repo, number, timeout)
 end
 
 -- A private ref, so that no branch is created for someone else's code.
-function M.fetch_pull_request(repository, number, timeout)
+function M.fetch_pull_request(repository, number)
   local ref = "refs/avi/pr/" .. number
-  local ok, problem = fetch(repository, { "origin", "+pull/" .. number .. "/head:" .. ref }, timeout)
+  local ok, problem = fetch(repository, { "origin", "+pull/" .. number .. "/head:" .. ref })
   if not ok then return nil, problem end
   return out(repository, { "rev-parse", ref })
 end

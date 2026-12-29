@@ -12,12 +12,11 @@ local worktree = require("avi.worktree")
 local M = {}
 
 local list_seconds = 60
--- What is asked of GitHub and the remote while a review starts, or a workspace
--- is un-archived, holds up everything else in this process.
-M.network_timeout = 15000
+local github_timeout = 15000 -- for each question to GitHub while a review starts
 
 local host
 local list -- what GitHub said last
+local starts -- "owner/name#number" -> the start of its review: { running } or { ok, result }, until that is told
 
 local function fail(message, flags) error(vim.tbl_extend("force", { avi = message }, flags or {}), 0) end
 
@@ -433,42 +432,21 @@ end
 
 -- Starting a review --------------------------------------------------------------------
 
-local function refuse_failed(workspace)
-  if workspace.status ~= "failed" then return end
-  fail("The workspace of this pull request could not be prepared: " .. (workspace.error or "") .. "\nRetry it from the sidebar.")
-end
-
--- The user's own pull request, made without avi: its branch, so that a fix can be pushed.
-local function own_checkout(project, pr)
-  local directory = host.state().projects[project.id].dir
-  if worktree.find_branch(directory, pr.branch) == "local" then
-    -- Brings a local branch that is merely behind up to what is on GitHub. git
-    -- refuses when it has commits of its own or is checked out somewhere.
-    local ref = "refs/heads/" .. pr.branch
-    local _, problem, silent = git.fetch(directory, M.network_timeout, ref .. ":" .. ref)
-    if silent then fail(problem) end
-  end
-  return { checkout = { branch = pr.branch } }
-end
-
--- Anyone else's, or a branch that is not in the project's repository: detached
--- at the pull request's commit, in a workspace that runs none of its code.
-local function untrusted_checkout(project, pr)
-  local directory = host.state().projects[project.id].dir
-  local sha, problem = git.fetch_pull_request(directory, pr.number, M.network_timeout)
-  if not sha then fail(problem) end
-  pr.head_sha = sha
-  local configured = config.load(directory).provider
-  local able = vim.tbl_contains(untrusted_agents, configured) and installed(configured)
-  return vim.tbl_extend("force", agent(directory, able and configured or installed_agent(true)), {
-    checkout = { detach = sha }, untrusted = true, review_pr = { repo = pr.repo, number = pr.number },
-  })
-end
-
-local function new_workspace(project, pr)
-  local params = pr.mine and project.has_branch and own_checkout(project, pr) or untrusted_checkout(project, pr)
-  params.project, params.name, params.base = project.id, "Review: " .. pr.title, pr.base
-  return host.state().workspaces[host.start(params).workspace]
+-- A start runs in a coroutine, and other calls run whenever it waits for gh or
+-- git. So whatever it found before a wait is looked at again after it, and its
+-- last step, which makes the workspace, the sessions and the review, runs in
+-- here: outside the coroutine, where git blocks (it only reads the repository
+-- on disk then) and nothing else runs until that step is done.
+local function at_once(step)
+  local co = coroutine.running()
+  local ok, result
+  vim.schedule(function()
+    ok, result = pcall(step)
+    util.resume(co)
+  end)
+  coroutine.yield()
+  if not ok then error(result, 0) end
+  return result
 end
 
 local function working(workspace)
@@ -478,25 +456,92 @@ local function working(workspace)
   return false
 end
 
--- Bring the workspace of an earlier review to the pull request's newest commit.
-local function move(workspace, pr)
-  if workspace.status ~= "ready" then fail("The workspace is still being prepared.") end
-  local sha, problem = git.fetch_pull_request(workspace.repository, pr.number, M.network_timeout)
+-- Fail if the workspace that was found has gone away since. `archived`: it was
+-- in the archive when it was found.
+local function check_kept(workspace, archived)
+  local happened = host.state().workspaces[workspace.id] ~= workspace and "deleted"
+    or not archived and workspace.archived_at and "archived"
+  if happened then fail("The workspace of this pull request was " .. happened .. " while the review was starting.") end
+end
+
+-- The user's own checkout has to be on the pull request's branch.
+local function check_branch(workspace, pr)
+  if not workspace.repository or workspace.managed then return end
+  local branch = git.current_branch(workspace.dir)
+  if branch ~= pr.branch then
+    fail("Your checkout is on " .. (branch or "no branch") .. ". Switch it to " .. pr.branch .. " first.",
+      { wrong_branch = true })
+  end
+end
+
+-- Fail unless a review can start in this workspace as it is now.
+local function check_usable(workspace, pr, params)
+  check_branch(workspace, pr) -- first, for it may wait
+  check_kept(workspace)
+  if workspace.status == "failed" then
+    fail("The workspace of this pull request could not be prepared: " .. (workspace.error or "") .. "\nRetry it from the sidebar.")
+  end
+  if working(workspace) and not params.anyway then
+    fail("A session in this workspace is still working.", { busy = true })
+  end
+end
+
+-- The user's own pull request, made without avi: its branch, so that a fix can be pushed.
+local function own_checkout(directory, pr)
+  if worktree.find_branch(directory, pr.branch) == "local" then
+    -- Brings a local branch that is merely behind up to what is on GitHub. git
+    -- refuses when it has commits of its own or is checked out somewhere.
+    local ref = "refs/heads/" .. pr.branch
+    local _, problem, unfinished = git.fetch(directory, ref .. ":" .. ref)
+    if unfinished then fail(problem) end
+  end
+  return { checkout = { branch = pr.branch } }
+end
+
+-- Anyone else's, or a branch that is not in the project's repository: detached
+-- at the pull request's commit, in a workspace that runs none of its code.
+local function untrusted_checkout(directory, pr)
+  local sha, problem = git.fetch_pull_request(directory, pr.number)
   if not sha then fail(problem) end
-  -- The reviewer compares with the base branch, which may have moved too.
-  local _, fetch_problem, silent = git.fetch(workspace.repository, M.network_timeout)
-  if silent then fail(fetch_problem) end
   pr.head_sha = sha
-  local head = git.head(workspace.dir)
-  if head == sha then return end
+  local configured = config.load(directory).provider
+  local able = vim.tbl_contains(untrusted_agents, configured) and installed(configured)
+  return vim.tbl_extend("force", agent(directory, able and configured or installed_agent(true)), {
+    checkout = { detach = sha }, untrusted = true, review_pr = { repo = pr.repo, number = pr.number },
+  })
+end
+
+-- Fail unless this workspace can be brought to another commit as it is now.
+local function check_movable(workspace)
+  check_kept(workspace)
+  if workspace.status ~= "ready" then fail("The workspace is still being prepared.") end
   if working(workspace) then
     fail("A session in this workspace is still working, so avi cannot move it to the pull request's newest commit yet.")
   end
-  if head ~= workspace.checkout.detach or git.is_dirty(workspace.dir) then
+end
+
+-- Bring the workspace of an earlier review to the pull request's newest commit.
+local function move(workspace, pr)
+  if workspace.status ~= "ready" then fail("The workspace is still being prepared.") end
+  local sha, problem = git.fetch_pull_request(workspace.repository, pr.number)
+  if not sha then fail(problem) end
+  check_kept(workspace)
+  -- The reviewer compares with the base branch, which may have moved too.
+  local _, fetch_problem, unfinished = git.fetch(workspace.repository)
+  if unfinished then fail(fetch_problem) end
+  check_kept(workspace)
+  pr.head_sha = sha
+  local head = git.head(workspace.dir)
+  if head == sha then return end
+  check_movable(workspace)
+  local dirty = git.is_dirty(workspace.dir)
+  check_movable(workspace)
+  if head ~= workspace.checkout.detach or dirty then
     fail("The workspace " .. workspace.name .. " has changes of its own, so avi cannot move it to the pull request's "
       .. "newest commit. Archive it and pick the pull request again.")
   end
   local moved = git.run(workspace.dir, { "checkout", "--quiet", "--detach", sha })
+  check_kept(workspace)
   if not moved.ok then fail(git.error(moved)) end
   workspace.checkout.detach = sha
   host.touch()
@@ -508,28 +553,24 @@ local function use(workspace, pr, params)
     local name = (origin_of(workspace) or workspace).name
     fail("This pull request's session \"" .. name .. "\" is archived.", { archived = true, name = name })
   end
-  if workspace.repository and not workspace.managed then
-    local branch = git.current_branch(workspace.dir)
-    if branch ~= pr.branch then
-      fail("Your checkout is on " .. (branch or "no branch") .. ". Switch it to " .. pr.branch .. " first.",
-        { wrong_branch = true })
-    end
+  if workspace.archived_at then
+    check_branch(workspace, pr)
+    check_kept(workspace, true)
+    host.unarchive({ workspace = workspace.id })
   end
-  if workspace.archived_at then host.unarchive({ workspace = workspace.id }) end
-  refuse_failed(workspace)
-  if working(workspace) and not params.anyway then
-    fail("A session in this workspace is still working.", { busy = true })
-  end
+  check_usable(workspace, pr, params)
   if workspace.review_pr then move(workspace, pr) end
 end
 
 local function begin(params)
-  local pr, problem = git.pull_request_details(params.repo, params.number, M.network_timeout)
+  local pr, problem = git.pull_request_details(params.repo, params.number, github_timeout)
   if not pr then fail(problem) end
-  local login, login_problem = git.github_login(M.network_timeout)
+  local login, login_problem = git.github_login(github_timeout)
   if not login then fail(login_problem) end
   pr.mine = pr.author == login
-  local projects = projects_for(pr, pr.mine, repositories())
+  local repos = repositories()
+  -- Nothing is awaited from here until the workspace is made ready.
+  local projects = projects_for(pr, pr.mine, repos)
   if #projects == 0 then fail("avi has no project for " .. pr.repo .. ".", { no_project = true }) end
   local workspace = not params.fresh and workspace_for(pr, projects) or nil
   local untrusted = not (pr.mine and projects[1].has_branch)
@@ -537,14 +578,42 @@ local function begin(params)
   if untrusted and not installed_agent(true) then
     fail("Only Claude and Codex can review someone else's code, and neither is installed.")
   end
-  if workspace then use(workspace, pr, params) else workspace = new_workspace(projects[1], pr) end
-  local origin = origin_of(workspace) or host.new_session(workspace, { name = "Review: " .. pr.title })
-  local reviewer = start_round(workspace, origin, pr, 1)
-  return { session = reviewer.id, workspace = workspace.id }
+  local project = host.state().projects[projects[1].id]
+  local earlier, checkout = workspace and workspace.review, nil
+  if workspace then
+    use(workspace, pr, params)
+  else
+    checkout = (pr.mine and projects[1].has_branch and own_checkout or untrusted_checkout)(project.dir, pr)
+  end
+  return at_once(function()
+    if current_for(pr.repo, pr.number) then fail("A review of this pull request began while this one was starting.") end
+    if workspace then
+      check_kept(workspace)
+      if workspace.review ~= earlier and current(workspace) then
+        fail("Another review began in this workspace while this one was starting.")
+      end
+      check_usable(workspace, pr, params)
+    else
+      -- Compared whole, for a new project can get the id of a deleted one.
+      if host.state().projects[project.id] ~= project then
+        fail("The project of this pull request was deleted while the review was starting.")
+      end
+      if not params.fresh and workspace_for(pr, projects) then
+        fail("A workspace for this pull request appeared while the review was starting. Pick it again.")
+      end
+      checkout.project, checkout.name, checkout.base = project.id, "Review: " .. pr.title, pr.base
+      workspace = host.state().workspaces[host.start(checkout).workspace]
+    end
+    local origin = origin_of(workspace) or host.new_session(workspace, { name = "Review: " .. pr.title })
+    local reviewer = start_round(workspace, origin, pr, 1)
+    return { session = reviewer.id, workspace = workspace.id }
+  end)
 end
 
--- Start reviewing a pull request, or say where its review is. Returns the
--- session to open.
+local function start_key(params) return params.repo:lower() .. "#" .. params.number end
+
+-- Start reviewing a pull request, or say where its review is. A start goes on
+-- in the background, and M.outcome tells how it ended.
 function M.start(params)
   local workspace, review = current_for(params.repo, params.number)
   if review then
@@ -555,12 +624,37 @@ function M.start(params)
       running = running or nil, waiting = not running or nil,
     }
   end
-  -- Nothing else runs in this process until that returns, so no second review can start meanwhile.
-  return begin(params)
+  local key = start_key(params)
+  if not (starts[key] and starts[key].running) then
+    local this = { running = true }
+    starts[key] = this
+    util.async(function()
+      this.ok, this.result = pcall(begin, params)
+      this.running = nil
+      host.touch()
+    end)
+  end
+  return { starting = true }
+end
+
+-- How the start of a review ended, told once: the session to open, or the
+-- failure. Nothing when none is known, as after a restart.
+function M.outcome(params)
+  local key = start_key(params)
+  local start = starts[key]
+  if not start then return {} end
+  if start.running then return { starting = true } end
+  starts[key] = nil
+  if not start.ok then error(start.result, 0) end
+  return start.result
+end
+
+function M.is_starting()
+  return vim.iter(vim.tbl_values(starts)):any(function(start) return start.running == true end)
 end
 
 function M.setup(given)
-  host = given
+  host, starts = given, {}
   -- `known` holds the details of pull requests that the searches leave out.
   list = { groups = { mine = {}, review = {}, team = {} }, repositories = {}, known = {}, loading = false }
   for _, step in ipairs({ "next_mine", "post", "choose", "next_theirs", "after_explain", "after_fix" }) do

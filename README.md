@@ -410,10 +410,12 @@ The others are dimmed and say `no project here`.
   workspace detached at its newest commit. Picking it again reuses that
   workspace, moved to the newest commit, unless you archived it.
 
-While a review starts, or a workspace is un-archived for one, avi waits at most
-about 15 seconds for each call to GitHub or git's remote. After that it says
-which one did not answer and starts nothing, so you can try again. Preparing a
-new worktree goes on in the background and can take longer.
+Starting a review happens in the background. The list says
+`Starting the review…` and stays usable, and avi and its other sessions keep
+working meanwhile. If GitHub or git's remote does not answer in time, avi says
+so and starts nothing, so you can try again. You can close the list: the new
+session appears in the sidebar, and avi says so if the review could not start.
+The list starts one review at a time.
 
 The reviewer is a chat in that workspace named `Review #<n>`, in ask mode. When
 another agent is installed it uses that one rather than the session's, which on

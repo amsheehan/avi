@@ -2584,17 +2584,19 @@ local function pull_request(number, title, fields)
 end
 
 -- Answer for the background process: `groups` in the list, and what
--- `start(params)` returns when a review is started. Returns what the list
--- replies, to change, and the parameters of each call.
-local function stub_reviews(groups, start)
+-- `start(params)` returns when a review is started, or `outcome(params)` when
+-- it is asked how that ended. Returns what the list replies, to change, and the
+-- parameters of each call.
+local function stub_reviews(groups, start, outcome)
   local reply = { loading = false, groups = groups }
-  local calls = { reviews = {}, review_start = {} }
+  local calls = { reviews = {}, review_start = {}, review_outcome = {} }
   local original = client.call
   t.defer(function() client.call = original end)
   client.call = function(method, params)
     if not calls[method] then return original(method, params) end
     table.insert(calls[method], params or {})
     if method == "reviews" then return vim.deepcopy(reply) end
+    if method == "review_outcome" then return outcome(params) end
     return start(params)
   end
   return reply, calls
@@ -2912,16 +2914,138 @@ function T.picking_one_asks_before_a_review_beside_a_working_session_or_in_a_new
     "each answer is remembered")
 end
 
-function T.keys_typed_while_a_review_starts_do_not_answer_its_question()
-  setup()
-  stub_reviews({ mine = { pull_request(41, "Add the feature") } }, function()
-    vim.api.nvim_input("y")
-    return nil, "busy", { busy = true }
+-- Reviews that start in the background. What `ends[1]` holds is how the start
+-- ended: what client.call returns for it. It is told once.
+local function slow_reviews(groups)
+  local ends = {}
+  local _, calls = stub_reviews(groups, function() return { starting = true } end, function()
+    if not ends[1] then return { starting = true } end
+    return unpack(table.remove(ends, 1), 1, 3)
   end)
+  return ends, calls
+end
+local starting_title = "Code review · Starting the review…"
+
+function T.a_review_starts_while_the_list_stays_usable()
+  local repo = setup()
+  local id = client.call("start", { directory = repo, text = "ECHO reviewer" }).session
+  local ends, calls = slow_reviews({ mine = { pull_request(41, "Add the feature"), pull_request(42, "Another") } })
+  local said = messages_said()
   open_reviews()
-  vim.fn.maparg("<CR>", "n", false, true).callback() -- keys() would keep what is typed out of reach
-  wait_for_title("Review anyway?")
-  t.eq(0, vim.fn.getchar(0), "what was typed is still waiting")
+  local list = vim.api.nvim_get_current_win()
+  keys("<CR>")
+  t.ok(title_has(starting_title))
+  t.match("^  %S+ app #41", vim.api.nvim_get_current_line(), "its row has the mark of a running review")
+  avi._on_state()
+  t.eq({ { repo = "me/app", number = 41 } }, calls.review_outcome)
+  t.ok(title_has(starting_title), "nothing changes until it has ended")
+  keys("j")
+  t.match("^    app #42", vim.api.nvim_get_current_line())
+  keys("<CR>")
+  t.eq({ "A review is already starting." }, said)
+  t.eq(1, #calls.review_start)
+  t.eq(list, vim.api.nvim_get_current_win())
+  keys("r")
+  t.ok(title_has(starting_title))
+
+  ends[1] = { { session = id, workspace = "w" } }
+  avi._on_state()
+  t.wait(function() return chat.active() and chat.active().id == id end, 3000, "the session did not open")
+  t.ok(not vim.api.nvim_win_is_valid(list), "the list is gone")
+  local asked = #calls.review_outcome
+  avi._on_state()
+  t.eq(asked, #calls.review_outcome, "nothing is pending any more")
+  t.eq(1, #said)
+end
+
+function T.a_question_that_comes_after_the_start_leads_to_another_one()
+  setup()
+  local ends, calls = slow_reviews({ mine = { pull_request(41, "Add the feature") } })
+  open_reviews()
+  keys("<CR>")
+  ends[1] = { nil, "It is archived.", { error = "It is archived.", archived = true, name = "Rate limits" } }
+  avi._on_state()
+  wait_for_title('This pull request\'s session \\"Rate limits\\" is archived. Un-archive it to review?')
+  keys("y")
+  t.wait(function() return #calls.review_start == 2 end)
+  t.eq({ repo = "me/app", number = 41, unarchive = true }, calls.review_start[2])
+  t.ok(title_has(starting_title))
+  avi._on_state()
+  t.eq({ repo = "me/app", number = 41 }, calls.review_outcome[2])
+end
+
+function T.a_start_that_fails_later_says_why_and_leaves_the_list_open()
+  setup()
+  local ends = slow_reviews({ mine = { pull_request(41, "Add the feature") } })
+  local said = messages_said()
+  open_reviews()
+  keys("<CR>")
+  ends[1] = { nil, "GitHub did not answer. Try again.", { error = "GitHub did not answer. Try again." } }
+  avi._on_state()
+  t.wait(function() return #said > 0 end)
+  t.eq({ "GitHub did not answer. Try again." }, said)
+  t.ok(title_has(" Code review "))
+  t.match("^    app #41", vim.api.nvim_get_current_line())
+  -- The background process was restarted meanwhile, so it knows of no start.
+  keys("<CR>")
+  ends[1] = { {} }
+  avi._on_state()
+  t.wait(function() return #said > 1 end)
+  t.eq("avi no longer knows how the start of this review ended. Pick the pull request again.", said[2])
+  t.ok(title_has(" Code review "))
+end
+
+function T.a_start_that_ends_after_the_list_was_closed_only_tells_of_a_failure()
+  local repo = setup()
+  local id = client.call("start", { directory = repo, text = "ECHO reviewer" }).session
+  local ends, calls = slow_reviews({ mine = { pull_request(41, "Add the feature") } })
+  local said = messages_said()
+  open_reviews()
+  keys("<CR>")
+  keys("q")
+  avi._on_state()
+  t.eq(1, #calls.review_outcome, "the start goes on")
+  ends[1] = { nil, "It is archived.", { error = "It is archived.", archived = true, name = "Rate limits" } }
+  avi._on_state()
+  avi._on_state()
+  vim.wait(50)
+  t.eq({ "It is archived." }, said, "a question is only told")
+  t.ok(not in_float())
+
+  open_reviews()
+  t.ok(title_has(" Code review "))
+  keys("<CR>")
+  keys("q")
+  ends[1] = { { session = id, workspace = "w" } }
+  avi._on_state()
+  vim.wait(50)
+  t.eq(nil, chat.active())
+  t.ok(not in_float())
+  t.eq(1, #said)
+end
+
+function T.the_background_process_is_polled_for_how_a_start_ended()
+  setup()
+  local bin, path = t.tmp(), vim.env.PATH
+  t.write(bin .. "/gh", "#!/bin/sh\nsleep 0.5\necho 'no such pull request' >&2\nexit 1\n")
+  t.sh(bin, "chmod +x gh")
+  vim.env.PATH = bin .. ":" .. path
+  t.defer(function() vim.env.PATH = path end)
+  local call, reply = client.call, { groups = { mine = { pull_request(41, "Add the feature") } } }
+  t.defer(function() client.call = call end)
+  client.call = function(method, params)
+    if method == "reviews" then return vim.deepcopy(reply) end
+    return call(method, params)
+  end
+  local said = messages_said()
+  open_reviews()
+  local began = vim.uv.now()
+  keys("<CR>")
+  t.ok(vim.uv.now() - began < 400, "the call does not wait for GitHub")
+  t.ok(title_has(starting_title))
+  t.wait(function() return #said > 0 end, 3000, "the failure was not noticed")
+  t.eq({ "no such pull request" }, said)
+  t.ok(title_has(" Code review "))
 end
 
 function T.a_review_that_cannot_start_says_why_and_leaves_the_list_open()

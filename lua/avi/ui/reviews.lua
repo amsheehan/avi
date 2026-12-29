@@ -16,6 +16,7 @@ local list    -- the open picker
 local reply   -- what the background process said last
 local actions
 local turning -- whether a mark in the list is a spinner
+local pending -- what the review that is starting in the background was started with
 
 local function is_open() return list ~= nil and vim.api.nvim_win_is_valid(list.window) end
 
@@ -48,7 +49,8 @@ local function notes(pr, mine)
 end
 
 local function mark_of(pr)
-  local status = pr.stage and pr.stage ~= "asking" and "active" or pr.status
+  local starting = pending and pending.repo == pr.repo and pending.number == pr.number
+  local status = (starting or pr.stage and pr.stage ~= "asking") and "active" or pr.status
   if not status then return " " end
   turning = turning or status == "active" or status == "preparing"
   return sidebar.icon(status)
@@ -127,6 +129,7 @@ local function items()
 end
 
 local function title()
+  if pending then return "Code review · Starting the review…" end
   local known = vim.iter(headings):any(function(heading) return #(reply.groups[heading[1]] or {}) > 0 end)
   return "Code review" .. (reply.loading and known and " · Loading…" or "")
 end
@@ -136,8 +139,8 @@ local function ask(params)
   reply = found or { groups = {}, problem = problem }
 end
 
-local function draw(busy)
-  if is_open() then list.update(items(), busy or title()) end
+local function draw()
+  if is_open() then list.update(items(), title()) end
 end
 
 -- What a review is refused for unless the user agrees: the flag of the
@@ -148,28 +151,44 @@ local questions = {
   { "branch_gone", "Its branch no longer exists. Review in a new workspace instead?", "fresh" },
 }
 
-local function start(params)
-  draw("Code review · Starting the review…")
-  vim.cmd.redraw() -- the call waits for GitHub
-  local result, problem, why = client.call("review_start", params)
-  -- Keys pressed meanwhile must not answer a question that was not there yet.
-  -- (While a macro runs, getchar never says that there are no more.)
-  for _ = 1, 100 do
-    if vim.fn.getchar(0) == 0 then break end
-  end
-  if result then
-    if is_open() then list.close() end
+local start
+
+-- How the start with `params` ended. Without a list there is nobody to ask, and
+-- the new session is in the sidebar.
+local function ended(params, result, problem, why)
+  if result and result.session then
+    if not is_open() then return end
+    list.close()
     return actions.open(result.session)
   end
   draw()
-  for _, question in ipairs(questions) do
+  for _, question in ipairs(is_open() and questions or {}) do
     if why and why[question[1]] then
       return picker.confirm(question[2]:format(why.name), function()
         start(vim.tbl_extend("force", params, { [question[3]] = true }))
       end)
     end
   end
-  vim.notify(problem, vim.log.levels.ERROR)
+  vim.notify(problem or "avi no longer knows how the start of this review ended. Pick the pull request again.",
+    vim.log.levels.ERROR)
+end
+
+start = function(params)
+  if pending then return vim.notify("A review is already starting.") end
+  local result, problem, why = client.call("review_start", params)
+  if not (result and result.starting) then return ended(params, result, problem, why) end
+  pending = params
+  draw()
+end
+
+-- See whether the review that is starting has started.
+local function check_pending()
+  local params = pending
+  local result, problem, why = client.call("review_outcome", { repo = params.repo, number = params.number })
+  if result and result.starting then return end
+  pending = nil
+  -- Later, for this runs inside of client.poll, and opening a session polls.
+  vim.schedule(function() ended(params, result, problem, why) end)
 end
 
 local function choose(item)
@@ -200,6 +219,7 @@ function M.open(given)
 end
 
 function M.on_state()
+  if pending then check_pending() end
   if not is_open() then return end
   ask()
   draw()

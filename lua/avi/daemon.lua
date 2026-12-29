@@ -1363,9 +1363,17 @@ end
 function api.unarchive(params)
   local workspace = get_workspace(params.workspace)
   if not workspace.archived_at then return true end
+  -- Inside a coroutine other calls run while git does, so what they may have
+  -- changed is looked at again before anything is done.
+  local function already_back()
+    if state.workspaces[workspace.id] ~= workspace then fail("The workspace was deleted meanwhile.") end
+    if removing[workspace.id] then fail("The old worktree is still being removed. Try again in a moment.") end
+    return not workspace.archived_at
+  end
   local repository = workspace.repository
   if not workspace.managed then
     local current = repository and git.current_branch(workspace.dir)
+    if already_back() then return true end
     if repository and workspace.branch and current ~= workspace.branch then
       error({
         avi = "Your checkout is on " .. (current or "no branch") .. ". Switch it to " .. workspace.branch .. " first.",
@@ -1378,7 +1386,7 @@ function api.unarchive(params)
     return true
   end
   -- Until it ends, the branch may still be deleted although the directory is gone.
-  if removing[workspace.id] then fail("The old worktree is still being removed. Try again in a moment.") end
+  if already_back() then return true end
   local checkout = workspace.branch and { branch = workspace.branch } or workspace.checkout or {}
   local gone
   if workspace.dir and vim.uv.fs_stat(workspace.dir) then
@@ -1391,13 +1399,14 @@ function api.unarchive(params)
   elseif checkout.branch and worktree.find_branch(repository, checkout.branch) ~= "local" then
     -- Only origin can have it, and what is known of origin may be out of date.
     if git.has_remote(repository) then
-      local _, problem, silent = git.fetch(repository, reviewflow.network_timeout)
-      if silent then fail(problem) end
+      local _, problem, unfinished = git.fetch(repository)
+      if unfinished then fail(problem) end
     end
     gone = not worktree.find_branch(repository, checkout.branch) and "branch " .. checkout.branch
   elseif checkout.detach then
     gone = not git.ref_exists(repository, checkout.detach) and "commit " .. checkout.detach:sub(1, 7)
   end
+  if already_back() then return true end
   if gone then
     error({ avi = "The " .. gone .. " no longer exists, so this workspace cannot be un-archived.", branch_gone = true }, 0)
   end
@@ -1475,6 +1484,7 @@ reviewflow.setup(review_host)
 
 function api.reviews(params) return reviewflow.list(params) end
 function api.review_start(params) return reviewflow.start(params) end
+function api.review_outcome(params) return reviewflow.outcome(params) end
 
 local busy
 
@@ -1558,7 +1568,7 @@ busy = function()
   for _, workspace in pairs(state.workspaces) do
     if workspace.status == "preparing" then return true end
   end
-  return false
+  return reviewflow.is_starting()
 end
 
 local function refresh_floating()
