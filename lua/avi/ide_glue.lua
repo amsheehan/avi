@@ -89,11 +89,12 @@ end
 
 -- What needs the user in avi, which they cannot see now ------------------------------
 
-local badge -- the window that says so
+local badge, badge_buffer -- the window that says so, and what is in it
 
 local function draw_badge()
   local waiting = AviIde.state.attention or {}
-  local up = badge and vim.api.nvim_win_is_valid(badge)
+  -- One in which a plugin has put something else is not avi's any more.
+  local up = badge and vim.api.nvim_win_is_valid(badge) and vim.api.nvim_win_get_buf(badge) == badge_buffer
   -- A float belongs to one tab page: follow the one being looked at.
   if up and (#waiting == 0 or vim.api.nvim_win_get_tabpage(badge) ~= vim.api.nvim_get_current_tabpage()) then
     vim.api.nvim_win_close(badge, true)
@@ -113,9 +114,9 @@ local function draw_badge()
   if up then
     vim.api.nvim_win_set_config(badge, place)
   else
-    local buffer = vim.api.nvim_create_buf(false, true)
-    vim.bo[buffer].bufhidden = "wipe"
-    badge = vim.api.nvim_open_win(buffer, false, vim.tbl_extend("error", place, {
+    badge_buffer = vim.api.nvim_create_buf(false, true)
+    vim.bo[badge_buffer].bufhidden = "wipe"
+    badge = vim.api.nvim_open_win(badge_buffer, false, vim.tbl_extend("error", place, {
       style = "minimal", focusable = false, zindex = 200, noautocmd = true, -- under the transition
       border = "none", -- not the user's 'winborder'
     }))
@@ -123,7 +124,7 @@ local function draw_badge()
     -- As a default, the user's own definition wins, and a colorscheme does not clear it.
     vim.api.nvim_set_hl(0, "AviIdeBadge", { link = "DiagnosticWarn", default = true })
   end
-  vim.api.nvim_buf_set_lines(vim.api.nvim_win_get_buf(badge), 0, -1, false, { text })
+  vim.api.nvim_buf_set_lines(badge_buffer, 0, -1, false, { text })
 end
 
 -- avi says that this changed: a list of { name, count }, for each project.

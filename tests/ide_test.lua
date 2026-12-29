@@ -2516,6 +2516,27 @@ function T.nothing_the_user_does_loses_the_badge()
   t.wait(function() return ui.on() == "avi" end, 5000, "avi never took the screen back\n" .. ui.screen())
 end
 
+-- No key reaches the badge's window, but a plugin that goes through all windows does.
+function T.a_file_put_in_the_badges_window_is_left_alone()
+  local ui = helpers.avi()
+  local server = to_ide(ui)
+  tell(server, { "cograph", 2 })
+  local taken = server.lua([[
+    local window = vim.iter(vim.api.nvim_list_wins()):find(function(one)
+      return vim.api.nvim_win_get_config(one).relative ~= ""
+    end)
+    vim.cmd.edit("README.md")
+    vim.api.nvim_win_set_buf(window, vim.api.nvim_get_current_buf())
+    return window
+  ]])
+  tell(server, { "cograph", 3 })
+  t.eq({ "hello", false }, server.lua("return { vim.fn.getline(1), vim.bo.modified }"))
+  badge(ui, "cograph 3")
+  tell(server)
+  t.eq(true, server.lua("return vim.api.nvim_win_is_valid(...)", taken), "nor is its window closed")
+  t.eq(2, server.lua("return #vim.api.nvim_list_wins()"), "while the badge is")
+end
+
 function T.the_badge_is_under_the_transition()
   local ui = helpers.avi()
   local server = to_ide(ui)
@@ -2576,10 +2597,11 @@ function T.a_stuck_ide_gets_one_message_at_a_time_and_then_the_last_state()
   t.eq(1, ui.lua("return _G.most"), "messages at a time")
 end
 
--- Which programs avi would run to notify the user, instead of running them.
+-- Which programs avi would run on macOS to notify the user, instead of running them.
 local function notifications(ui)
   ui.lua([[
-    local system = vim.system
+    local has, system = vim.fn.has, vim.system
+    vim.fn.has = function(feature) return feature == "mac" and 1 or has(feature) end
     _G.ran = {}
     vim.system = function(command, ...)
       if command[1] ~= "osascript" and command[1] ~= "afplay" then return system(command, ...) end
