@@ -74,14 +74,60 @@ local function setup()
   return repo, clone, fake
 end
 
+-- The id of the open session, once the machine has started it.
+local function started()
+  return t.wait(function()
+    local id = chat.active() and chat.active().id
+    return id and client.state.sessions[id] and not client.state.sessions[id].stand_in and id
+  end, 20000, "no session")
+end
+
 local function start_cloud_chat(prompt)
   to_row(function(row) return row.project end)
   avi.cloud()
-  t.match("󰅟 cloud", header():gsub("connecting…", "cloud"), "the draft says where it will run")
+  t.match("󰅟 cloud", header(), "the draft says where it will run")
   vim.api.nvim_buf_set_lines(chat.active().composer, 0, -1, false, { prompt })
   chat._send(chat.active())
-  t.wait(function() return chat.active() and chat.active().id end, 20000, "no session")
-  return chat.active().id
+  return started()
+end
+
+local function set_composer(text) vim.api.nvim_buf_set_lines(chat.active().composer, 0, -1, false, vim.split(text, "\n")) end
+local function say(text)
+  set_composer(text)
+  chat._send(chat.active())
+end
+local function done(id) t.wait(function() return client.state.sessions[id].agent == "done" end, 10000, "still working") end
+
+-- End the connection as if nothing had happened for a while.
+local function fall_asleep()
+  remote.idle_ms = 0
+  t.wait(function() remote.tick() return remote.status(name) == "off" end, 5000, "something is still going on")
+  remote.idle_ms = 60000
+  client.poll()
+end
+
+-- What fn() takes, which must be too little to have waited for the machine.
+local function at_once(fn)
+  local from = vim.uv.hrtime()
+  fn()
+  local took = (vim.uv.hrtime() - from) / 1e6
+  t.ok(took < 400, "it took " .. took .. " ms")
+end
+
+local function messages_shown()
+  local shown, notify = {}, vim.notify
+  vim.notify = function(text) shown[#shown + 1] = text end
+  t.defer(function() vim.notify = notify end)
+  return function() return table.concat(shown, "\n") end
+end
+
+-- The prompts that the machine has of a session, in order.
+local function prompts(id)
+  local list = {}
+  for _, item in ipairs((client.transcripts[id] or {}).items or {}) do
+    if item.type == "user" then list[#list + 1] = item.text end
+  end
+  return list
 end
 
 function T.a_cloud_session_is_in_the_same_list_and_opens_here()
@@ -156,6 +202,7 @@ function T.changes_files_and_search_are_the_machines()
   t.write(there .. "/src/new.lua", "one\ntwo\n")
   avi.changes()
   local view = t.ok(changes._views[workspace.id])
+  t.wait(function() return view.files[2] and view.shown end)
   t.eq({ "src/app.lua", "src/new.lua" }, vim.tbl_map(function(file) return file.path end, view.files))
   t.eq(2, view.files[2].added, "lines of a new file are counted there")
   t.match("local a = 2", text_of(view.diff_buffer))
@@ -163,6 +210,7 @@ function T.changes_files_and_search_are_the_machines()
   -- A file opens, is saved there, and keeps its missing last newline.
   t.write(there .. "/src/bare.lua", "return 1")
   avi.edit(workspace.dir .. "/src/bare.lua", 1)
+  t.wait(function() return vim.bo.modifiable end)
   t.eq("return 1", text_of(0))
   t.eq("lua", vim.bo.filetype)
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { "return 2" })
@@ -181,6 +229,88 @@ function T.changes_files_and_search_are_the_machines()
   t.eq(nil, found)
 end
 
+function T.changes_files_and_terminals_open_before_the_machine_answers()
+  local _, _, fake = setup()
+  local id = start_cloud_chat("ECHO hi")
+  done(id)
+  local workspace = client.state.workspaces[client.state.sessions[id].workspace]
+  local _, there = remote.split(workspace.dir)
+  local long = {}
+  for index = 1, 60 do long[index] = "line " .. index end
+  t.write(there .. "/src/app.lua", table.concat(long, "\n") .. "\n")
+  t.write(there .. "/src/new.lua", "one\n")
+  t.write(fake .. "/slow", "0.8")
+  -- Changes.
+  fall_asleep()
+  at_once(avi.changes)
+  local view = changes._views[workspace.id]
+  t.match("Loading…", text_of(view.tree_buffer))
+  t.wait(function() return text_of(view.diff_buffer):find("line 60", 1, true) end)
+  t.match("app.lua", text_of(view.tree_buffer))
+  -- The next file takes a while: the first one's diff does not stand in for it.
+  fall_asleep()
+  at_once(function()
+    vim.api.nvim_set_current_win(view.tree_window)
+    vim.api.nvim_feedkeys("j", "x", false)
+  end)
+  t.wait(function() return text_of(view.diff_buffer) == "  Loading…" end)
+  t.wait(function() return text_of(view.diff_buffer):find("one", 1, true) end)
+  -- Opened again, what was there is there.
+  vim.api.nvim_feedkeys("q", "x", false)
+  fall_asleep()
+  at_once(avi.changes)
+  t.match("app.lua", text_of(view.tree_buffer))
+  t.wait(function() return remote.status(name) == "on" end)
+  vim.api.nvim_feedkeys("q", "x", false)
+  -- A file, at its line.
+  fall_asleep()
+  at_once(function() avi.edit(workspace.dir .. "/src/app.lua", 40) end)
+  t.eq("Loading…", text_of(0))
+  t.wait(function() return text_of(0):find("line 60", 1, true) end)
+  t.eq(40, vim.api.nvim_win_get_cursor(0)[1])
+  t.eq(false, vim.bo.modified)
+  -- Finding one.
+  fall_asleep()
+  local pane
+  at_once(function() pane = require("avi.ui.explore").open({ dir = workspace.dir, mode = "files", on_open = function() end }) end)
+  t.match("Loading…", text_of(pane.list))
+  t.wait(function() return text_of(pane.list):find("src/new.lua", 1, true) end)
+  t.wait(function() return #text_of(pane.preview) > 0 end)
+  pane.close()
+  -- A terminal, and one that is put away before it is there.
+  if vim.fn.executable("tmux") ~= 1 then return end
+  avi.open(id)
+  for _, stays in ipairs({ false, true }) do
+    fall_asleep()
+    at_once(avi.terminal)
+    t.match("Opening…", text_of(0))
+    if not stays then avi.terminal() end
+    t.wait(function() return remote.status(name) == "on" end)
+    vim.wait(200)
+    t.eq(stays, require("avi.ui.terminal").is_open())
+  end
+  t.wait(function() return vim.bo.buftype == "terminal" end)
+  avi.terminal()
+end
+
+function T.views_say_when_the_machine_is_out_of_reach()
+  local _, _, fake = setup()
+  local id = start_cloud_chat("ECHO hi")
+  done(id)
+  local workspace = client.state.workspaces[client.state.sessions[id].workspace]
+  fall_asleep()
+  t.write(fake .. "/unreachable", "")
+  local shown = messages_shown()
+  avi.changes()
+  t.wait(function() return text_of(changes._views[workspace.id].tree_buffer):find("could not be read", 1, true) end)
+  t.match("no route to host", shown())
+  t.eq(nil, shown():find("traceback", 1, true))
+  vim.api.nvim_feedkeys("q", "x", false)
+  avi.terminal()
+  t.wait(function() return shown():find("Could not open the terminal", 1, true) end)
+  t.eq(false, require("avi.ui.terminal").is_open())
+end
+
 function T.a_file_that_cannot_be_read_cannot_be_overwritten()
   setup()
   local message
@@ -188,6 +318,8 @@ function T.a_file_that_cannot_be_read_cannot_be_overwritten()
   vim.notify = function(text) message = text end
   t.defer(function() vim.notify = notify end)
   avi.edit(remote.path(name, "~/missing.txt"))
+  t.eq(false, pcall(vim.cmd.write), "nor while it loads")
+  t.wait(function() return message end)
   t.match("No such file", message)
   t.eq(false, vim.bo.modifiable)
 end
@@ -206,6 +338,8 @@ function T.an_approval_can_be_answered_after_the_machine_slept()
   remote.idle_ms = 60000
   chat._answer(chat.active())
   vim.api.nvim_feedkeys("y", "x", false)
+  t.wait(function() return #client.state.sessions[id].requests == 0 end)
+  t.ok(remote.status(name) ~= "on", "answered before there is a connection")
   t.wait(function() return client.state.sessions[id].agent == "done" end, 10000)
   t.wait(function() return transcript():find("Wrote the file", 1, true) end)
   t.match("Write  written.txt", transcript(), "paths are shown from the session's folder")
@@ -272,16 +406,244 @@ end
 function T.an_unreachable_machine_says_so_and_keeps_the_prompt()
   local _, _, fake = setup()
   t.write(fake .. "/unreachable", "")
-  local messages, notify = {}, vim.notify
-  vim.notify = function(text) messages[#messages + 1] = text end
-  t.defer(function() vim.notify = notify end)
+  local shown = messages_shown()
   to_row(function(row) return row.project end)
   avi.cloud()
-  vim.api.nvim_buf_set_lines(chat.active().composer, 0, -1, false, { "precious words" })
-  chat._send(chat.active())
-  t.match("failed: ssh: no route to host", table.concat(messages, "\n"))
+  say("precious words")
+  t.wait(function() return shown():find("failed: ssh: no route to host", 1, true) end)
   t.eq("precious words", text_of(chat.active().composer))
+  t.eq(nil, chat.active().id, "back in the draft")
   t.eq(nil, cloud_session())
+end
+
+function T.typing_wakes_the_machine()
+  local _, _, fake = setup()
+  local id = start_cloud_chat("ECHO one")
+  done(id)
+  fall_asleep()
+  local composer = chat.active().composer
+  local function type_a_key() vim.api.nvim_exec_autocmds("TextChangedI", { buffer = composer }) end
+  t.write(fake .. "/unreachable", "")
+  type_a_key()
+  t.wait(function() return remote.status(name) == "off" end)
+  local tries = #vim.split(t.read(fake .. "/ssh.log"), "\n")
+  type_a_key()
+  type_a_key()
+  vim.wait(100)
+  t.eq(tries, #vim.split(t.read(fake .. "/ssh.log"), "\n"), "not again at every key")
+  os.remove(fake .. "/unreachable")
+  avi.open(id)
+  chat.close()
+  avi.open(id)
+  t.wait(function() return remote.status(name) == "on" end)
+  fall_asleep()
+  vim.api.nvim_exec_autocmds("TextChangedI", { buffer = chat.active().composer })
+  t.wait(function() return remote.status(name) == "on" end)
+end
+
+function T.a_message_to_a_sleeping_machine_is_there_at_once()
+  local _, _, fake = setup()
+  local id = start_cloud_chat("ECHO one")
+  done(id)
+  fall_asleep()
+  t.write(fake .. "/slow", "0.8")
+  local picture = t.tmp() .. "/shot.png"
+  t.write(picture, "\137PNG\r\n")
+  chat.active().attachments = { { path = picture, label = "shot.png" } }
+  at_once(function() say("ECHO two") end)
+  t.match("┃ ECHO two\n┃ ⌁ shot.png\n\n.*is working", transcript())
+  t.match("󰅟 cloud", header())
+  t.eq("", text_of(chat.active().composer))
+  t.eq({}, chat.active().attachments)
+  at_once(function() say("ECHO three") end) -- must not overtake the one with a file
+  t.match("Queued %(1%)\n    1. ECHO three", transcript())
+  t.ok(remote.status(name) ~= "on", "all that before there was a connection")
+  local _, colour = remote.mark({ cloud = name })
+  t.eq("AviInfo", colour)
+  t.wait(function() return transcript():find("PROMPT[ECHO three]", 1, true) end, 15000)
+  done(id)
+  t.eq({ "ECHO one", "ECHO two", "ECHO three" }, prompts(id))
+  local _, count = transcript():gsub("┃ ECHO two", "")
+  t.eq(1, count)
+end
+
+function T.messages_that_do_not_arrive_come_back_in_order()
+  local _, _, fake = setup()
+  local id = start_cloud_chat("ECHO one")
+  done(id)
+  fall_asleep()
+  t.write(fake .. "/unreachable", "")
+  local shown = messages_shown()
+  local file = t.tmp() .. "/notes.txt"
+  t.write(file, "notes")
+  chat.active().attachments = { { path = file, label = "notes.txt" } }
+  say("first\nof two lines")
+  say("second")
+  set_composer("not sent yet")
+  t.wait(function() return shown():find("no route to host", 1, true) end)
+  client.poll()
+  t.eq("first\nof two lines\nsecond\nnot sent yet", text_of(chat.active().composer))
+  t.eq("notes.txt", chat.active().attachments[1].label)
+  t.eq(nil, transcript():find("second", 1, true))
+  t.eq("done", client.state.sessions[id].agent)
+  t.eq(nil, shown():find("may still have received", 1, true))
+  t.eq(nil, shown():find("finished", 1, true))
+end
+
+function T.a_message_that_may_have_arrived_says_so()
+  setup()
+  local id = start_cloud_chat("ECHO one")
+  done(id)
+  local shown = messages_shown()
+  for _, channel in ipairs(vim.api.nvim_list_chans()) do
+    if channel.argv and table.concat(channel.argv, " "):find("avi bridge", 1, true) then
+      vim.uv.kill(-vim.fn.jobpid(channel.id), "sigkill")
+      say("ECHO two") -- before avi has noticed
+    end
+  end
+  t.wait(function() return shown():find("may still have received this", 1, true) end)
+  t.eq("ECHO two", text_of(chat.active().composer))
+end
+
+function T.settings_and_names_change_at_once()
+  local _, _, fake = setup()
+  local id = start_cloud_chat("ECHO one")
+  done(id)
+  fall_asleep()
+  t.write(fake .. "/slow", "0.8")
+  at_once(function()
+    set_composer("/model opus")
+    chat._send(chat.active())
+  end)
+  t.match("claude opus", header())
+  client.act("session_update", { session = id, fields = { name = "Better name", pinned = true } }, function() end)
+  t.match("Pinned\n[^\n]*Better name", sidebar_text())
+  t.ok(remote.status(name) ~= "on")
+  t.wait(function() return remote.status(name) == "on" end)
+  vim.wait(300)
+  t.match("claude opus", header())
+  t.eq("Better name", client.state.sessions[id].name)
+  -- What does not arrive is taken back.
+  fall_asleep()
+  t.write(fake .. "/unreachable", "")
+  client.act("session_update", { session = id, fields = { name = "Worse name" } }, function() end)
+  t.eq("Worse name", client.state.sessions[id].name)
+  t.wait(function() return client.state.sessions[id].name == "Better name" end)
+end
+
+function T.a_new_session_is_open_before_the_machine_has_it()
+  local _, _, fake = setup()
+  t.write(fake .. "/slow", "0.8")
+  to_row(function(row) return row.project end)
+  avi.cloud()
+  at_once(function() say("ECHO start") end)
+  local view = chat.active()
+  t.ok(client.state.sessions[view.id].stand_in)
+  t.match("ECHO start", transcript())
+  t.match("ECHO start 󰅟", sidebar_text())
+  say("ECHO more")
+  set_composer("half a thou")
+  local id = started()
+  t.eq(view, chat.active(), "the same view goes on")
+  t.eq(id, sidebar.selected)
+  t.eq("half a thou", text_of(view.composer))
+  t.wait(function() return transcript():find("PROMPT[ECHO more]", 1, true) end, 15000)
+  t.eq({ "ECHO start", "ECHO more" }, prompts(id))
+  local rows = 0
+  for _ in sidebar_text():gmatch("ECHO start") do rows = rows + 1 end
+  t.eq(1, rows, sidebar_text())
+end
+
+function T.a_new_session_does_not_pull_you_back()
+  local repo, _, fake = setup()
+  local here = client.call("start", { directory = repo, text = "ECHO local", provider = "claude" }).session
+  client.poll()
+  t.write(fake .. "/slow", "0.5")
+  to_row(function(row) return row.project end)
+  avi.cloud()
+  say("ECHO away")
+  avi.open(here)
+  t.wait(function() return cloud_session() and not cloud_session().stand_in end, 15000)
+  t.eq(here, chat.active().id)
+  done(cloud_session().id)
+  -- One that fails waits in the draft for when you come back.
+  fall_asleep()
+  t.write(fake .. "/unreachable", "")
+  local shown = messages_shown()
+  to_row(function(row) return row.project end)
+  avi.cloud()
+  t.eq("", text_of(chat.active().composer))
+  say("precious")
+  set_composer("and more")
+  avi.open(here)
+  t.wait(function() return shown():find("no route to host", 1, true) end)
+  t.eq(here, chat.active().id)
+  to_row(function(row) return row.project end)
+  avi.cloud()
+  t.eq("precious\nand more", text_of(chat.active().composer))
+end
+
+function T.a_conversation_is_kept_here()
+  local repo, _, fake = setup()
+  local here = client.call("start", { directory = repo, text = "ECHO local", provider = "claude" }).session
+  local id = start_cloud_chat("ECHO one")
+  t.wait(function() return transcript():find("PROMPT[ECHO one]", 1, true) end, 10000)
+  done(id)
+  local resets = 0
+  local on_transcript = client.on_transcript
+  client.on_transcript = function(session, changed)
+    if session == id and not changed then resets = resets + 1 end
+    return on_transcript(session, changed)
+  end
+  avi.open(here)
+  client.call("send", { session = id, text = "ECHO two" }) -- while it is not open
+  avi.open(id)
+  t.match("PROMPT%[ECHO one%]", transcript(), "there at once")
+  t.wait(function() return transcript():find("PROMPT[ECHO two]", 1, true) end, 10000)
+  t.eq(0, resets, "only what was new came")
+  done(id)
+  -- After a restart, with the machine out of reach.
+  avi.open(here)
+  fall_asleep()
+  t.write(fake .. "/unreachable", "")
+  client._reset()
+  start_ui()
+  client.poll()
+  avi.open(id)
+  t.match("PROMPT%[ECHO two%]", transcript())
+  -- Another background process over there counts from the start.
+  os.remove(fake .. "/unreachable")
+  local kept = remote.saved(id)
+  kept.run, kept.cursor = "another", 3
+  table.remove(kept.items)
+  remote.keep(id, kept)
+  chat.close()
+  remote.keep(id, kept)
+  avi.open(id)
+  t.wait(function() return #prompts(id) == 2 and #client.transcripts[id].items > #kept.items end, 10000)
+  -- It goes when the session does.
+  remote.forget(name)
+  t.eq(nil, remote.saved(id))
+end
+
+function T.what_comes_twice_is_added_once()
+  setup()
+  local id = start_cloud_chat("ECHO one")
+  done(id)
+  local data, take = client.transcripts[id], remote.take
+  t.defer(function() remote.take = take end)
+  local at = data.cursor
+  local function arrive(cursor, ops)
+    remote.take = function() return { transcripts = { { id, { cursor = cursor, run = data.run, ops = ops } } } } end
+    client.poll()
+  end
+  local a = { item = { id = "x", type = "assistant", text = "a" } }
+  local function more(text) return { delta = { id = "x", text = text } } end
+  arrive(at + 2, { a, more("b") })
+  arrive(at + 3, { more("b"), more("c") })
+  arrive(at + 2, { a, more("b") })
+  t.eq("abc", data.items[data.index.x].text)
+  t.eq(at + 3, data.cursor)
 end
 
 function T.files_are_copied_to_the_machine_for_the_agent()
@@ -295,7 +657,7 @@ function T.files_are_copied_to_the_machine_for_the_agent()
   view.attachments = { { path = picture, label = "shot.png" } }
   vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, { "ECHO look" })
   chat._send(view)
-  t.wait(function() return chat.active() and chat.active().id end, 20000)
+  started()
   local copies = vim.fn.glob(vim.env.FAKE_REMOTE_HOME .. "/.avi-attachments/*/shot.png", true, true)
   t.eq(1, #copies)
   t.eq(bytes, t.read(copies[1]))
@@ -307,7 +669,7 @@ function T.its_terminal_runs_on_the_machine()
   start_cloud_chat("ECHO hi")
   avi.terminal()
   local buffer = vim.api.nvim_get_current_buf()
-  t.match("Terminal 1 · .*󰅟", vim.api.nvim_win_get_config(0).title[1][1])
+  t.wait(function() return vim.api.nvim_win_get_config(0).title[1][1]:find("Terminal 1 · .*󰅟") end)
   t.eq(name, vim.b[buffer].avi_cloud)
   t.wait(function() return text_of(buffer):find("%S") end, 10000)
   vim.fn.chansend(vim.bo[buffer].channel, "pwd > ~/where\r")

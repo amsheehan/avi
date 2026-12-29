@@ -12,6 +12,7 @@ local slash = require("avi.ui.slash")
 local M = {}
 local views = {} -- key (session id, or "draft") -> view
 local active     -- the view on screen
+local returned = {} -- place of a draft -> what could not be sent from it: { draft, text, files }
 local transcript_window, composer_window
 local namespace = vim.api.nvim_create_namespace("avi-transcript")
 local answer_namespace = vim.api.nvim_create_namespace("avi-answer")
@@ -218,7 +219,12 @@ local function render_footer(view)
     session = session, workspace = workspace_of(view), todos = todos_of(view), now = os.time(),
   }))
   if #view.blocks == 0 and #rendered.lines == 0 then
-    rendered.lines = { "", "  Write a prompt below. Enter sends it; Cmd-Enter or Ctrl-G Enter adds a line." }
+    local hint = "Write a prompt below. Enter sends it; Cmd-Enter or Ctrl-G Enter adds a line."
+    if view.id and session.cloud and not client.transcripts[view.id] then
+      hint = remote.status(session.cloud) == "off" and "The cloud machine could not be reached. Open the session again to retry."
+        or "Loading the conversation…"
+    end
+    rendered.lines = { "", "  " .. hint }
     rendered.marks = { { line = 1, group = "AviDim" } }
   end
   table.insert(rendered.lines, "")
@@ -371,7 +377,7 @@ local function transcript_header(view, session, workspace, child)
   end
   -- Where it runs, when that is not here.
   local place, colour = remote.mark(session)
-  if place ~= "" then place = place .. (remote.status(session.cloud) == "connecting" and " connecting…" or " cloud") end
+  if place ~= "" then place = place .. " cloud" end
   if child then
     local owner = child.parent and client.transcripts[view.id].items[client.transcripts[view.id].index[child.parent]]
     local parent = owner and agents.label(owner) or session.name
@@ -529,15 +535,19 @@ local function notify_error(err)
   if err then vim.notify(tostring(err), vim.log.levels.ERROR) end
 end
 
+local function report(_, err) notify_error(err) end
+
 local function update_session(view, fields)
   if view.draft then
     for key, value in pairs(fields) do view.draft[key] = value end
     headers(view)
     return true
   end
-  local ok, err = client.call("session_update", { session = view.id, fields = fields })
-  notify_error(err)
-  client.poll()
+  local ok = true -- as far as is known, when it is for a cloud machine
+  client.act("session_update", { session = view.id, fields = fields }, function(result, err)
+    ok = result
+    notify_error(err)
+  end)
   return ok
 end
 
@@ -601,12 +611,99 @@ local function highlighted_command(view)
   return slash.selected()
 end
 
+-- Put a message that was not sent back in the composer, above what was typed since.
+local function give_back(view, text, files)
+  if not vim.api.nvim_buf_is_valid(view.composer) then return end
+  if composer_text(view) == "" then
+    set_composer(view, text)
+  else
+    vim.api.nvim_buf_set_lines(view.composer, 0, 0, false, vim.split(text, "\n", { plain = true }))
+  end
+  view.attachments = vim.list_extend(vim.list_slice(files), view.attachments)
+  if view.history[#view.history] == text then table.remove(view.history) end
+  if view == active then headers(view) end
+end
+
+local function draft_place(draft) return draft.directory .. "|" .. (draft.project or "") end
+
+-- The machine did not start the draft's session. Its prompt, and what was
+-- written to the stand-in `id` since, go back to the draft: now if the user is
+-- still there, else when they come back to it.
+local function return_draft(draft, id, text, files)
+  local place, stand_in = draft_place(draft), views[id]
+  local back = returned[place] or { draft = draft, text = {}, files = {} }
+  if text ~= "" then table.insert(back.text, text) end
+  vim.list_extend(back.files, files)
+  if stand_in then
+    if composer_text(stand_in) ~= "" then table.insert(back.text, composer_text(stand_in)) end
+    vim.list_extend(back.files, stand_in.attachments)
+  end
+  returned[place] = back
+  if not active or active ~= stand_in then return end
+  local window = vim.api.nvim_get_current_win()
+  local elsewhere = window ~= transcript_window and window ~= composer_window
+  M.open_draft(draft, transcript_window)
+  if elsewhere then
+    vim.cmd.stopinsert()
+    vim.api.nvim_set_current_win(window)
+  end
+end
+
+-- The machine has started the session that `id` stood in for.
+local function became(id, session)
+  local view = views[id]
+  if not view then return end
+  views[id], views[session], view.id = nil, view, session
+  if view ~= active then return end
+  client.unwatch(id)
+  client.watch(session)
+end
+
+-- Send to a cloud machine: the message is in the conversation from now on, and
+-- comes back if it does not arrive.
+local function send_away(view, message, files, steer)
+  local text = message.text
+  local function prepare(params)
+    local parts, why = attachments.inputs(files, function(path)
+      local data = require("avi.util").read_file(path)
+      if not data then return nil, "it cannot be read." end
+      if #data > 25 * 1024 * 1024 then return nil, "it is larger than 25 MB." end
+      return remote.write(remote.path(remote.of(params), "~/.avi-attachments/" .. vim.fn.sha256(data):sub(1, 12) .. "/" .. vim.fs.basename(path)), data)
+    end)
+    params.parts = parts and #parts > 0 and parts or nil
+    return parts ~= nil, why
+  end
+  vim.cmd.stopinsert()
+  if view.draft then
+    local draft = view.draft
+    view.sent = true
+    local id
+    id = actions.start_away(draft, message, function(result, err)
+      notify_error(err)
+      if result then became(id, result.session) else return_draft(draft, id, text, files) end
+    end, prepare)
+    return
+  end
+  table.insert(view.history, text)
+  view.recall = nil
+  set_composer(view, "")
+  view.attachments = {}
+  message.session, message.steer = view.id, steer or nil
+  client.act("send", message, function(result, err)
+    notify_error(err)
+    if result == nil then give_back(view, text, files) end
+  end, prepare)
+  scroll_to_bottom(view)
+end
+
 local function send(view, steer)
   local session = session_of(view)
   if not session then return end
   local text = composer_text(view)
   if vim.trim(text) == "" and #view.attachments == 0 then
-    if view.draft then
+    if view.draft and session.cloud then
+      send_away(view, { text = "" }, {})
+    elseif view.draft then
       local ok, err = actions.start_draft(view.draft, { text = "" })
       view.sent = ok and true or nil
       notify_error(not ok and err or nil)
@@ -622,15 +719,10 @@ local function send(view, steer)
     end
   end
   local files = vim.list_extend({}, view.attachments)
-  local machine = session.cloud
-  local parts, input_error = attachments.inputs(files, machine and function(path)
-    local data = require("avi.util").read_file(path)
-    if not data then return nil, "it cannot be read." end
-    if #data > 25 * 1024 * 1024 then return nil, "it is larger than 25 MB." end
-    return remote.write(remote.path(machine, "~/.avi-attachments/" .. vim.fn.sha256(data):sub(1, 12) .. "/" .. vim.fs.basename(path)), data)
-  end)
-  if not parts then return notify_error(input_error) end
   local labels = vim.tbl_map(function(file) return file.label end, files)
+  if session.cloud then return send_away(view, { text = text, labels = #labels > 0 and labels or nil }, files, steer) end
+  local parts, input_error = attachments.inputs(files)
+  if not parts then return notify_error(input_error) end
   local message = { text = text, parts = #parts > 0 and parts or nil, labels = #labels > 0 and labels or nil }
   local ok, err
   if view.draft then
@@ -654,14 +746,11 @@ end
 
 local function interrupt(view)
   if view.draft then return end
-  local _, err = client.call("interrupt", { session = view.id })
-  notify_error(err)
+  client.act("interrupt", { session = view.id }, report)
 end
 
 local function respond(view, request, response)
-  local _, err = client.call("respond", { session = view.id, request = request.id, response = response })
-  notify_error(err)
-  client.poll()
+  client.act("respond", { session = view.id, request = request.id, response = response }, report)
 end
 
 local function ask_questions(view, request)
@@ -718,10 +807,11 @@ local function answer(view)
     local choices = {
       { "Approve and implement", function() respond(view, request, { decision = "approve" }) end },
       { "Approve in a new session (fresh context)", function()
-        local result, err = client.call("plan_new_session", { session = view.id, request = request.id })
-        notify_error(err)
-        client.poll()
-        if result then actions.open(result.session) end
+        client.later("plan_new_session", { session = view.id, request = request.id }, function(result, err)
+          notify_error(err)
+          client.poll()
+          if result and active == view then actions.open(result.session) end
+        end)
       end },
       { "Revise: write what to change in the composer and send", function() M.focus_composer(true) end },
     }
@@ -771,9 +861,7 @@ local function edit_queue(view)
   local session = session_of(view)
   if view.draft or not session or #session.queue == 0 then return vim.notify("No queued messages.") end
   local function save(queue)
-    local _, err = client.call("queue_set", { session = view.id, queue = queue })
-    notify_error(err)
-    client.poll()
+    client.act("queue_set", { session = view.id, queue = queue }, report)
   end
   local items = {}
   for index, message in ipairs(session.queue) do items[index] = { index = index, message = message } end
@@ -817,9 +905,7 @@ local function edit_queue(view)
       s = function(entry)
         local queue, index = current(entry)
         if not queue then return end
-        local _, err = client.call("queue_steer", { session = view.id, index = index })
-        notify_error(err)
-        client.poll()
+        client.act("queue_steer", { session = view.id, index = index }, report)
       end,
     },
     on_choice = function(entry)
@@ -1019,10 +1105,11 @@ local function fork(view)
   local item = item_at_cursor(view)
   if view.draft then return end
   picker.confirm("Fork into a new workspace from here?", function()
-    local result, err = client.call("fork", { session = view.id, item = item and item.id or nil })
-    if not result then return notify_error(err) end
-    client.poll()
-    actions.open(result.session)
+    client.later("fork", { session = view.id, item = item and item.id or nil }, function(result, err)
+      if not result then return notify_error(err) end
+      client.poll()
+      if active == view then actions.open(result.session) end
+    end)
   end)
 end
 
@@ -1180,7 +1267,11 @@ local function create(key, draft)
   })
   vim.api.nvim_create_autocmd("TextChangedI", {
     buffer = view.composer,
-    callback = function() update_menu(view) end,
+    callback = function()
+      update_menu(view)
+      local session = session_of(view)
+      if session and session.cloud then remote.wake(session.cloud) end
+    end,
   })
   vim.api.nvim_create_autocmd({ "InsertLeave", "BufLeave" }, { buffer = view.composer, callback = slash.close })
   return view
@@ -1264,19 +1355,27 @@ end
 -- A session that does not exist yet: sending the first prompt creates it.
 function M.open_draft(draft, window)
   local old = views.draft
+  local back = returned[draft_place(draft)] -- a prompt that could not be sent
+  returned[draft_place(draft)] = nil
+  local function put_back(view)
+    if back then give_back(view, table.concat(back.text, "\n"), back.files) end
+  end
   -- Coming back to an unsent draft for the same place keeps what was typed.
   if old and not old.sent and old.draft.directory == draft.directory and old.draft.project == draft.project
       and (not draft.chat or old.draft.provider == draft.provider) and vim.api.nvim_buf_is_valid(old.composer) then
     show(old, window)
+    put_back(old)
     return M.focus_composer(true)
   end
   views.draft = nil
+  if back then draft = back.draft end -- with its choices
   draft.requests, draft.queue, draft.agent = {}, {}, "not_started"
   local view = create("draft", draft)
   show(view, window)
   if old then
     for _, buffer in ipairs({ old.transcript, old.composer }) do pcall(vim.api.nvim_buf_delete, buffer, { force = true }) end
   end
+  put_back(view)
   M.focus_composer(true)
 end
 

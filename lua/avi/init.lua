@@ -51,6 +51,24 @@ local function call(method, params)
   return result, err, details
 end
 
+-- The same without waiting for a cloud machine. `note` says what is going on
+-- meanwhile, and done(result) follows if it worked.
+local function later(note, method, params, done)
+  local cloud = remote.of(params)
+  if cloud then vim.api.nvim_echo({ { note, "Comment" } }, false, {}) end
+  client.later(method, params, function(result, err)
+    if cloud then vim.api.nvim_echo({}, false, {}) end
+    if result == nil then report(err) end
+    client.poll()
+    if result ~= nil and done then done(result) end
+  end)
+end
+
+-- A change that shows at once.
+local function act(method, params)
+  client.act(method, params, function(_, err) report(err) end)
+end
+
 local function focus_sidebar()
   if valid(sidebar_window) then
     vim.cmd.stopinsert()
@@ -138,27 +156,40 @@ local function attach(session, waiting)
     vim.bo[buffer].bufhidden = "hide"
     vim.api.nvim_win_set_buf(main, buffer)
     local id = session.id
-    local command, why = tmux.command({ "attach-session", "-t", "=" .. id }), nil
-    if session.cloud then command, why = remote.attach_command(id) end
-    local job = not command and 0 or vim.fn.termopen(command, {
-      env = { TMUX = "" },
-      on_exit = function()
-        if terminals[id] == buffer then terminals[id] = nil end
-        vim.schedule(function()
-          if valid(main) and vim.api.nvim_win_get_buf(main) == buffer then show_home() end
-          if vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
-        end)
-      end,
-    })
-    if job <= 0 then
+    local function run(command)
+      return vim.fn.termopen(command, {
+        env = { TMUX = "" },
+        on_exit = function()
+          if terminals[id] == buffer then terminals[id] = nil end
+          vim.schedule(function()
+            if valid(main) and vim.api.nvim_win_get_buf(main) == buffer then show_home() end
+            if vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
+          end)
+        end,
+      })
+    end
+    local function failed(why)
       terminals[id] = nil
-      show_home()
+      if vim.api.nvim_win_get_buf(main) == buffer then show_home() end
       vim.api.nvim_buf_delete(buffer, { force = true })
       return report("Could not attach to " .. id .. (why and (": " .. why) or ""))
     end
     if session.cloud then
       vim.b[buffer].avi_cloud = session.cloud
-      remote.track(session.cloud, job)
+      vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "", "  Opening…" })
+      vim.bo[buffer].modified = false
+      waiting = true
+      remote.background(function()
+        local command, why = remote.attach_command(id)
+        vim.schedule(function()
+          if not vim.api.nvim_buf_is_valid(buffer) then return end
+          if not command then return failed(why) end
+          vim.api.nvim_buf_call(buffer, function() remote.track(session.cloud, run(command)) end)
+          if vim.api.nvim_get_current_buf() == buffer then vim.cmd.startinsert() end
+        end)
+      end)
+    elseif run(tmux.command({ "attach-session", "-t", "=" .. id })) <= 0 then
+      return failed()
     end
     vim.keymap.set("t", "<C-]>", function() focus_sidebar() end, { buffer = buffer })
     vim.keymap.set("n", "<C-]>", focus_sidebar, { buffer = buffer })
@@ -211,7 +242,7 @@ function M.open(id, agent)
     return chat.jump(agent)
   end
   sidebar.selected = id
-  client.tell("open", { workspace = session.workspace, session = id })
+  if not session.stand_in then client.tell("open", { workspace = session.workspace, session = id }) end
   if session.kind == "terminal" then
     attach(session)
   else
@@ -316,13 +347,29 @@ function M.new_chat(provider)
   }, main)
 end
 
-local function start_draft(draft, message)
-  local result, err = client.call("start", {
+local function start_params(draft, message)
+  return {
     directory = draft.directory, text = message.text, parts = message.parts, labels = message.labels,
     provider = draft.provider, model = draft.model, effort = draft.effort, mode = draft.mode,
     permission = draft.permission, worktree = draft.worktree, base = draft.base, chat = draft.chat,
     cloud = draft.cloud, project = not draft.cloud and draft.project or nil, -- the machine has its own projects
-  })
+  }
+end
+
+-- Start a draft's session on its cloud machine and open what stands in for it
+-- until the machine has answered. Returns the id of that.
+local function start_away(draft, message, done, prepare)
+  local id
+  id = client.act("start", start_params(draft, message), function(result, err)
+    if result and sidebar.selected == id then sidebar.selected = result.session end
+    done(result, err)
+  end, prepare)
+  M.open(id)
+  return id
+end
+
+local function start_draft(draft, message)
+  local result, err = client.call("start", start_params(draft, message))
   if not result then return nil, err end
   client.poll()
   vim.schedule(function() M.open(result.session) end)
@@ -338,8 +385,10 @@ function M.new_tab(workspace_id)
   if workspace.chat then return M.new_chat((current or client.sessions_of(workspace.id)[1]).provider) end
   local function create(params)
     params.workspace = workspace.id
-    local result = call("session_create", params)
-    if result then M.open(result.session) end
+    local selected = sidebar.selected
+    later("Starting it…", "session_create", params, function(result)
+      if sidebar.selected == selected then M.open(result.session) end -- else the user went elsewhere
+    end)
   end
   local items = {
     { "New chat in this workspace", function()
@@ -380,13 +429,16 @@ end
 
 local function choose_base(draft, done)
   if not draft.repository then return vim.notify("Not a git repository.") end
-  picker.open({
-    title = "Base branch", items = git.branches(draft.repository),
-    on_choice = function(branch)
-      draft.base, draft.worktree = branch, true
-      done()
-    end,
-  })
+  local function choose()
+    picker.open({
+      title = "Base branch", items = git.branches(draft.repository),
+      on_choice = function(branch)
+        draft.base, draft.worktree = branch, true
+        done()
+      end,
+    })
+  end
+  if draft.cloud then remote.background(choose) else choose() end
 end
 
 -- Send a prompt to the workspace's agent (queued if it is busy).
@@ -400,8 +452,11 @@ local function prompt_agent(text)
     end
   end
   if not session then return nil, "Open a chat session first." end
-  local result, err = client.call("send", { session = session.id, text = text })
-  client.poll()
+  -- For a cloud machine this is what is expected; a failure is reported later.
+  local result, err = { queued = session.agent == "active" or nil }, nil
+  client.act("send", { session = session.id, text = text }, function(answer, why)
+    if session.cloud then report(why) else result, err = answer, why end
+  end)
   if result then
     vim.notify(result.queued and "Queued for the agent." or "Sent to the agent.")
     chat.restore()
@@ -507,7 +562,8 @@ function M.changes()
   local workspace = current_workspace()
   if not workspace then return vim.notify("Select a workspace first.") end
   if workspace.chat then return vim.notify("Chats have no changes to show.") end
-  if not workspace.dir or not git.repository(workspace.dir) then return vim.notify("Not a git repository.") end
+  local repository = workspace.cloud and workspace.repository or not workspace.cloud and git.repository(workspace.dir)
+  if not workspace.dir or not repository then return vim.notify("Not a git repository.") end
   if workspace.archived_at then return vim.notify("This workspace is archived; its worktree is gone.") end
   if not ensure_chat(workspace) then return vim.notify("Open a chat session first.") end
   changes.open(workspace.id)
@@ -531,8 +587,8 @@ local function dev_view(workspace)
     end)
     local id = workspace.id
     local function map(key, action) vim.keymap.set("n", key, action, { buffer = entry, nowait = true }) end
-    map("R", function() call("dev", { workspace = id, action = "restart" }) end)
-    map("S", function() call("dev", { workspace = id, action = "stop" }) end)
+    map("R", function() later("Restarting the dev server…", "dev", { workspace = id, action = "restart" }) end)
+    map("S", function() later("Stopping the dev server…", "dev", { workspace = id, action = "stop" }) end)
     map("o", function() M.preview(id) end)
     map("q", function() chat.restore() end)
     map("gs", function() chat.restore() end)
@@ -551,8 +607,10 @@ function M.dev()
   if not workspace then return vim.notify("Select a workspace first.") end
   if workspace.chat then return vim.notify("Chats have no dev server.") end
   if not (workspace.dev and (workspace.dev.status == "running" or workspace.dev.status == "starting")) then
-    if not call("dev", { workspace = workspace.id, action = "start" }) then return end
-    workspace = client.state.workspaces[workspace.id]
+    return later("Starting the dev server…", "dev", { workspace = workspace.id, action = "start" }, function()
+      local now = current_workspace()
+      if now and now.id == workspace.id then dev_view(now) end
+    end)
   end
   dev_view(workspace)
 end
@@ -561,15 +619,15 @@ function M.preview(workspace_id)
   local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
   local url = workspace and workspace.dev and workspace.dev.url
   if not url then return vim.notify("The dev server has no URL yet. Press s to see its log.") end
-  if workspace.cloud then
-    -- The server only listens on the machine, so bring its port here.
-    local scheme, port, path = url:match("^(https?)://[^/:]+:(%d+)(.*)$")
-    if not port then return report("This URL is not one of a server on the cloud machine: " .. url) end
+  if not workspace.cloud then return vim.ui.open(url) end
+  -- The server only listens on the machine, so bring its port here.
+  local scheme, port, path = url:match("^(https?)://[^/:]+:(%d+)(.*)$")
+  if not port then return report("This URL is not one of a server on the cloud machine: " .. url) end
+  remote.background(function()
     local here, why = remote.forward(workspace.cloud, tonumber(port))
     if not here then return report(why) end
-    url = scheme .. "://localhost:" .. here .. path
-  end
-  vim.ui.open(url)
+    vim.ui.open(scheme .. "://localhost:" .. here .. path)
+  end)
 end
 
 local spotlight
@@ -674,14 +732,18 @@ local function archive(delete)
     focus_sidebar()
   end
   picker.confirm(verb .. " " .. name .. explain, function()
-    local result, err, details = client.call(method, { workspace = workspace.id })
-    if result == nil and details and details.dirty then
-      return picker.confirm("The worktree has uncommitted changes. Discard them?", function()
-        finished(call(method, { workspace = workspace.id, force = true }))
-      end)
-    end
-    report(result == nil and err or nil)
-    finished(result)
+    local note = (method == "delete" and "Deleting " or "Archiving ") .. name .. "…"
+    if workspace.cloud then vim.api.nvim_echo({ { note, "Comment" } }, false, {}) end
+    client.later(method, { workspace = workspace.id }, function(result, err, details)
+      if workspace.cloud then vim.api.nvim_echo({}, false, {}) end
+      if result == nil and details and details.dirty then
+        return picker.confirm("The worktree of " .. name .. " has uncommitted changes. Discard them?", function()
+          later(note, method, { workspace = workspace.id, force = true }, finished)
+        end)
+      end
+      report(result == nil and err or nil)
+      finished(result)
+    end)
   end)
 end
 
@@ -700,8 +762,8 @@ local function rename()
   local default = (in_sidebar and alone) and workspace.name or session and session.name or workspace.name
   picker.input({ prompt = "Name: ", default = default }, function(name)
     if vim.trim(name) == "" then return end
-    if session then call("session_update", { session = session.id, fields = { name = name } }) end
-    if alone or not session then call("workspace_update", { workspace = workspace.id, fields = { name = name } }) end
+    if session then act("session_update", { session = session.id, fields = { name = name } }) end
+    if alone or not session then act("workspace_update", { workspace = workspace.id, fields = { name = name } }) end
   end)
 end
 
@@ -711,7 +773,7 @@ local function toggle_unread()
   local sessions = client.sessions_of(workspace.id)
   local row = sidebar.current()
   local target = row and row.session and client.state.sessions[row.session] or sessions[#sessions]
-  if target then call("session_update", { session = target.id, fields = { unread = not target.unread } }) end
+  if target then act("session_update", { session = target.id, fields = { unread = not target.unread } }) end
 end
 
 -- Pin the session under the sidebar cursor, elsewhere the open one, or unpin it.
@@ -724,16 +786,16 @@ local function toggle_pin()
   end
   local session = id and client.state.sessions[id]
   if not session then return vim.notify("Select a session to pin.") end
-  call("session_update", { session = session.id, fields = { pinned = not session.pinned_at } })
+  act("session_update", { session = session.id, fields = { pinned = not session.pinned_at } })
 end
 
 local function retry()
   local workspace = current_workspace()
   if not workspace then return end
   if workspace.status == "failed" or (workspace.setup and workspace.setup.status == "failed") then
-    call("retry", { workspace = workspace.id })
+    later("Trying again…", "retry", { workspace = workspace.id })
   else
-    call("refresh", { workspace = workspace.id })
+    later("Refreshing…", "refresh", { workspace = workspace.id })
   end
 end
 
@@ -744,8 +806,7 @@ local function close_session()
   if #client.sessions_of(session.workspace) <= 1 then return archive() end
   picker.confirm("Close " .. (session.name or session.id) .. "?", function()
     if sidebar.selected == session.id then show_home() end
-    call("session_delete", { session = session.id })
-    chat.forget(session.id)
+    later("Closing it…", "session_delete", { session = session.id }, function() chat.forget(session.id) end)
     focus_sidebar()
   end)
 end
@@ -914,6 +975,7 @@ end
 local function new_cloud_session(project)
   local name = remote.for_repository(project.dir)
   if not name then return end
+  remote.wake(name) -- it is ready by the time the prompt is written
   local settings = config.load(project.dir)
   sidebar.selected = nil
   sidebar.draw()
@@ -1103,6 +1165,7 @@ function M.edit(path, line)
   if not valid(main) then return end
   vim.api.nvim_set_current_win(main)
   vim.cmd.edit(vim.fn.fnameescape(path))
+  if remote.split(path) then vim.b.avi_line = line end -- for when it is there
   pcall(vim.api.nvim_win_set_cursor, main, { line or 1, 0 })
   vim.wo[main].winbar = "  " .. vim.fn.fnamemodify(path, ":~"):gsub("%%", "%%%%") .. "  ·  Ctrl-] sidebar"
   vim.wo[main].number = true
@@ -1145,7 +1208,8 @@ local function on_state()
         if needs_you and settings.sound then play_sound(settings.sound) end
       end
     end
-    previous[id] = { agent = session.agent, requests = requests }
+    -- A message that is still on its way may come back; that is no turn that ended.
+    previous[id] = { agent = session.sending and before and before.agent or session.agent, requests = requests }
     -- Reading happens in the conversation; from the sidebar `u` can mark it unread.
     if id == viewing and session.unread and focused and vim.api.nvim_get_current_win() ~= sidebar_window then
       if not session.cloud or remote.status(session.cloud) == "on" then
@@ -1227,7 +1291,7 @@ function M.setup()
   chat.setup({
     pick_agent = pick_agent, select_agent = sidebar.select_agent,
     focus_sidebar = focus_sidebar, changes = M.changes, dev = M.dev, open = M.open, new_tab = M.new_tab,
-    start_draft = start_draft, choose_base = choose_base, session_gone = show_home, palette = palette, rename = rename,
+    start_draft = start_draft, start_away = start_away, choose_base = choose_base, session_gone = show_home, palette = palette, rename = rename,
     explore = function() M.explore("files") end, spotlight = function() spotlight() end, sign_in = function(...) M.sign_in(...) end,
   })
   changes.setup({
@@ -1336,6 +1400,7 @@ function M.setup()
   end })
   vim.api.nvim_create_autocmd({ "WinEnter", "VimResume" }, { callback = watch_command_key })
   vim.api.nvim_create_autocmd({ "VimSuspend", "VimLeavePre" }, { callback = command_key.stop })
+  vim.api.nvim_create_autocmd("VimLeavePre", { callback = client.keep })
   vim.api.nvim_create_autocmd("WinScrolled", { pattern = tostring(sidebar_window), callback = sidebar.on_scroll })
   -- Unlike 'clipboard', this leaves the clipboard alone when text is deleted.
   vim.api.nvim_create_autocmd("TextYankPost", { callback = function()

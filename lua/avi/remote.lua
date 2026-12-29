@@ -19,6 +19,7 @@ local waits = 0
 local timer, last_id = nil, 0
 
 local function file(name) return util.state_dir() .. "/cloud/" .. name .. ".json" end
+local function transcript_file(id) return util.state_dir() .. "/cloud/transcripts/" .. id .. ".json" end
 
 -- Names -------------------------------------------------------------------------
 
@@ -76,12 +77,36 @@ function M.register(machine, repository)
   return util.write_json(file(machine.name), { machine = machine, repository = repository, state = saved.state })
 end
 
-function M.forget(name) os.remove(file(name)) end
+-- Delete the kept conversations of a machine, except those of `sessions`.
+local function drop_transcripts(name, sessions)
+  for _, path in ipairs(vim.fn.glob(transcript_file("*@" .. name), true, true)) do
+    if not sessions[vim.fn.fnamemodify(path, ":t"):match("^(.*)@")] then os.remove(path) end
+  end
+end
+
+function M.forget(name)
+  os.remove(file(name))
+  drop_transcripts(name, {})
+end
+
+-- The copy here of a conversation over there: { items, run, cursor }.
+function M.saved(id)
+  local data = util.read_json(transcript_file(id))
+  if not data or type(data.items) ~= "table" then return nil end
+  data.index = {}
+  for position, item in ipairs(data.items) do data.index[item.id] = position end
+  return data
+end
+
+function M.keep(id, data)
+  util.write_json(transcript_file(id), { items = data.items, run = data.run, cursor = data.cursor })
+end
 
 local function save(entry)
   entry.dirty = nil
   if not vim.uv.fs_stat(file(entry.name)) then return end -- deleted meanwhile
   util.write_json(file(entry.name), { machine = entry.machine, repository = entry.repository, state = entry.raw })
+  drop_transcripts(entry.name, entry.raw.sessions or {})
 end
 
 function M.for_repository(repository)
@@ -98,16 +123,38 @@ function M.directory(name) return M.path(name, "~/" .. machines[name].machine.di
 function M.status(name) return machines[name] and machines[name].status or "off" end
 
 -- What marks a session, workspace or draft as being on a machine: the text to
--- put after its name and its colour, dim while there is no connection.
+-- put after its name and its colour, dim while there is no connection. With
+-- something on its way there, it looks connected.
 function M.mark(object)
   if not object.cloud then return "" end
-  return " " .. M.icon, M.status(object.cloud) == "on" and "AviInfo" or "AviDim"
+  local entry = machines[object.cloud]
+  return " " .. M.icon, entry and (entry.status == "on" or #entry.assumed > 0) and "AviInfo" or "AviDim"
 end
 
 function M.states()
   local list = {}
   for _, entry in pairs(machines) do list[#list + 1] = { repository = entry.repository, state = entry.state } end
   return list
+end
+
+local function refresh(entry)
+  entry.state = translate(entry.name, entry.raw)
+  for _, change in ipairs(entry.assumed) do change(entry.state) end
+  news.state = true
+end
+
+-- Show what a call is going to change before the machine has answered:
+-- `change` gets its state, whose sessions and workspaces are copies but whose
+-- inner tables are not. Returns a function that takes it back.
+function M.assume(name, change)
+  local entry = machines[name]
+  if not entry then return function() end end
+  table.insert(entry.assumed, change)
+  refresh(entry)
+  return function()
+    entry.assumed = vim.tbl_filter(function(other) return other ~= change end, entry.assumed)
+    refresh(entry)
+  end
 end
 
 -- What arrived since the last call: { state = true if any changed, transcripts }.
@@ -123,15 +170,25 @@ local function set_status(entry, status)
   entry.status, news.state = status, true
 end
 
-local function send(entry, message) vim.fn.chansend(entry.job, vim.json.encode(message) .. "\n") end
+-- Fails when the connection has just ended; on_exit then deals with what waits.
+local function send(entry, message) pcall(vim.fn.chansend, entry.job, vim.json.encode(message) .. "\n") end
 
 local function fail(entry, why)
   set_status(entry, "off")
   entry.delay = math.min((entry.delay or 2500) * 2, 5 * 60 * 1000)
   entry.retry_at = vim.uv.now() + entry.delay
-  local waiting = entry.waiting
+  local waiting, unsent = entry.waiting, {}
+  for _, message in ipairs(entry.outbox) do unsent[message.id] = true end
   entry.waiting, entry.outbox = {}, {}
-  for _, callback in pairs(waiting) do vim.schedule(function() callback({ error = why }) end) end
+  for id, callback in pairs(waiting) do
+    local text = unsent[id] and why or why .. " It may still have received this."
+    vim.schedule(function() callback({ error = text }) end)
+  end
+end
+
+local function send_watch(entry, session)
+  local known = entry.watching[session]() or {}
+  send(entry, { watch = session, run = known.run, cursor = known.cursor })
 end
 
 local function receive(entry, line)
@@ -141,7 +198,7 @@ local function receive(entry, line)
     entry.updated, entry.delay = nil, nil
     entry.used = vim.uv.now()
     set_status(entry, "on")
-    for id in pairs(entry.watching) do send(entry, { watch = id }) end
+    for id in pairs(entry.watching) do send_watch(entry, id) end
     for _, request in ipairs(entry.outbox) do send(entry, request) end
     entry.outbox = {}
   elseif message.id then
@@ -151,10 +208,11 @@ local function receive(entry, line)
     if callback then vim.schedule(function() callback(message.reply or {}) end) end
   elseif message.poll then
     if message.poll.state then
-      entry.raw, entry.state = message.poll.state, translate(entry.name, message.poll.state)
-      entry.dirty, entry.unseen, news.state = true, nil, true
+      entry.raw, entry.dirty, entry.unseen = message.poll.state, true, nil
+      refresh(entry)
     end
     for id, update in pairs(message.poll.transcripts or {}) do
+      update.run = message.poll.run
       if entry.watching[id] then table.insert(news.transcripts, { id .. "@" .. entry.name, update }) end
     end
   end
@@ -202,6 +260,7 @@ local function disconnect(entry)
   for each in pairs(entry.jobs) do vim.fn.jobstop(each) end
   entry.jobs, entry.forwards = {}, {}
   fail(entry, "The connection to the cloud machine closed.")
+  entry.delay, entry.retry_at = nil, nil -- nothing went wrong
 end
 
 -- Ask a machine for something, connecting to it if needed. The callback gets
@@ -209,7 +268,7 @@ end
 local function request(name, method, params, callback)
   local entry = machines[name]
   if not entry then
-    callback({ error = "avi no longer knows the cloud machine " .. name .. "." })
+    vim.schedule(function() callback({ error = "avi no longer knows the cloud machine " .. name .. "." }) end)
     return function() end
   end
   last_id = last_id + 1
@@ -272,22 +331,52 @@ end
 -- Call a method of the background process over there.
 function M.call(name, method, params) return ours(name, ask(name, method, theirs(params))) end
 
--- The same without waiting; only a failure is reported.
+-- The same without waiting: the callback gets { result } or { error }.
+function M.later(name, method, params, callback)
+  request(name, method, theirs(params), function(reply) callback(ours(name, reply)) end)
+end
+
+-- The same; only a failure is reported.
 function M.tell(name, method, params)
-  request(name, method, theirs(params), function(reply)
+  M.later(name, method, params, function(reply)
     if reply.error then vim.notify(reply.error, vim.log.levels.ERROR) end
   end)
 end
 
-local function watch(id, on)
+-- Run something that asks a machine without holding up anything else.
+function M.background(fn)
+  util.async(function()
+    local ok, why = pcall(fn)
+    if not ok then vim.schedule(function() vim.notify(tostring(why), vim.log.levels.ERROR) end) end
+  end)
+end
+
+-- Connect to a machine that is about to be used. Called at every key, so one
+-- that could not be reached is left alone for a while.
+function M.wake(name)
+  local entry = machines[name]
+  if not entry then return end
+  entry.used = vim.uv.now()
+  if entry.status == "off" and entry.used >= (entry.retry_at or 0) then connect(entry) end
+end
+
+-- Follow a conversation. `known` returns the copy that is here, if any, so that
+-- only what is new has to come.
+function M.watch(id, known)
   local session, name = id:match("^(.*)@([^@]+)$")
   local entry = machines[name]
   if not entry then return end
-  entry.watching[session] = on or nil
-  if entry.status == "on" then send(entry, { [on and "watch" or "unwatch"] = session }) elseif on then connect(entry) end
+  entry.watching[session] = known
+  if entry.status == "on" then send_watch(entry, session) else connect(entry) end
 end
-function M.watch(id) watch(id, true) end
-function M.unwatch(id) watch(id, false) end
+
+function M.unwatch(id)
+  local session, name = id:match("^(.*)@([^@]+)$")
+  local entry = machines[name]
+  if not entry then return end
+  entry.watching[session] = nil
+  if entry.status == "on" then send(entry, { unwatch = session }) end
+end
 
 -- Files, Git and programs over there -------------------------------------------------
 
@@ -350,6 +439,14 @@ function M.track(name, job)
   if entry and job > 0 then entry.jobs[job], entry.used = true, vim.uv.now() end
 end
 
+-- vim.wait, which inside util.async holds up nothing.
+local function wait(timeout, test)
+  local co, is_main = coroutine.running()
+  if not co or is_main then return vim.wait(timeout, test, 20) end
+  local over = vim.uv.now() + timeout
+  while not test() and vim.uv.now() < over do util.sleep(20) end
+end
+
 local function alive(job) return vim.fn.jobwait({ job }, 0)[1] == -1 end
 
 local function free_port(wanted)
@@ -377,7 +474,7 @@ function M.forward(name, port)
     on_stdout = function(_, data) ready = ready or vim.tbl_contains(data, "ready") end,
     on_stderr = function(_, data) problem = data[1] ~= "" and data[1] or problem end,
   })
-  if job > 0 then vim.wait(30000, function() return ready or not alive(job) end, 20) end
+  if job > 0 then wait(30000, function() return ready or not alive(job) end) end
   if not ready then
     if job > 0 then vim.fn.jobstop(job) end
     return nil, "Could not reach the port on the cloud machine" .. (problem and (": " .. problem) or ".")
@@ -387,26 +484,45 @@ function M.forward(name, port)
   return here
 end
 
-local function open_file(event)
-  local data, why = M.read(event.match)
-  local buffer = event.buf
-  vim.b[buffer].avi_cloud = M.split(event.match)
+-- Put a file's contents, or why there are none, in the buffer that waits for it.
+local function fill(buffer, path, data, why)
   if data and data:find("\0", 1, true) then data, why = nil, "This is a binary file." end
   if not data then
-    -- An empty buffer that could be saved would wipe the file.
-    vim.bo[buffer].modifiable, vim.bo[buffer].buftype = false, "nofile"
+    vim.api.nvim_buf_set_lines(buffer, 0, -1, false, {})
+    vim.bo[buffer].modifiable, vim.bo[buffer].modified = false, false
     return vim.notify(tostring(why), vim.log.levels.ERROR)
   end
   local lines = vim.split(data, "\n", { plain = true })
   local ends = #lines > 1 and lines[#lines] == ""
   if ends then table.remove(lines) end
   local levels = vim.bo[buffer].undolevels
-  vim.bo[buffer].modifiable, vim.bo[buffer].buftype, vim.bo[buffer].undolevels = true, "acwrite", -1
+  vim.bo[buffer].buftype, vim.bo[buffer].undolevels = "acwrite", -1
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
   vim.bo[buffer].undolevels = levels
   vim.bo[buffer].endofline, vim.bo[buffer].fixendofline = ends, false
   vim.bo[buffer].modified = false
-  vim.bo[buffer].filetype = vim.filetype.match({ filename = event.match, buf = buffer }) or ""
+  vim.bo[buffer].filetype = vim.filetype.match({ filename = path, buf = buffer }) or ""
+  for _, window in ipairs(vim.fn.win_findbuf(buffer)) do
+    pcall(vim.api.nvim_win_set_cursor, window, { vim.b[buffer].avi_line or 1, 0 })
+  end
+  vim.b[buffer].avi_line = nil
+end
+
+local function open_file(event)
+  local buffer = event.buf
+  vim.b[buffer].avi_cloud = M.split(event.match)
+  -- Until it is here, a buffer that could be saved would wipe the file.
+  vim.bo[buffer].modifiable, vim.bo[buffer].buftype = true, "nofile"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "Loading…" })
+  vim.bo[buffer].modifiable, vim.bo[buffer].modified = false, false
+  M.background(function()
+    local data, why = M.read(event.match)
+    vim.schedule(function()
+      if not vim.api.nvim_buf_is_loaded(buffer) then return end
+      vim.bo[buffer].modifiable = true
+      fill(buffer, event.match, data, why)
+    end)
+  end)
 end
 
 local function save_file(event)
@@ -430,7 +546,7 @@ function M.sync()
       local raw = saved.state or {}
       machines[name] = {
         name = name, machine = saved.machine, repository = saved.repository, status = "off", raw = raw, state = translate(name, raw),
-        unseen = not saved.state, waiting = {}, outbox = {}, watching = {}, jobs = {}, forwards = {}, used = vim.uv.now(),
+        unseen = not saved.state, assumed = {}, waiting = {}, outbox = {}, watching = {}, jobs = {}, forwards = {}, used = vim.uv.now(),
       }
       news.state = true
     end

@@ -121,6 +121,16 @@ local function push_mark(out, col_start, col_end, group)
   out.marks[#out.marks + 1] = { line = #out.lines - 1, col_start = col_start, col_end = col_end, group = group }
 end
 
+-- What the user wrote, and the names of the files that went with it.
+local function push_prompt(out, text, labels)
+  for _, line in ipairs(vim.split(text or "", "\n", { plain = true })) do
+    push(out, "┃ " .. line, "AviUser", "AviUserLine")
+    push_mark(out, 0, 3, "AviUserBar")
+  end
+  for _, label in ipairs(labels or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
+  push(out, "")
+end
+
 -- A bar of `cells`, as its filled and empty parts. Anything above nothing
 -- shows, and only the whole fills it.
 function M.meter(fraction, cells)
@@ -257,12 +267,7 @@ function M.item(item, context)
     for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
     push(out, "")
   elseif kind == "user" then
-    for _, line in ipairs(split(item.text)) do
-      push(out, "┃ " .. line, "AviUser", "AviUserLine")
-      push_mark(out, 0, 3, "AviUserBar")
-    end
-    for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
-    push(out, "")
+    push_prompt(out, item.text, item.attachments)
   elseif kind == "assistant" then
     if vim.trim(item.text or "") == "" then return out end
     for _, line in ipairs(split(vim.trim(item.text))) do push(out, line) end
@@ -329,6 +334,8 @@ function M.footer(context)
     end
     active = agent.status == "running"
   end
+  -- On their way to a cloud machine, which adds them to the transcript.
+  for _, message in ipairs(not agent and session.sending or {}) do push_prompt(out, message.text, message.labels) end
   local todos = context.todos
   if todos and active then
     local completed = 0
