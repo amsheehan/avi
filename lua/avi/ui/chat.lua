@@ -761,7 +761,8 @@ local function cycle_permission(view)
   local session = session_of(view)
   local workspace = session and client.state.workspaces[session.workspace]
   -- The background process refuses full auto on someone else's code.
-  cycle(view, "permission", workspace and workspace.untrusted and { "ask", "edits" } or permissions)
+  local capped = workspace and (workspace.untrusted or session.never_auto)
+  cycle(view, "permission", capped and { "ask", "edits" } or permissions)
 end
 
 local function choose_model(view)

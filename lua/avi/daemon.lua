@@ -1088,6 +1088,9 @@ function api.session_update(params)
   if fields.permission == "auto" and (state.workspaces[session.workspace] or {}).untrusted then
     fail("Full auto is off in a workspace that holds someone else's code.")
   end
+  if fields.permission == "auto" and session.never_auto then
+    fail("Full auto is off for the reviewer of someone else's pull request.")
+  end
   if fields.name then
     session.name, session.renamed = vim.trim(fields.name), true
   end
@@ -1386,7 +1389,10 @@ function api.unarchive(params)
     end
   elseif checkout.branch and worktree.find_branch(repository, checkout.branch) ~= "local" then
     -- Only origin can have it, and what is known of origin may be out of date.
-    if git.has_remote(repository) then git.fetch(repository) end
+    if git.has_remote(repository) then
+      local _, problem, silent = git.fetch(repository, reviewflow.network_timeout)
+      if silent then fail(problem) end
+    end
     gone = not worktree.find_branch(repository, checkout.branch) and "branch " .. checkout.branch
   elseif checkout.detach then
     gone = not git.ref_exists(repository, checkout.detach) and "commit " .. checkout.detach:sub(1, 7)

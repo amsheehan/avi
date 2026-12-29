@@ -12,6 +12,9 @@ local worktree = require("avi.worktree")
 local M = {}
 
 local list_seconds = 60
+-- What is asked of GitHub and the remote while a review starts, or a workspace
+-- is un-archived, holds up everything else in this process.
+M.network_timeout = 15000
 
 local host
 local list -- what GitHub said last
@@ -126,10 +129,15 @@ local function start_round(workspace, origin, pr, round, previous)
   params.name = "Review #" .. pr.number .. (round > 1 and ", round " .. round or "")
   local reviewer = host.new_session(workspace, params)
   reviewer.review_role = "reviewer"
+  if not pr.mine then
+    -- It reads what a stranger wrote, also in a workspace of the user's own.
+    reviewer.never_auto = true
+    if reviewer.permission == "auto" then reviewer.permission = "edits" end
+  end
   workspace.review = {
     repo = pr.repo, number = pr.number, title = pr.title, url = pr.url, base = pr.base, body = pr.body, mine = pr.mine,
     head_sha = pr.head_sha, round = round, origin = origin.id, reviewer = reviewer.id, stage = "reviewing",
-    previous = previous,
+    previous = previous, fixes = pr.fixes,
   }
   host.enqueue(reviewer, { text = reviews.reviewer_prompt({ pr = workspace.review, round = round, previous = previous }) })
   return reviewer
@@ -283,6 +291,14 @@ local function work(review, stage, message)
   host.enqueue(origin_session(review), message)
 end
 
+-- Remember what this round found as fixed, numbered on from the rounds before.
+local function add_fixes(review)
+  review.fixes = review.fixes or {}
+  for _, finding in ipairs(review.result.findings) do
+    table.insert(review.fixes, vim.tbl_extend("force", finding, { id = #review.fixes + 1 }))
+  end
+end
+
 -- The findings that were fixed last. A round that found nothing has none of its own.
 local function fixed(review) return #review.result.findings > 0 and review.result or review.previous end
 
@@ -292,13 +308,14 @@ local choices = {
     work(review, "explaining", { text = reviews.explain_prompt(review.result) })
   end,
   ["Fix the findings"] = function(_, review)
+    add_fixes(review)
     work(review, "fixing", { text = reviews.fix_prompt(review.result), mode = "code" })
   end,
   ["Review again"] = function(workspace, review)
     start_round(workspace, origin_session(review), review, review.round + 1, fixed(review))
   end,
   ["Commit and push"] = function(_, review)
-    work(review, "committing", { text = reviews.commit_prompt(fixed(review)) })
+    work(review, "committing", { text = reviews.commit_prompt({ findings = review.fixes }) })
   end,
   ["Leave it"] = function(_, review) finish(review) end,
 }
@@ -404,6 +421,11 @@ function M.load()
     if review and review.pending then
       ask(workspace, review, review.pending)
     elseif review and review.stage ~= "asking" and review.stage ~= "over" then
+      if review.stage == "posting" then
+        show(review, "failed")
+        tell(review, "avi restarted while this review was being posted, so it may already be on GitHub. "
+          .. "Check the pull request before you review it again.", "error")
+      end
       stop(review)
     end
   end
@@ -423,7 +445,8 @@ local function own_checkout(project, pr)
     -- Brings a local branch that is merely behind up to what is on GitHub. git
     -- refuses when it has commits of its own or is checked out somewhere.
     local ref = "refs/heads/" .. pr.branch
-    git.run(directory, { "fetch", "origin", ref .. ":" .. ref }, { timeout = 120000 })
+    local _, problem, silent = git.fetch(directory, M.network_timeout, ref .. ":" .. ref)
+    if silent then fail(problem) end
   end
   return { checkout = { branch = pr.branch } }
 end
@@ -432,7 +455,7 @@ end
 -- at the pull request's commit, in a workspace that runs none of its code.
 local function untrusted_checkout(project, pr)
   local directory = host.state().projects[project.id].dir
-  local sha, problem = git.fetch_pull_request(directory, pr.number)
+  local sha, problem = git.fetch_pull_request(directory, pr.number, M.network_timeout)
   if not sha then fail(problem) end
   pr.head_sha = sha
   local configured = config.load(directory).provider
@@ -458,9 +481,11 @@ end
 -- Bring the workspace of an earlier review to the pull request's newest commit.
 local function move(workspace, pr)
   if workspace.status ~= "ready" then fail("The workspace is still being prepared.") end
-  local sha, problem = git.fetch_pull_request(workspace.repository, pr.number)
+  local sha, problem = git.fetch_pull_request(workspace.repository, pr.number, M.network_timeout)
   if not sha then fail(problem) end
-  git.fetch(workspace.repository) -- the reviewer compares with the base branch, which may have moved too
+  -- The reviewer compares with the base branch, which may have moved too.
+  local _, fetch_problem, silent = git.fetch(workspace.repository, M.network_timeout)
+  if silent then fail(fetch_problem) end
   pr.head_sha = sha
   local head = git.head(workspace.dir)
   if head == sha then return end
@@ -499,9 +524,9 @@ local function use(workspace, pr, params)
 end
 
 local function begin(params)
-  local pr, problem = git.pull_request_details(params.repo, params.number)
+  local pr, problem = git.pull_request_details(params.repo, params.number, M.network_timeout)
   if not pr then fail(problem) end
-  local login, login_problem = git.github_login()
+  local login, login_problem = git.github_login(M.network_timeout)
   if not login then fail(login_problem) end
   pr.mine = pr.author == login
   local projects = projects_for(pr, pr.mine, repositories())

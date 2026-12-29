@@ -314,10 +314,20 @@ function M.push(directory)
   return true
 end
 
-function M.fetch(repository)
-  local result = M.run(repository, { "fetch", "--prune", "origin" }, { timeout = 120000 })
+-- util.exec reports a command that ran out of time with this code.
+local function timed_out(result) return result.code == 124 end
+
+local function fetch(repository, args, timeout)
+  local result = M.run(repository, vim.list_extend({ "fetch" }, args), { timeout = timeout or 120000 })
+  if timed_out(result) then return false, "The remote did not answer. Try again.", true end
   if not result.ok then return false, M.error(result) end
   return true
+end
+
+-- Fetch all of origin, or only `refspec`. On failure returns false, why, and
+-- whether that is because the remote did not answer in time.
+function M.fetch(repository, timeout, refspec)
+  return fetch(repository, refspec and { "origin", refspec } or { "--prune", "origin" }, timeout)
 end
 
 local function checks(rollup)
@@ -363,11 +373,17 @@ local function decode(text)
   if ok and type(value) == "table" then return value end
 end
 
+-- Why gh did not do what it only had to look up.
+local function gh_problem(result)
+  if timed_out(result) then return "GitHub did not answer. Try again." end
+  return sign_in_problem(result) or gh_message(result)
+end
+
 -- The decoded reply of a gh command that prints JSON, or nil and why not.
 local function gh_json(args, options)
   if vim.fn.executable("gh") ~= 1 then return nil, "gh is not installed" end
   local result = gh(args, options)
-  if not result.ok then return nil, sign_in_problem(result) or gh_message(result) end
+  if not result.ok then return nil, gh_problem(result) end
   local value = decode(result.stdout)
   if not value then return nil, "gh sent a reply that could not be read." end
   return value
@@ -393,11 +409,11 @@ end
 
 local login
 
-function M.github_login()
+function M.github_login(timeout)
   if login then return login end
   if vim.fn.executable("gh") ~= 1 then return nil, "gh is not installed" end
-  local result = gh({ "api", "user", "--jq", ".login" })
-  if not result.ok then return nil, sign_in_problem(result) or gh_message(result) end
+  local result = gh({ "api", "user", "--jq", ".login" }, { timeout = timeout })
+  if not result.ok then return nil, gh_problem(result) end
   login = vim.trim(result.stdout)
   return login
 end
@@ -448,11 +464,11 @@ function M.review_list()
   return { mine = mine, review = review, team = team }
 end
 
-function M.pull_request_details(repo, number)
+function M.pull_request_details(repo, number, timeout)
   local pr, problem = gh_json({
     "pr", "view", tostring(number), "--repo", repo, "--json",
     "number,title,body,url,author,baseRefName,headRefName,headRepository,headRepositoryOwner,headRefOid,isDraft",
-  })
+  }, { timeout = timeout })
   if not pr then return nil, problem end
   -- Both are null when the fork was deleted.
   local owner, head = pr.headRepositoryOwner, pr.headRepository
@@ -465,10 +481,10 @@ function M.pull_request_details(repo, number)
 end
 
 -- A private ref, so that no branch is created for someone else's code.
-function M.fetch_pull_request(repository, number)
+function M.fetch_pull_request(repository, number, timeout)
   local ref = "refs/avi/pr/" .. number
-  local result = M.run(repository, { "fetch", "origin", "+pull/" .. number .. "/head:" .. ref }, { timeout = 120000 })
-  if not result.ok then return nil, M.error(result) end
+  local ok, problem = fetch(repository, { "origin", "+pull/" .. number .. "/head:" .. ref }, timeout)
+  if not ok then return nil, problem end
   return out(repository, { "rev-parse", ref })
 end
 
@@ -497,7 +513,7 @@ end
 for name, run in pairs(M) do
   if name ~= "error" then
     M[name] = function(directory, ...)
-      if vim.startswith(directory or "", "cloud://") then return require("avi.remote").git(name, directory, ...) end
+      if type(directory) == "string" and vim.startswith(directory, "cloud://") then return require("avi.remote").git(name, directory, ...) end
       return run(directory, ...)
     end
   end
