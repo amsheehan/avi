@@ -288,7 +288,11 @@ local function refresh_git(workspace, with_pr)
   util.async(function()
     local ok, err = pcall(function()
       if not vim.uv.fs_stat(workspace.dir) then return end
+      -- What was read while the workspace was archived or deleted says nothing
+      -- about it: its directory may have gone under the commands.
+      local function left() return workspace.archived_at ~= nil or state.workspaces[workspace.id] ~= workspace end
       local summary = git.summary(workspace.dir, workspace.base_ref)
+      if left() then return end
       if summary.branch then workspace.branch = summary.branch end
       if not vim.deep_equal(summary, workspace.git) then
         workspace.git = summary
@@ -297,6 +301,7 @@ local function refresh_git(workspace, with_pr)
       local review_pr = workspace.review_pr
       if with_pr and (summary.pushed or workspace.pr or workspace.pr_error or review_pr) then
         local pr, problem = git.pull_request(workspace.dir, review_pr and review_pr.number)
+        if left() then return end
         if problem then pr = workspace.pr end -- unknown for now, not gone
         if problem ~= workspace.pr_error then
           workspace.pr_error = problem

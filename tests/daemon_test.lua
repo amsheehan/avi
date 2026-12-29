@@ -1121,6 +1121,28 @@ function T.a_github_sign_in_problem_keeps_the_known_pull_request_until_it_is_sol
   t.eq(1, ws.pr.number)
 end
 
+function T.a_refresh_that_ends_after_archiving_keeps_the_pull_request()
+  setup()
+  local _, open = fake_gh()
+  local repo = t.repo()
+  t.sh(repo, "git switch -q -c feature && git update-ref refs/remotes/origin/feature HEAD")
+  t.write(open, "1")
+  local started = call("start", { directory = repo, worktree = false, text = "hello" })
+  local ws = workspace(started.workspace)
+  idle(started.session)
+  t.wait(function() return ws.pr end, 5000, "the pull request should be noticed")
+  -- As when the worktree is removed under a slow lookup: gh finds nothing.
+  local gh = vim.fs.dirname(open) .. "/gh"
+  local asked = vim.fs.dirname(open) .. "/asked"
+  t.write(gh, "#!/bin/sh\ntouch " .. asked .. "\nsleep 1\nexit 1\n")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return vim.uv.fs_stat(asked) end, 5000, "the lookup should be under way")
+  call("archive", { workspace = ws.id })
+  vim.wait(1500)
+  t.ok(ws.archived_at)
+  t.eq(1, ws.pr and ws.pr.number, "an archived workspace keeps its pull request")
+end
+
 function T.a_failed_fetch_is_mentioned_in_the_new_session()
   setup()
   local repo = t.repo()
