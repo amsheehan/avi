@@ -340,8 +340,9 @@ usual question first; the IDE is not touched before you have answered both.
 `j` / `k`, `Tab` and `Ctrl-D` / `Ctrl-U` work as in the Changes pane. An IDE that
 does not answer is listed as such and left running. One that another avi is using
 is left alone when you quit, and its workspace cannot be archived or deleted while
-it is on that screen. A merged pull request does not archive a workspace whose IDE
-has unsaved files.
+it is on that screen. An IDE that takes more than a few seconds to quit puts the
+archiving or deleting off: avi says so, and you try again once it has ended. A
+merged pull request does not archive a workspace whose IDE has unsaved files.
 
 The IDE is your own Neovim configuration, with your plugins, keys and colours.
 avi adds only the `<Leader>;` key and the transition, and writes nothing into

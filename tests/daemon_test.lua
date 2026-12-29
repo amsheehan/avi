@@ -784,6 +784,33 @@ function T.what_the_ide_writes_as_it_stops_counts_as_uncommitted()
   t.eq("notes\n", t.read(ws.dir .. "/notes.txt"))
 end
 
+-- Its worktree must not go while it still runs there.
+function T.a_workspace_whose_ide_is_slow_to_stop_is_not_archived_yet()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local _, server = start_ide(ws.dir, "changed")
+  local pid = server.lua([[
+    vim.cmd("edit!")
+    vim.api.nvim_list_uis = function() return {} end
+    vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
+      vim.uv.sleep(6000)
+      vim.fn.writefile({ "notes" }, "notes.txt")
+    end })
+    return vim.fn.getpid()
+  ]])
+  local function archive(force) return daemon.call("archive", { workspace = ws.id, force = force }) end
+  t.eq("The workspace's IDE is still stopping.", archive(true).error)
+  t.eq(nil, ws.archived_at)
+  t.wait(function() return vim.uv.kill(pid, 0) ~= 0 end, 8000, "the IDE never stopped")
+  t.eq("notes\n", t.read(ws.dir .. "/notes.txt"))
+  t.eq(true, archive().dirty)
+  t.eq(true, archive(true).result)
+  t.ok(ws.archived_at)
+end
+
 -- avi's screen asks about them first; whatever comes past it loses nothing.
 function T.a_workspace_with_unsaved_ide_files_is_not_archived_even_when_forced()
   if vim.fn.executable("tmux") ~= 1 then return end

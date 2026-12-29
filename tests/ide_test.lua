@@ -2246,6 +2246,33 @@ function T.deleting_a_workspace_asks_about_its_unsaved_files_too()
   t.eq("edited\n", t.read(one.dir .. "/README.md"))
 end
 
+function T.a_workspace_whose_ide_is_slow_to_stop_can_be_archived_once_it_has()
+  local ui = helpers.avi()
+  local one, server = workspace_with_ide(ui)
+  local editor = pid(server)
+  change(server, "README.md", "edited")
+  server.lua("vim.api.nvim_create_autocmd('VimLeavePre', { callback = function() vim.uv.sleep(6000) end })")
+  to_avi(ui)
+  local said = listen(ui)
+  local function archive()
+    point_at(ui, one.id)
+    ui.keys("A")
+    on_screen(ui, "and remove its worktree?")
+    ui.keys("y")
+  end
+  archive()
+  on_screen(ui, "+ edited")
+  ui.keys("x")
+  t.wait(function() return said() ~= "" end, 8000, "nothing was said")
+  t.eq("The IDE for " .. vim.fs.basename(one.dir) .. " is still stopping. Try again in a moment.", said())
+  t.eq(false, pane(ui))
+  t.eq(false, archived(ui, one.id))
+  t.ok(vim.uv.fs_stat(one.dir))
+  ends(editor, "the IDE", 8000)
+  archive()
+  t.wait(function() return archived(ui, one.id) end, 5000, "not archived\n" .. ui.screen())
+end
+
 -- Whoever saw that it does not answer may still go on.
 function T.a_workspace_whose_ide_does_not_answer_can_be_archived()
   local ui = helpers.avi()

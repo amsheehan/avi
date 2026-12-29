@@ -1143,10 +1143,12 @@ local function teardown(workspace, params)
   -- asked about unsaved files by now; what turned up since then is not dropped.
   local address = workspace.dir and ide.address(workspace.dir)
   if address and vim.uv.fs_stat(address) then
-    local _, stays = ide.stop(address, {})
+    local gone, stays = ide.stop(address, {})
     if stays == "shown" then fail("The workspace's IDE is on another screen.") end
     if stays == "unsaved" then fail("The workspace's IDE has unsaved files.") end
-    if stays and not params.abandon_ide then fail("The workspace's IDE is not answering.") end
+    if not gone and not params.abandon_ide then
+      fail(stays and "The workspace's IDE is not answering." or "The workspace's IDE is still stopping.")
+    end
     refuse_changes() -- it can write files as it quits
   end
   local spotlighted = workspace.repository and state.spotlights and state.spotlights[workspace.repository]

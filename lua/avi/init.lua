@@ -297,16 +297,21 @@ local function review(directories, title, quitting, proceed)
 
   local groups, opened, go
   local function finish()
-    local stays, unanswered = false, false
+    local stays, stopping, unanswered = false, nil, false
     for _, group in ipairs(groups) do
       if not group.files then
         unanswered = true
-      elseif select(2, ide.stop(group.address, group.files, avi)) then
-        stays = true
+      else
+        local gone, why = ide.stop(group.address, group.files, avi)
+        if why then stays = true elseif not gone then stopping = group.name end
       end
     end
     if stays then return go("These changed meanwhile.") end
     unsaved.close()
+    -- It can still write files, and its directory is about to go. Quitting removes none.
+    if stopping and not quitting then
+      return report("The IDE for " .. stopping .. " is still stopping. Try again in a moment.")
+    end
     proceed(unanswered)
   end
   local function save()
