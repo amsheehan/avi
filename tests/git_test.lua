@@ -444,6 +444,23 @@ esac]])
     t.read(bin .. "/args"))
 end
 
+function T.update_times_are_read_as_utc_in_any_time_zone()
+  local bin = fake_gh('cat "$dir/found"')
+  t.write(bin .. "/found", vim.json.encode({
+    found("o/n", 1, { updatedAt = "2026-12-28T10:15:00Z" }),
+    found("o/n", 2, { updatedAt = "2028-03-01T23:59:59Z" }),
+    found("o/n", 3, { updatedAt = "yesterday" }),
+  }))
+  local zone = vim.env.TZ
+  vim.env.TZ = "Pacific/Kiritimati"
+  local list = git.review_list()
+  vim.env.TZ = zone
+  assert(list)
+  t.eq(1798452900, list.mine[1].updated_at)
+  t.eq(1835567999, list.mine[2].updated_at)
+  t.eq(nil, list.mine[3].updated_at)
+end
+
 function T.the_review_list_says_why_it_could_not_be_read()
   local bin = fake_gh("exit 4")
   local list, problem = git.review_list()

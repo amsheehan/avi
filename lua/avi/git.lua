@@ -377,6 +377,19 @@ function M.github_login()
   return login
 end
 
+-- Epoch seconds of GitHub's UTC timestamps. strptime() reads them as local
+-- time on glibc, so they are counted from the fields, with years that start in
+-- March so that the leap day comes last.
+local function epoch(timestamp)
+  local year, month, day, hour, minute, second = timestamp:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)Z$")
+  if not year then return nil end
+  month = tonumber(month)
+  if month <= 2 then year = year - 1 end
+  local days = year * 365 + math.floor(year / 4) - math.floor(year / 100) + math.floor(year / 400)
+    + math.floor((153 * ((month + 9) % 12) + 2) / 5) + day - 1 - 719468
+  return days * 86400 + hour * 3600 + minute * 60 + second
+end
+
 local function search(qualifier)
   local found, problem = gh_json({
     "search", "prs", "--state", "open", "--limit", "50",
@@ -387,7 +400,7 @@ local function search(qualifier)
     return {
       repo = pr.repository.nameWithOwner, number = pr.number, title = pr.title, url = pr.url,
       author = pr.author and pr.author.login, draft = pr.isDraft,
-      updated_at = vim.fn.strptime("%Y-%m-%dT%H:%M:%S%z", (pr.updatedAt:gsub("Z$", "+0000"))),
+      updated_at = epoch(pr.updatedAt),
     }
   end, found)
 end
