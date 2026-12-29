@@ -171,3 +171,36 @@ Where a cloud session's browser runs:
   rather than ship without it.
 - Tests for the instruction paragraph, the commands avi builds and the
   handling of the escape sequence; the windows are checked by hand.
+
+## What the hand tests showed (2026-12-28)
+
+On this computer, kb 0.4.0, Ghostty 1.4.0:
+
+- `open -na Ghostty --args -e <kb> --name <name> <url>` opens the window.
+- `kb ctl -i <name> status` exits 0 only while that browser runs. `kb list`
+  shows `none (headless; …)` in its third column for a hidden one, and nothing
+  there for one in a Ghostty window.
+- Chrome outlives kb's answer to `quit` by about half a second and writes its
+  profile on the way out; its processes carry `--user-data-dir=<profile>`.
+- Codex's sandbox (`workspace-write`) blocks kb: `kb ctl` reports the browser
+  as not running, and starting one fails with `locking: Operation not
+  permitted`. With kb's folder allowed as a Unix socket
+  (`codex sandbox --allow-unix-socket ~/.kittybrowser`), driving works.
+  Opening a Ghostty window from inside the sandbox fails either way.
+
+On the Sprite `avi-avi-573dcb` (Ubuntu 26.04, x86_64, 2 CPUs, 4 GB):
+
+- Google's `.deb` installs with `apt-get` in 44 s and takes about 0.9 GB of
+  disk; kb's `install.sh` puts 0.4.0 in `~/.local/bin`. Both are still there.
+- Chrome needs no `--no-sandbox`, no display and no extra flags.
+- A hidden browser starts and is driven with `kb ctl`. With it running, about
+  0.7 GB of the 4 GB is left free.
+- A Ghostty window on the Mac running avi's own SSH command with a terminal,
+  and `kb --name <name> <url>` on the machine, shows the page "in pixels, with
+  kitty graphics". Stopping the hidden browser first and starting the shown
+  one on its URL (the second column of `kb list`) works.
+- kb chose scale 1 there; a Mac viewer wants `--scale 2`.
+- The last input time of kb's terminal is `stat -c %X /dev/<its tty>`; it did
+  not move while only the page was drawn.
+- When the connection drops, kb and Chrome on the machine stop by themselves.
+- Codex's sandbox blocks `kb ctl` there too.
