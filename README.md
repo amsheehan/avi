@@ -423,6 +423,14 @@ sign in to there stays signed in until the workspace is deleted; archiving
 keeps it. Anything that runs as you can drive pages you are signed in to in
 kittybrowser, so sign in there only to what you would let an agent use.
 
+On a [cloud machine](#cloud-sessions-optional) the browser runs on the machine.
+The agent uses a hidden one, also while your computer is off. `O` there shows
+its page in a Ghostty window on your computer; the page loads again as it
+goes from hidden to shown, so you stay signed in but a half-filled form is
+lost. Closing the window ends that browser, and the agent's next use starts a
+hidden one. If you ran `avi cloud` from a plain shell, `O` shows the command to
+run yourself in another Ghostty window: `avi cloud browser <name>`.
+
 ## Spotlight
 
 Some projects can only run one dev server (fixed ports, one database). For
@@ -465,7 +473,9 @@ default: until you add your own, avi creates nothing. Put one of these in
   else's organization would put your machines on their bill.
 - **Your own server**: any Linux machine you can reach with `ssh` that has
   Neovim 0.10, Git, tmux, `gh`, and `codex` or `claude`. avi sets no spending
-  limit there. Avoid Neovim 0.11.6, which crashes.
+  limit there. Avoid Neovim 0.11.6, which crashes. For the
+  [shared browser](#the-shared-browser), install Chrome and kittybrowser there
+  yourself; a Sprite gets both from avi.
 
 Then run `avi cloud` in a project with a GitHub `origin`. The first time, it
 asks before creating the machine, has you sign in, and clones the project from
@@ -486,6 +496,8 @@ $0.20 a month asleep. It sleeps 30 seconds after you disconnect, or within
 about three minutes of an agent finishing. An open screen keeps it awake, so
 avi closes one after 30 minutes without a key press, unless an agent is
 working. A dev server or a command in a terminal does not keep it awake.
+A shared browser's window does, so it closes after 30 minutes without a key or
+the mouse, also while an agent is using the browser.
 
 **The cap.** Fly has no spending limit for an organization, only for each
 Sprite, so avi divides `monthly_cap` among them: every machine gets a limit of
@@ -503,6 +515,7 @@ not counted, so set a spend alert in Fly's billing page too.
 | `avi cloud ls` | Machines, their limits and what they spent this month. |
 | `avi cloud limit 20` | Change this machine's monthly limit, within the cap. |
 | `avi cloud rm` | Delete the machine, after listing work that is not on GitHub. |
+| `avi cloud browser <name> [url]` | Show a cloud session's [shared browser](#the-shared-browser) in this terminal. |
 
 On the machine the keys are the same, except that `Ctrl-Z` disconnects, as `q`
 does. Its sessions are listed there, not in the sidebar on your computer, and

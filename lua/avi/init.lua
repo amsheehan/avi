@@ -547,8 +547,26 @@ end
 function M.browser(workspace_id)
   local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
   if not workspace then return vim.notify("Select a workspace first.") end
-  local ok, why = browser.open(browser.name(workspace.id), workspace.dev and workspace.dev.url)
-  if not ok then vim.notify(why) end
+  local name, url = browser.name(workspace.id), workspace.dev and workspace.dev.url
+  if not vim.env.AVI_CLOUD then
+    local ok, why = browser.open(name, url)
+    if not ok then vim.notify(why) end
+  -- On a cloud machine the window belongs on the user's computer, which is asked for it.
+  elseif not browser.available() then
+    vim.notify("kittybrowser is not installed on this machine.")
+  elseif browser.state(name) == "shown" then
+    vim.notify("The shared browser is already open.")
+  elseif vim.env.AVI_CLOUD_TAB then
+    M._send_to_terminal(browser.request(name, url))
+  else
+    vim.notify("Run this in a Ghostty window on your computer: avi cloud browser " .. name)
+  end
+end
+
+-- Write to the terminal Neovim itself runs in, the way its own clipboard does.
+function M._send_to_terminal(text)
+  if vim.api.nvim_ui_send then return vim.api.nvim_ui_send(text) end
+  vim.api.nvim_chan_send(2, text) -- Neovim 0.10 and 0.11
 end
 
 local spotlight
@@ -905,6 +923,8 @@ function M.quit_when_idle()
   end))
 end
 
+M.browser_request_gap_ms = 10000
+
 -- The project's cloud machine, in a tab of its own: avi over there has the same
 -- keys, so all of them go to it.
 function M.cloud()
@@ -917,7 +937,7 @@ function M.cloud()
   vim.wo.winbar = ""
   local job
   job = vim.fn.termopen({ vim.env.AVI_ROOT .. "/avi", "cloud" }, {
-    cwd = directory, env = { AVI_WORKSPACE = directory },
+    cwd = directory, env = { AVI_WORKSPACE = directory, AVI_CLOUD_TAB = "1" }, -- this avi listens for requests
     on_exit = vim.schedule_wrap(function(_, code)
       -- A failure stays on the screen, to be read.
       if code == 0 and vim.api.nvim_buf_is_valid(buffer) then vim.api.nvim_buf_delete(buffer, { force = true }) end
@@ -927,6 +947,20 @@ function M.cloud()
     vim.keymap.set("t", key, function() vim.fn.chansend(job, byte) end, { buffer = buffer })
   end
   vim.keymap.set("n", "q", "<Cmd>bdelete!<CR>", { buffer = buffer })
+  -- avi on the machine asks for a browser's window by writing to its terminal.
+  local last_request
+  vim.api.nvim_create_autocmd("TermRequest", {
+    buffer = buffer, callback = function(args)
+      local sequence = type(args.data) == "table" and args.data.sequence or vim.v.termrequest -- the latter in Neovim 0.10
+      local name, url = browser.parse_request(sequence or "")
+      -- Whatever runs on the machine can write a request, so they are spaced out.
+      if not name or (last_request and vim.uv.now() - last_request < M.browser_request_gap_ms) then return end
+      last_request = vim.uv.now()
+      util.exec(browser.cloud_window_command(directory, name, url ~= "" and url or nil), {}, vim.schedule_wrap(function(result)
+        if not result.ok then vim.notify("Could not open a Ghostty window: " .. vim.trim(result.stderr)) end
+      end))
+    end,
+  })
   vim.cmd.startinsert()
 end
 

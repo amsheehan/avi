@@ -10,6 +10,7 @@ local M = {}
 
 M.agents = { "codex", "claude" }
 local neovim = { version = "v0.10.4", sha256 = "95aaa8e89473f5421114f2787c13ae0ec6e11ebbd1a13a1bd6fcf63420f8073f" }
+M.kittybrowser = { version = "v0.4.0", sha256 = "ff835032ae1d1f4383036c7df8251b5200525b19c46458298be0abf0aa2c76f3" }
 local storage_reserve = 1 -- dollars a month per machine: sleeping disks are outside Fly's limit
 -- API keys would be billed by use, and win over a subscription.
 local api_keys = {
@@ -207,6 +208,35 @@ local function environment(machine)
     .. (machine.org and 'export PATH="$HOME/.avi-tools/bin:$HOME/.local/bin:$PATH"; ' or "")
 end
 
+-- The shared browser for a Sprite: Chrome, of which Google publishes only the
+-- current version, and a fixed kittybrowser. Failing to install them leaves
+-- the machine usable; `O` there then says that kittybrowser is missing.
+function M.browser_needs()
+  local kb = M.kittybrowser
+  return [[
+set +e # a subshell on the left of || would ignore its own -e
+(
+  set -e
+  if ! command -v google-chrome >/dev/null; then
+    curl -fsSL -o /tmp/avi-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+    sudo apt-get update -qq >/dev/null
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/avi-chrome.deb >/dev/null
+    rm -f /tmp/avi-chrome.deb
+  fi
+  if [ "$(~/.avi-tools/bin/kb --version 2>/dev/null)" != "kb ]] .. kb.version:sub(2) .. [[" ]; then
+    curl -fsSL -o /tmp/avi-kb.tgz https://github.com/graiz/kittybrowser/releases/download/]] .. kb.version .. [[/kb-x86_64-unknown-linux-gnu.tar.gz
+    echo "]] .. kb.sha256 .. [[  /tmp/avi-kb.tgz" | sha256sum -c --quiet -
+    tar -xzf /tmp/avi-kb.tgz -C /tmp
+    mkdir -p ~/.avi-tools/bin
+    install -m 755 /tmp/kb-x86_64-unknown-linux-gnu/kb ~/.avi-tools/bin/kb
+    rm -rf /tmp/avi-kb.tgz /tmp/kb-x86_64-unknown-linux-gnu
+  fi
+)
+[ $? -eq 0 ] || echo "avi: could not install the shared browser (Chrome and kittybrowser) on this machine" >&2
+set -e
+]]
+end
+
 -- Copy this avi to the machine: the repository is private, and both ends then
 -- run the same version. Files keep their times, which are avi's version. It has
 -- its own folder, because a server may have an avi of its own in ~/.avi.
@@ -226,6 +256,7 @@ if [ ! -x ~/.avi-tools/bin/nvim ]; then
   tar -xzf /tmp/avi-nvim.tgz -C ~/.avi-tools --strip-components=1
   rm /tmp/avi-nvim.tgz
 fi
+]] .. M.browser_needs() .. [[
 command -v bwrap >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap; } >/dev/null 2>&1 # for Codex's sandbox
 npm install --silent --no-fund --no-audit -g --prefix ~/.avi-tools @openai/codex@latest >&2 &
 codex=$!
@@ -296,9 +327,40 @@ end
 
 -- avi's own screen, running on the machine. SSH_TTY lets Neovim copy to this
 -- computer's clipboard; AVI_CLOUD makes the UI quit when it is left alone.
+-- AVI_CLOUD_TAB says that an avi on this computer shows it, and listens for
+-- the requests it writes to its terminal.
 function M.open_command(machine)
   return M.ssh(machine, environment(machine) .. "cd " .. M.quote(machine.dir)
-    .. ' && export AVI_CLOUD=1 COLORTERM=truecolor SSH_TTY="${SSH_TTY:-$(tty)}" && exec ~/.avi-cloud/avi', true)
+    .. " && export AVI_CLOUD=1 " .. (vim.env.AVI_CLOUD_TAB and "AVI_CLOUD_TAB=1 " or "")
+    .. 'COLORTERM=truecolor SSH_TTY="${SSH_TTY:-$(tty)}" && exec ~/.avi-cloud/avi', true)
+end
+
+-- A workspace's browser, drawn in this terminal by kittybrowser on the machine.
+-- A hidden one (the agent's) is stopped first and its page opened again, since
+-- nothing can attach to a running browser. The window is a connection, which
+-- keeps a Sprite awake, so it ends after 30 minutes without a key or the mouse.
+function M.browser_command(machine, name, url, scale)
+  return M.ssh(machine, environment(machine) .. "name=" .. M.quote(name) .. "; given=" .. M.quote(url or "")
+    .. "; scale=" .. M.quote(tostring(scale)) .. [[
+
+kb=${AVI_KB:-kb}
+url=$("$kb" list 2>/dev/null | awk -F'\t' -v n="$name" '$1 == n { print $2 }')
+if [ -n "$url" ]; then
+  "$kb" ctl -i "$name" quit >/dev/null 2>&1
+  # Chrome writes its profile for a moment after kb answers.
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    pgrep -f -- "--user-data-dir=$HOME/.kittybrowser/profiles/$name( |\$)" >/dev/null || break
+    sleep 0.5
+  done
+fi
+terminal=$(tty)
+( while sleep 60; do
+    "$kb" ctl -i "$name" status >/dev/null 2>&1 || exit 0
+    [ $(( $(date +%s) - $(stat -c %X "$terminal") )) -lt 1800 ] || "$kb" ctl -i "$name" quit >/dev/null 2>&1
+  done ) </dev/null >/dev/null 2>&1 &
+set -- --scale "$scale" --name "$name"
+[ -z "${url:-$given}" ] || set -- "$@" "${url:-$given}"
+exec "$kb" "$@"]], true)
 end
 
 -- Work on the machine that is not on GitHub, one line each.

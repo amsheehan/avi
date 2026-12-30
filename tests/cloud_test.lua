@@ -124,6 +124,109 @@ function T.installing_keeps_a_servers_own_avi()
   t.eq("42", cloud.status(server).version)
 end
 
+-- Run the script that installs the browser, with stand-ins that log what they are asked.
+local function browser_needs(extra)
+  local bin, home = t.tmp(), t.tmp()
+  for _, tool in ipairs(vim.list_extend({ "curl", "sudo", "sha256sum", "tar", "install" }, extra or {})) do
+    t.write(bin .. "/" .. tool, '#!/bin/sh\necho "' .. tool .. ' $*" >> "$HOME/log"\n')
+    vim.fn.setfperm(bin .. "/" .. tool, "rwxr-xr-x")
+  end
+  return home, function()
+    local result = vim.system({ "/bin/sh", "-c", "set -e\n" .. cloud.browser_needs() },
+      { env = { HOME = home, PATH = bin .. ":/usr/bin:/bin" }, text = true, stdin = "" }):wait()
+    t.eq(0, result.code, result.stderr)
+    return t.read(home .. "/log") or "", result.stderr
+  end, bin
+end
+
+function T.a_sprite_gets_chrome_and_a_pinned_kittybrowser()
+  local _, run = browser_needs()
+  local log = run()
+  t.match("curl [^\n]*https://dl%.google%.com/linux/direct/google%-chrome%-stable_current_amd64%.deb", log)
+  t.match("sudo [^\n]*apt%-get install [^\n]*/tmp/avi%-chrome%.deb", log)
+  t.match("curl [^\n]*releases/download/v0%.4%.0/kb%-x86_64%-unknown%-linux%-gnu%.tar%.gz", log)
+  t.match('echo "ff835032ae1d1f4383036c7df8251b5200525b19c46458298be0abf0aa2c76f3  /tmp/avi%-kb%.tgz" | sha256sum %-c',
+    cloud.browser_needs())
+  t.match("install %-m 755 /tmp/kb%-x86_64%-unknown%-linux%-gnu/kb ", log)
+end
+
+function T.the_package_lists_are_fresh_before_chrome_is_installed()
+  local _, run = browser_needs()
+  local log = run()
+  local update, install = log:find("sudo apt%-get update"), log:find("apt%-get install")
+  t.ok(update and install and update < install, log)
+end
+
+function T.a_browser_that_cannot_be_installed_does_not_block_the_machine()
+  local home, run, bin = browser_needs()
+  t.write(bin .. "/curl", "#!/bin/sh\nexit 7\n") -- as without a network
+  local log, stderr = run()
+  t.ok(not log:find("install", 1, true), "nothing is installed from a download that failed")
+  t.match("shared browser", stderr)
+  t.eq(nil, vim.uv.fs_stat(home .. "/.avi-tools/bin/kb"))
+end
+
+function T.a_sprite_that_has_them_downloads_nothing()
+  local home, run = browser_needs({ "google-chrome" })
+  t.write(home .. "/.avi-tools/bin/kb", '#!/bin/sh\necho "kb 0.4.0"\n')
+  vim.fn.setfperm(home .. "/.avi-tools/bin/kb", "rwxr-xr-x")
+  t.eq("", run())
+end
+
+-- Run the command that shows a browser, on "the machine" (here), against the kb stand-in.
+local function show_browser(list, url)
+  setup()
+  local dir = t.tmp()
+  vim.env.AVI_KB, vim.env.FAKE_KB_DIR = vim.env.AVI_ROOT .. "/tests/bin/kb", dir
+  if list then t.write(dir .. "/list", list) end
+  local argv = cloud.browser_command(machine("avi-app-1"), "avi-finch", url, 2)
+  local result = vim.system(argv, { text = true, stdin = "" }):wait()
+  t.eq(0, result.code, result.stderr)
+  return vim.split(vim.trim(t.read(dir .. "/kb.log")), "\n"), argv
+end
+
+function T.the_browser_command_swaps_a_hidden_browser_for_a_shown_one()
+  local log, argv = show_browser("avi-finch-2\thttps://other/\t\tavi-finch-2\n"
+    .. "avi-finch\thttps://example.com/docs\tnone (headless; it quits after 10 minutes without a command)\tavi-finch\n", "http://localhost:3000")
+  t.eq({ "list", "ctl -i avi-finch quit", "--scale 2 --name avi-finch https://example.com/docs" }, log)
+  t.ok(vim.tbl_contains(argv, "-t"), "it needs a terminal")
+end
+
+function T.the_browser_command_opens_the_given_url_when_nothing_runs()
+  t.eq({ "list", "--scale 2 --name avi-finch http://localhost:3000" }, (show_browser(nil, "http://localhost:3000")))
+  t.eq({ "list", "--scale 2 --name avi-finch" }, (show_browser(nil, nil)))
+end
+
+function T.avi_cloud_browser_refuses_bad_names_and_missing_machines()
+  local dir = setup()
+  local repo = t.repo()
+  t.sh(repo, "git remote add origin git@github.com:me/app.git")
+  t.write(vim.env.AVI_CONFIG, '{ "cloud": { "fly_org": "acme" } }')
+  local workspace = vim.env.AVI_WORKSPACE
+  vim.env.AVI_WORKSPACE = repo
+  t.defer(function() vim.env.AVI_WORKSPACE = workspace end)
+  local function refused(args)
+    local ok, why = pcall(require("avi.cloud_cli").run, args, function() end, function(message) error(message, 0) end)
+    t.ok(not ok, "it went through")
+    return why
+  end
+  t.match("browser's name", refused({ "browser", "avi-a;b" }))
+  t.match("browser's name", refused({ "browser" }))
+  t.match("browser's name", refused({ "browser", "avi-finch", "file:///etc/passwd" }))
+  t.match("no cloud machine", refused({ "browser", "avi-finch" }))
+  t.ok(not (t.read(dir .. "/fly.log") or ""):find("create", 1, true), "it must not create a machine")
+end
+
+function T.the_machine_is_told_when_avi_is_listening()
+  setup()
+  local argv = cloud.open_command(machine("a"))
+  t.ok(not argv[#argv]:find("AVI_CLOUD_TAB", 1, true))
+  vim.env.AVI_CLOUD_TAB = "1"
+  t.defer(function() vim.env.AVI_CLOUD_TAB = nil end)
+  argv = cloud.open_command(machine("a"))
+  t.match("export AVI_CLOUD=1 AVI_CLOUD_TAB=1 ", argv[#argv])
+end
+
 function T.unsaved_work_is_listed_before_deleting()
   setup()
   local home = vim.env.FAKE_REMOTE_HOME

@@ -29,6 +29,7 @@ Usage:
                               Sign in on the machine
       ls                      List machines, their limits and spending
       limit <dollars>         Change this machine's monthly spending limit
+      browser <name> [url]    Show a cloud session's browser in this terminal
       rm                      Delete this project's machine
 ]]
 
