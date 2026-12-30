@@ -35,14 +35,19 @@ function M.open(name, url)
   return true
 end
 
--- What a session is told, as part of its standing instructions.
+-- What a session is told, as part of its standing instructions. On a cloud
+-- machine there is no window to open: the agent's browser is hidden until the
+-- user asks to see it.
 function M.instructions(name)
+  local start = vim.env.AVI_CLOUD
+    and ("If it is not running, start it hidden with: `kb --headless --name %s <url>`. "
+      .. "The user sees the page when they press O in avi; until then only you do. "):format(name)
+    or ("If it is not running, open its window with: `%s <url>`. "):format(table.concat(M.window_command(name), " "))
   return ("A shared browser: you and the user can look at the same web page. It is kittybrowser, and this workspace's is named %s. "
     .. "The user sees it in a window of its own; you drive it from the shell with `kb ctl -i %s <command>`: `open <url>`, `text`, "
-    .. "`find <text>`, `click <selector>`, `type <selector> <text>`, `screenshot --out <file>`, `console`. `kb ctl --help` lists the rest. "
-    .. "If it is not running, open its window with: `%s <url>`. "
-    .. "Use it when the user refers to a page you should both see, or to show them one; it is not for reading the web in general.")
-    :format(name, name, table.concat(M.window_command(name), " "))
+    .. "`find <text>`, `click <selector>`, `type <selector> <text>`, `screenshot --out <file>`, `console`. `kb ctl --help` lists the rest. ")
+    :format(name, name) .. start
+    .. "Use it when the user refers to a page you should both see, or to show them one; it is not for reading the web in general."
 end
 
 -- A workspace is gone for good: stop its browser and remove its logins, so

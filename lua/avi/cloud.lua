@@ -10,6 +10,7 @@ local M = {}
 
 M.agents = { "codex", "claude" }
 local neovim = { version = "v0.10.4", sha256 = "95aaa8e89473f5421114f2787c13ae0ec6e11ebbd1a13a1bd6fcf63420f8073f" }
+M.kittybrowser = { version = "v0.4.0", sha256 = "ff835032ae1d1f4383036c7df8251b5200525b19c46458298be0abf0aa2c76f3" }
 local storage_reserve = 1 -- dollars a month per machine: sleeping disks are outside Fly's limit
 -- API keys would be billed by use, and win over a subscription.
 local api_keys = {
@@ -207,6 +208,27 @@ local function environment(machine)
     .. (machine.org and 'export PATH="$HOME/.avi-tools/bin:$HOME/.local/bin:$PATH"; ' or "")
 end
 
+-- The shared browser for a Sprite: Chrome, of which Google publishes only the
+-- current version, and a fixed kittybrowser.
+function M.browser_needs()
+  local kb = M.kittybrowser
+  return [[
+if ! command -v google-chrome >/dev/null; then
+  curl -fsSL -o /tmp/avi-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/avi-chrome.deb >/dev/null 2>&1
+  rm -f /tmp/avi-chrome.deb
+fi
+if [ "$(~/.avi-tools/bin/kb --version 2>/dev/null)" != "kb ]] .. kb.version:sub(2) .. [[" ]; then
+  curl -fsSL -o /tmp/avi-kb.tgz https://github.com/graiz/kittybrowser/releases/download/]] .. kb.version .. [[/kb-x86_64-unknown-linux-gnu.tar.gz
+  echo "]] .. kb.sha256 .. [[  /tmp/avi-kb.tgz" | sha256sum -c --quiet -
+  tar -xzf /tmp/avi-kb.tgz -C /tmp
+  mkdir -p ~/.avi-tools/bin
+  install -m 755 /tmp/kb-x86_64-unknown-linux-gnu/kb ~/.avi-tools/bin/kb
+  rm -rf /tmp/avi-kb.tgz /tmp/kb-x86_64-unknown-linux-gnu
+fi
+]]
+end
+
 -- Copy this avi to the machine: the repository is private, and both ends then
 -- run the same version. Files keep their times, which are avi's version. It has
 -- its own folder, because a server may have an avi of its own in ~/.avi.
@@ -226,6 +248,7 @@ if [ ! -x ~/.avi-tools/bin/nvim ]; then
   tar -xzf /tmp/avi-nvim.tgz -C ~/.avi-tools --strip-components=1
   rm /tmp/avi-nvim.tgz
 fi
+]] .. M.browser_needs() .. [[
 command -v bwrap >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap; } >/dev/null 2>&1 # for Codex's sandbox
 npm install --silent --no-fund --no-audit -g --prefix ~/.avi-tools @openai/codex@latest >&2 &
 codex=$!

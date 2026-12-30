@@ -124,6 +124,39 @@ function T.installing_keeps_a_servers_own_avi()
   t.eq("42", cloud.status(server).version)
 end
 
+-- Run the script that installs the browser, with stand-ins that log what they are asked.
+local function browser_needs(extra)
+  local bin, home = t.tmp(), t.tmp()
+  for _, tool in ipairs(vim.list_extend({ "curl", "sudo", "sha256sum", "tar", "install" }, extra or {})) do
+    t.write(bin .. "/" .. tool, '#!/bin/sh\necho "' .. tool .. ' $*" >> "$HOME/log"\n')
+    vim.fn.setfperm(bin .. "/" .. tool, "rwxr-xr-x")
+  end
+  return home, function()
+    local result = vim.system({ "/bin/sh", "-c", "set -e\n" .. cloud.browser_needs() },
+      { env = { HOME = home, PATH = bin .. ":/usr/bin:/bin" }, text = true, stdin = "" }):wait()
+    t.eq(0, result.code, result.stderr)
+    return t.read(home .. "/log") or ""
+  end
+end
+
+function T.a_sprite_gets_chrome_and_a_pinned_kittybrowser()
+  local _, run = browser_needs()
+  local log = run()
+  t.match("curl [^\n]*https://dl%.google%.com/linux/direct/google%-chrome%-stable_current_amd64%.deb", log)
+  t.match("sudo [^\n]*apt%-get install [^\n]*/tmp/avi%-chrome%.deb", log)
+  t.match("curl [^\n]*releases/download/v0%.4%.0/kb%-x86_64%-unknown%-linux%-gnu%.tar%.gz", log)
+  t.match('echo "ff835032ae1d1f4383036c7df8251b5200525b19c46458298be0abf0aa2c76f3  /tmp/avi%-kb%.tgz" | sha256sum %-c',
+    cloud.browser_needs())
+  t.match("install %-m 755 /tmp/kb%-x86_64%-unknown%-linux%-gnu/kb ", log)
+end
+
+function T.a_sprite_that_has_them_downloads_nothing()
+  local home, run = browser_needs({ "google-chrome" })
+  t.write(home .. "/.avi-tools/bin/kb", '#!/bin/sh\necho "kb 0.4.0"\n')
+  vim.fn.setfperm(home .. "/.avi-tools/bin/kb", "rwxr-xr-x")
+  t.eq("", run())
+end
+
 function T.unsaved_work_is_listed_before_deleting()
   setup()
   local home = vim.env.FAKE_REMOTE_HOME

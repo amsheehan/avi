@@ -88,6 +88,16 @@ function T.tests_keep_out_of_the_real_profiles()
   t.wait(function() return vim.uv.fs_stat(profile) == nil end, 2000, "forget looked somewhere else")
 end
 
+function T.on_a_cloud_machine_the_agent_starts_a_hidden_browser()
+  setup()
+  vim.env.AVI_CLOUD = "1"
+  t.defer(function() vim.env.AVI_CLOUD = nil end)
+  local text = browser.instructions("avi-finch")
+  t.match("kb %-%-headless %-%-name avi%-finch <url>", text)
+  t.ok(not text:find("Ghostty", 1, true))
+  t.match("press O", text)
+end
+
 function T.forget_does_nothing_without_a_profile()
   local dir = setup()
   browser.forget("avi-finch")
