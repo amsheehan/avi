@@ -93,6 +93,10 @@ function M.async(fn, ...)
   step(coroutine.create(fn), ...)
 end
 
+-- How long after its timeout a command may still end by itself, in ms: more than
+-- the 2 seconds Neovim gives it to clean up after SIGTERM.
+local grace = 2500
+
 -- Run a command and return { code, stdout, stderr, ok }. With a callback it is
 -- asynchronous, and returns the process. Without one it blocks, or yields when
 -- called inside M.async.
@@ -101,8 +105,14 @@ function M.exec(argv, options, callback)
   options = options or {}
   local co, is_main = coroutine.running()
   if callback or is_main then co = nil end -- some builds of Neovim return the main thread too
+  local waiting, deadline = true, nil
   if co then
-    callback = function(result) step(co, result) end
+    callback = function(result)
+      if not waiting then return end
+      waiting = false
+      if deadline and not deadline:is_closing() then deadline:close() end
+      step(co, result)
+    end
   end
   local settings = {
     text = true, cwd = options.cwd, env = options.env, clear_env = options.clear_env,
@@ -123,7 +133,17 @@ function M.exec(argv, options, callback)
   elseif not callback then
     return finish(handle:wait())
   end
-  if co then return coroutine.yield() end
+  if co then
+    -- vim.system calls back only when nothing holds the output any more, and a
+    -- child that the command left behind can do that long after the timeout.
+    if ok and options.timeout then
+      deadline = vim.defer_fn(function()
+        if not handle:is_closing() then handle:kill("sigkill") end
+        callback(finish({ code = 124 }))
+      end, options.timeout + grace)
+    end
+    return coroutine.yield()
+  end
   return ok and handle or nil
 end
 

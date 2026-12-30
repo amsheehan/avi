@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A scripted stand-in for `codex app-server` (JSON-RPC over stdio)."""
-import json, os, sys, uuid
+import json, os, sys, time, uuid
 
 def screen():
     """Codex's own screen, as far as avi's Dot row needs it. FAKE_CODEX_SCREEN picks a variant:
     "question" asks something first, "nodot" has no /dot command, "exit" does not start, "slow" takes a second,
     "early" refuses /dot at first, "offline" cannot reach Dot the first time."""
-    import time, tty
+    import tty
     variant = os.environ.get("FAKE_CODEX_SCREEN", "")
     record = open(os.path.join(os.environ.get("FAKE_CLAUDE_DIR", "/tmp"), "screen.log"), "a", buffering=1)
     record.write("start %s\n" % " ".join(sys.argv[1:]))
@@ -100,7 +100,18 @@ def start_turn(params):
     text = "".join(part.get("text", "") for part in params["input"] if part["type"] == "text")
     log({"turn": params, "text": text})
     note("turn/started", turn={"id": state["turn"]})
-    if "SUMMARYONLY" in text:
+    reply_file = os.environ.get("FAKE_REVIEW_REPLY")
+    if reply_file and "avi-review" in text:
+        # A reviewer works until its reply is there. A reply of one word is a prompt for the cases below.
+        while not os.path.exists(reply_file):
+            time.sleep(0.05)
+        text = open(reply_file).read()
+        if len(text.split()) != 1:
+            say(text)
+            return complete()
+    if "NULLSILENT" in text:
+        complete()
+    elif "SUMMARYONLY" in text:
         note("item/completed", item=dict(type="subAgentActivity", kind="started", agentThreadId="summary",
                                          id="started", agentPath="/root/helper"))
         note("item/completed", item=dict(type="subAgentActivity", kind="completed", agentThreadId="summary",

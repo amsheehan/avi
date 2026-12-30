@@ -22,6 +22,8 @@ function M.argv(session)
     "--permission-mode", session.mode == "plan" and "plan" or permission_modes[session.permission] or "acceptEdits",
     "--append-system-prompt", session.instructions or common.title_instruction,
   }
+  -- Someone else's checkout: its hooks, permissions and MCP servers stay out.
+  if session.untrusted then vim.list_extend(argv, { "--setting-sources", "user" }) end
   if session.suggestions then vim.list_extend(argv, { "--prompt-suggestions", "true" }) end
   if session.autosave == "commit" or session.autosave == "push" then
     -- Saving work must not raise an approval prompt on every turn.

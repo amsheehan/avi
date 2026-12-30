@@ -322,7 +322,17 @@ local function refresh(view)
   client.later("refresh", { workspace = view.workspace }, function() M.render(view) end)
 end
 
-local function ask_agent(prompt)
+-- A commit or a push would run hooks that can come from the checkout.
+local function someone_elses(workspace)
+  if workspace.untrusted then
+    vim.notify("This workspace holds someone else's code, so avi does not commit or push from it.", vim.log.levels.ERROR)
+  end
+  return workspace.untrusted
+end
+
+-- Every prompt here has the agent commit, merge or push.
+local function ask_agent(workspace, prompt)
+  if someone_elses(workspace) then return end
   local ok, err = actions.prompt(prompt)
   if not ok then return vim.notify(tostring(err), vim.log.levels.ERROR) end
   -- The answer appears in the conversation, so uncover it.
@@ -353,6 +363,7 @@ end
 
 local function commit(view)
   local workspace = workspace_of(view)
+  if someone_elses(workspace) then return end
   with_git(view, function()
     if not git.is_dirty(workspace.dir) then return vim.notify("Nothing to commit.") end
     if not is_open(view) then return end
@@ -360,7 +371,7 @@ local function commit(view)
       title = "Commit", filter = false,
       items = { "Write a message and commit everything", "Ask the agent to commit" },
       on_choice = function(choice)
-        if choice:match("^Ask") then return ask_agent(M.prompts.commit) end
+        if choice:match("^Ask") then return ask_agent(workspace, M.prompts.commit) end
         picker.input({ prompt = "Commit message: ", default = "Update files from avi" }, function(message)
           if vim.trim(message) == "" then return end
           with_git(view, function()
@@ -397,6 +408,7 @@ end
 
 local function push(view)
   local workspace = workspace_of(view)
+  if someone_elses(workspace) then return end
   vim.notify("Pushing " .. (workspace.branch or "") .. "…")
   require("avi.util").async(function()
     local ok, err = git.push(workspace.dir)
@@ -414,9 +426,9 @@ function M.pull_request(workspace_id)
     items[#items + 1] = { "Open #" .. tostring(pr.number) .. " in the browser", function()
       if pr.url:match("^https?://") then vim.ui.open(pr.url) end
     end }
-    if pr.state == "open" then items[#items + 1] = { "Ask the agent to merge it", function() ask_agent(M.prompts.merge_pr) end } end
+    if pr.state == "open" then items[#items + 1] = { "Ask the agent to merge it", function() ask_agent(workspace, M.prompts.merge_pr) end } end
   else
-    items[#items + 1] = { "Ask the agent to create a pull request", function() ask_agent(M.prompts.create_pr) end }
+    items[#items + 1] = { "Ask the agent to create a pull request", function() ask_agent(workspace, M.prompts.create_pr) end }
   end
   items[#items + 1] = { "Check for a pull request now", function() client.later("refresh", { workspace = workspace_id }, function() end) end }
   picker.open({
@@ -490,8 +502,9 @@ local function create(workspace_id)
   map("P", function() push(view) end, "Push")
   map("p", function() M.pull_request(view.workspace) end, "Pull request")
   map("S", function()
-    local base = workspace_of(view).base or "the base branch"
-    ask_agent(M.prompts.sync:format(base, base))
+    local workspace = workspace_of(view)
+    local base = workspace.base or "the base branch"
+    ask_agent(workspace, M.prompts.sync:format(base, base))
   end, "Ask the agent to sync with the base branch")
   map("r", function() refresh(view) end, "Refresh")
   for _, key in ipairs({ "q", "<Esc>", "gd" }) do map(key, function() close(view) end, "Close") end

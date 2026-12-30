@@ -35,7 +35,7 @@ end
 local function find_text(state, query, done)
   if #query < 2 then return done({}, 0, "Type at least two characters") end
   local machine, directory = remote.split(state.dir)
-  local argv = { "git", "-C", directory, "grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F" }
+  local argv = { "git", "-C", directory, "-c", "core.hooksPath=/dev/null", "grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F" }
   if query == query:lower() then argv[#argv + 1] = "-i" end
   vim.list_extend(argv, { "-e", query })
   local job

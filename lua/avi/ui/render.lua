@@ -242,6 +242,41 @@ local function question_block(out, item)
   end
 end
 
+local review_states = {
+  posted = "posted to GitHub", held = "not posted yet", none = "not posted", failed = "could not be posted",
+  session = "in this session only",
+}
+local severity_groups = { critical = "AviError", major = "AviWarn", minor = "AviDim" }
+
+local function review_block(out, item)
+  local round = item.round > 1 and (", round " .. item.round) or ""
+  local state = review_states[item.posted]
+  push(out, "╭─ Review of #" .. item.pr.number .. round .. (state and ("  · " .. state) or ""), "AviPlan")
+  local function row(text, group)
+    push(out, "│ " .. text)
+    push_mark(out, 0, 3, "AviPlan")
+    if group then push_mark(out, #"│ ", -1, group) end
+  end
+  local summary = vim.trim(item.summary or "")
+  if summary ~= "" then
+    for _, line in ipairs(split(summary)) do row(line) end
+  end
+  for index, finding in ipairs(item.findings) do
+    if index > 1 or summary ~= "" then row("") end
+    local place = finding.file and (finding.file .. (finding.line and (":" .. finding.line) or "") .. "  ") or ""
+    row(finding.severity .. "  " .. place .. finding.title, severity_groups[finding.severity])
+    local body = vim.trim(finding.body or "")
+    if body ~= "" then
+      for _, line in ipairs(split(body)) do row("  " .. line) end
+    end
+  end
+  if #item.findings == 0 then
+    if summary ~= "" then row("") end
+    row("No findings.")
+  end
+  push(out, "╰─", "AviPlan")
+end
+
 -- Render one item. context: { cwd, width, expanded = { [id] = true },
 -- children = { [parent id] = { items } }, pinned = id of the first prompt,
 -- pin_height = lines to leave free for it }.
@@ -293,6 +328,9 @@ function M.item(item, context)
     push(out, "")
   elseif kind == "question" then
     question_block(out, item)
+    push(out, "")
+  elseif kind == "review" then
+    review_block(out, item)
     push(out, "")
   elseif kind == "notice" then
     local lines = split(item.text)
@@ -375,6 +413,10 @@ function M.footer(context)
         if ok then push(out, "      " .. truncate(encoded, 200), "AviDim") end
       end
       push(out, "    ga  review   ·   or type a reply to decline with guidance", "AviDim")
+    elseif request.own then
+      -- A typed message would not answer it: it sets the question aside and runs as any other.
+      push(out, "  ⚠ avi has a question", "AviWarn")
+      push(out, "    ga  answer", "AviDim")
     elseif request.kind == "question" then
       push(out, "  ⚠ The agent has a question", "AviWarn")
       push(out, "    ga  answer   ·   or type a reply", "AviDim")

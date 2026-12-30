@@ -2,6 +2,7 @@
 -- it is started on the first send and closed by the daemon when idle.
 local common = require("avi.provider.common")
 local rpc = require("avi.rpc")
+local util = require("avi.util")
 local M = {}
 M.__index = M
 
@@ -21,11 +22,19 @@ local suggestion_prompt = table.concat({
 
 local statuses = { inProgress = "running", completed = "done", failed = "error", declined = "error" }
 
+-- A worktree inherits the main repository's trust, and Codex would then run
+-- the checkout's MCP servers and hooks. It asks about the checkout and the
+-- starting directory, so both are marked.
+local function untrusted_directories(session)
+  return vim.fn.uniq({ util.realpath(session.untrusted_dir), util.realpath(session.cwd) })
+end
+
 function M.thread_params(session)
   local params = {
     threadId = session.tool_session_id, cwd = session.cwd,
     model = session.model ~= "" and session.model or nil,
-    approvalPolicy = "on-request", sandbox = "workspace-write",
+    -- With "on-request" Codex runs whatever its sandbox allows without asking.
+    approvalPolicy = session.untrusted and "untrusted" or "on-request", sandbox = "workspace-write",
     developerInstructions = session.instructions or common.title_instruction,
   }
   if session.git_dir then
@@ -33,9 +42,17 @@ function M.thread_params(session)
     -- sandbox blocks every commit.
     params.config = { ["sandbox_workspace_write.writable_roots"] = { session.git_dir } }
   end
+  if session.untrusted then
+    local projects = {}
+    for _, directory in ipairs(untrusted_directories(session)) do projects[directory] = { trust_level = "untrusted" } end
+    params.config = params.config or {}
+    params.config.projects = projects
+    -- Some accounts default to a subagent that answers in the user's place.
+    params.approvalsReviewer = "user"
+  end
   if session.mode == "ask" then
     params.sandbox = "read-only"
-  elseif session.permission == "auto" then
+  elseif session.permission == "auto" and not session.untrusted then
     params.approvalPolicy, params.sandbox = "never", "danger-full-access"
   end
   return params
