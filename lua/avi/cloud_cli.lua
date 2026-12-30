@@ -54,6 +54,16 @@ function M.run(args, say, die)
     sprite = found[1]
   end
 
+  if action == "browser" then
+    local name, url = args[2], args[3]
+    if not require("avi.browser").valid(name, url) then die("Give a browser's name, such as avi-finch, and optionally a web address.") end
+    if machine.org and not sprite then die("This project has no cloud machine.") end
+    local code, why = interactive(cloud.browser_command(machine, name, url, vim.uv.os_uname().sysname == "Darwin" and 2 or 1))
+    if code == 255 then die("The connection to " .. label .. " closed.") end
+    if code ~= 0 then die(why or ("The browser on " .. label .. " exited with status " .. code)) end
+    return
+  end
+
   if action == "rm" then
     if not machine.org then die("This is your own server; avi does not delete it.") end
     if not sprite then die("This project has no cloud machine.") end

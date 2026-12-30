@@ -2,6 +2,7 @@
 # A stand-in for kb: logs its arguments; a browser NAME runs while
 # $FAKE_KB_DIR/running-NAME exists.
 printf '%s\n' "$*" >> "$FAKE_KB_DIR/kb.log"
+if [ "$1" = list ]; then cat "$FAKE_KB_DIR/list" 2>/dev/null; exit 0; fi
 [ "$1" = ctl ] && [ "$2" = -i ] || exit 0
 case "$4" in
   status) [ -e "$FAKE_KB_DIR/running-$3" ] ;;

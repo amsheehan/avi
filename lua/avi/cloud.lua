@@ -324,6 +324,34 @@ function M.open_command(machine)
     .. ' && export AVI_CLOUD=1 COLORTERM=truecolor SSH_TTY="${SSH_TTY:-$(tty)}" && exec ~/.avi-cloud/avi', true)
 end
 
+-- A workspace's browser, drawn in this terminal by kittybrowser on the machine.
+-- A hidden one (the agent's) is stopped first and its page opened again, since
+-- nothing can attach to a running browser. The window is a connection, which
+-- keeps a Sprite awake, so it ends after 30 minutes without a key or the mouse.
+function M.browser_command(machine, name, url, scale)
+  return M.ssh(machine, environment(machine) .. "name=" .. M.quote(name) .. "; given=" .. M.quote(url or "")
+    .. "; scale=" .. M.quote(tostring(scale)) .. [[
+
+kb=${AVI_KB:-kb}
+url=$("$kb" list 2>/dev/null | awk -F'\t' -v n="$name" '$1 == n { print $2 }')
+if [ -n "$url" ]; then
+  "$kb" ctl -i "$name" quit >/dev/null 2>&1
+  # Chrome writes its profile for a moment after kb answers.
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    pgrep -f -- "--user-data-dir=$HOME/.kittybrowser/profiles/$name( |\$)" >/dev/null || break
+    sleep 0.5
+  done
+fi
+terminal=$(tty)
+( while sleep 60; do
+    "$kb" ctl -i "$name" status >/dev/null 2>&1 || exit 0
+    [ $(( $(date +%s) - $(stat -c %X "$terminal") )) -lt 1800 ] || "$kb" ctl -i "$name" quit >/dev/null 2>&1
+  done ) </dev/null >/dev/null 2>&1 &
+set -- --scale "$scale" --name "$name"
+[ -z "${url:-$given}" ] || set -- "$@" "${url:-$given}"
+exec "$kb" "$@"]], true)
+end
+
 -- Work on the machine that is not on GitHub, one line each.
 function M.unsaved(machine)
   local result = M.run(machine, "[ -d " .. M.quote(machine.dir) .. "/.git ] || exit 0; cd " .. M.quote(machine.dir) .. [[ || exit 1

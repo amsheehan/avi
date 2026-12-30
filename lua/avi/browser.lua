@@ -12,6 +12,14 @@ function M.name(workspace_id)
   return ("avi-" .. workspace_id:lower():gsub("[^a-z0-9_-]", "-")):sub(1, 32)
 end
 
+-- Whether a name and a web address are safe to pass on. They come from a
+-- cloud machine, through its terminal, or from the command line.
+function M.valid(name, url)
+  if type(name) ~= "string" or #name > 32 or not name:match("^avi%-[a-z0-9_-]+$") then return false end
+  if url == nil or url == "" then return true end
+  return url:match("^https?://") ~= nil and not url:find("[%s;%c]")
+end
+
 -- Opens a Ghostty window that runs the browser. kb is given by its full path:
 -- the window does not have Homebrew on its PATH.
 function M.window_command(name, url)

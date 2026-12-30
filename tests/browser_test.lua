@@ -98,6 +98,18 @@ function T.on_a_cloud_machine_the_agent_starts_a_hidden_browser()
   t.match("press O", text)
 end
 
+function T.only_plain_names_and_web_addresses_are_valid()
+  t.ok(browser.valid("avi-finch"))
+  t.ok(browser.valid("avi-finch-2", "http://localhost:3000/a?b=c"))
+  t.ok(browser.valid("avi-finch", ""))
+  for _, name in ipairs({ "finch", "avi-", "avi-Finch", "avi-a b", "avi-a;b", "avi-" .. ("x"):rep(40), "avi-a\n" }) do
+    t.ok(not browser.valid(name), name)
+  end
+  for _, url in ipairs({ "file:///etc/passwd", "javascript:1", "http://a b", "http://a;b", "http://a\27]", "-e" }) do
+    t.ok(not browser.valid("avi-finch", url), url)
+  end
+end
+
 function T.forget_does_nothing_without_a_profile()
   local dir = setup()
   browser.forget("avi-finch")
