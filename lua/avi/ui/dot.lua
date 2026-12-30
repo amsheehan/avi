@@ -5,6 +5,7 @@ local util = require("avi.util")
 local M = {}
 
 M.id = "dot" -- also the tmux session's name
+M.name = "Dot"
 M.ready_ms = 20000 -- how long Codex may take to show its prompt
 local menu_ms = 3000 -- and then its menu of commands
 
@@ -42,6 +43,21 @@ local function in_menu(text) return text:find("open your Dot conversation", 1, t
 local function summoning(text) return text:find("Summoning your Dot", 1, true) ~= nil end
 local function in_dot(text) return text:find("⌃c to close", 1, true) ~= nil end
 local function at_coding_prompt(text) return text:find(">_ OpenAI Codex", 1, true) ~= nil end
+
+function M.refresh_name()
+  local captured = screen()
+  local name = captured.ok and in_dot(captured.stdout)
+    and captured.stdout:match("for shortcuts · ([^\n]-) · ")
+  if name and name ~= "" and name ~= "Dot" then
+    M.name = name
+  end
+end
+
+-- Codex's transcript finder can load older Dot messages as it searches.
+function M.search()
+  local captured = screen()
+  if captured.ok and in_dot(captured.stdout) then press("F3") end
+end
 
 -- Whether Dot was reached in this Codex. Kept in tmux, which outlives avi.
 -- (Earlier versions of avi wrote "open" there without checking.)
@@ -96,10 +112,10 @@ local when_ready -- the latest on_ready; nil while nobody waits for Dot
 -- already, "starting" when `on_ready` will be called once Codex can be typed
 -- into (never, if it ends first), or nil and why not. Without `on_ready`, as
 -- when avi starts, problems wait to be reported until Dot is asked for.
-function M.start(on_ready)
+function M.start(on_ready, quiet)
   if not tmux.available() then return nil, "Dot needs tmux, which is not installed." end
   if starting then
-    when_ready = on_ready or when_ready
+    if on_ready then when_ready = { callback = on_ready, quiet = quiet } end
     return "starting"
   end
   if not tmux.sessions()[M.id] then
@@ -112,14 +128,16 @@ function M.start(on_ready)
   elseif opened() then
     return "open"
   end
-  starting, when_ready = true, on_ready
+  starting, when_ready = true, on_ready and { callback = on_ready, quiet = quiet }
   util.async(function()
     local ok, problem = pcall(enter_dot)
     starting = false
-    if not when_ready then return end
-    if problem then vim.notify(ok and problem or "avi: " .. tostring(problem), vim.log.levels.WARN) end
+    local ready = when_ready
+    when_ready = nil
+    if not ready then return end
+    if problem and not ready.quiet then vim.notify(ok and problem or "avi: " .. tostring(problem), vim.log.levels.WARN) end
     -- A terminal that is closing would swallow the next key.
-    if tmux.sessions()[M.id] then when_ready() end
+    if tmux.sessions()[M.id] and (not problem or not ready.quiet) then ready.callback() end
   end)
   return "starting"
 end

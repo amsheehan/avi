@@ -123,7 +123,8 @@ four are for questions; the last is [Code Review](#code-review).
 **ChatGPT**, **Claude** and **Gemini** each keep a list of chats. `Enter` opens the list:
 `Enter` opens a chat, `n` starts one, `R` renames and `D` deletes. `n` on the
 row itself starts a chat right away, and `/clear` in a chat starts another
-with the same agent. An open chat can be pinned from the command palette, like
+with the same agent. Press `/` on the row or in its chat list to search chat
+titles and messages. `Enter` opens the selected match. An open chat can be pinned from the command palette, like
 any session. They run through Codex, Claude Code and the Antigravity
 CLI in one shared folder, with no worktree, so they are not the conversations you
 have on chatgpt.com, claude.ai or gemini.google.com.
@@ -135,6 +136,12 @@ the sidebar, `Esc` leaves Insert mode (`i` returns to it) and `Ctrl-W` with
 and `PageUp` scrolls back. It needs tmux and a Codex with the Dot screen (0.180.0 has it),
 signed in with ChatGPT. avi starts it in the background when avi itself starts,
 so that it is ready when you open it; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
+
+Press `/` on the Dot row or `Ctrl-F` in the open conversation to search the
+conversation with Codex's finder, which loads older messages as it searches.
+Use `Ctrl-G Esc` to send Escape to the finder. Avi uses the name shown by Codex
+when it provides one. Set `dot_name` in `~/.config/avi/config.json` to give the
+row a name when Codex shows the generic “Dot” label.
 
 **Code Review** opens the list of [pull requests to review](#code-review).
 
@@ -188,7 +195,7 @@ once the server accepts connections.
 | `R` / `u` / `x` | Rename (on a heading, the project) / toggle unread / close one session. |
 | `P` | Pin the session to the top of the sidebar, or unpin it. |
 | `r` | Retry a failed setup, or refresh Git and pull request status. |
-| `f` / `/` | Look around the workspace: find a file / find text. |
+| `f` / `/` | Find a workspace file / search text. On a chat row, `/` searches conversations. |
 | `za` | Show archived workspaces. |
 | `?` / `q` | Help / quit. Work keeps running. |
 

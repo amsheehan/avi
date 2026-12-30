@@ -1369,6 +1369,15 @@ function M.open(id, window)
   vim.api.nvim_set_current_win(composer_window)
 end
 
+function M.jump_to_item(id)
+  local index = active and active.position[id]
+  if not index or not valid(transcript_window) then return end
+  vim.cmd.stopinsert()
+  vim.api.nvim_set_current_win(transcript_window)
+  vim.api.nvim_win_set_cursor(transcript_window, { active.blocks[index].start + 1, 0 })
+  vim.cmd("normal! zz")
+end
+
 -- A session that does not exist yet: sending the first prompt creates it.
 function M.open_draft(draft, window)
   local old = views.draft

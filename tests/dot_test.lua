@@ -7,7 +7,7 @@ if not tmux.available() then return T end
 
 local function start(options)
   options = options or {}
-  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false }))
+  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false, dot_name = options.name }))
   vim.env.AVI_SOCKET = "avi-dot-test-" .. vim.fn.getpid()
   t.defer(function() tmux.run({ "kill-server" }) end)
   local fake = t.tmp()
@@ -97,6 +97,37 @@ function T.dot_is_ready_before_it_is_opened()
   child.shows("DOT ROOM")
   t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 1000, "it can be typed into at once")
   t.eq(before, child.log(), "nothing more is started or typed")
+end
+
+function T.dot_search_opens_the_codex_history_finder()
+  local child = start({ name = "Gunt" })
+  child.open()
+  child.shows("DOT ROOM")
+  t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 3000)
+  t.eq("Gunt", child.lua([[return require("avi.ui.dot").name]]))
+  local before = child.log()
+  child.type("<Esc>")
+  child.type("<C-f>")
+  child.shows("Find in transcript")
+  t.ok(not child.log():sub(#before + 1):find("\\r", 1, true), "the search shortcut does not submit the draft")
+  t.eq("t", child.lua([[return vim.fn.mode()]]))
+end
+
+function T.search_from_the_sidebar_waits_for_dot()
+  local child = start({ screen = "slow" })
+  child.type("<C-]>")
+  child.type("gg/")
+  child.shows("Find in transcript")
+end
+
+function T.dot_uses_the_name_reported_by_codex()
+  local child = start({ name = "Gunt", screen = "named" })
+  t.wait(function()
+    return child.lua([[
+      local sidebar = require("avi.ui.sidebar")
+      return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(sidebar.window), 0, 1, false)[1]
+    ]]):find("Oona", 1, true)
+  end, 8000, "the sidebar never showed the Dot name")
 end
 
 function T.dot_is_asked_for_again_while_codex_refuses_it()

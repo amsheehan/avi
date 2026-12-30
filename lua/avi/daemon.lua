@@ -11,6 +11,7 @@ local git = require("avi.git")
 local ide = require("avi.ide")
 local names = require("avi.names")
 local reviewflow = require("avi.reviewflow")
+local search = require("avi.search")
 local spotlight = require("avi.spotlight")
 local tmux = require("avi.tmux")
 local util = require("avi.util")
@@ -54,10 +55,8 @@ end
 
 -- Transcripts --------------------------------------------------------------
 
-local function transcript(id)
-  local data = transcripts[id]
-  if data then return data end
-  data = { items = {}, index = {}, ops = {}, first = 0, counter = 0 }
+local function read_transcript(id)
+  local data = { items = {}, index = {}, ops = {}, first = 0, counter = 0 }
   local file = io.open(transcript_path(id), "r")
   if file then
     for line in file:lines() do
@@ -72,12 +71,20 @@ local function transcript(id)
       end
     end
     file:close()
-    -- Index older conversations lazily, without opening every log at startup.
-    local session = state.sessions[id]
-    if session and not session.delegates then
-      session.delegates = agents.directory(data.items)
-      touch()
-    end
+  end
+  return data, file ~= nil
+end
+
+local function transcript(id)
+  local data = transcripts[id]
+  if data then return data end
+  local from_disk
+  data, from_disk = read_transcript(id)
+  -- Index older conversations lazily, without opening every log at startup.
+  local session = state.sessions[id]
+  if from_disk and session and not session.delegates then
+    session.delegates = agents.directory(data.items)
+    touch()
   end
   transcripts[id] = data
   return data
@@ -794,6 +801,41 @@ end
 -- API ----------------------------------------------------------------------------
 
 local running_version
+
+function api.chat_search(params)
+  local match = search.matcher(params.query)
+  local sessions, results = {}, {}
+  for _, session in pairs(state.sessions) do
+    local workspace = state.workspaces[session.workspace]
+    if session.kind == "chat" and session.provider == params.provider and workspace and workspace.chat then
+      sessions[#sessions + 1] = session
+    end
+  end
+  local function latest(session)
+    return math.max(session.created_at or 0, session.last_message_at or 0, session.last_user_message_at or 0)
+  end
+  table.sort(sessions, function(a, b)
+    if latest(a) ~= latest(b) then return latest(a) > latest(b) end
+    return a.id < b.id
+  end)
+  local function add(session, item, preview)
+    if not preview then return end
+    results[#results + 1] = { session = session.id, name = session.name, item = item, preview = preview }
+  end
+  for _, session in ipairs(sessions) do
+    if #results >= 200 then break end
+    add(session, nil, match(session.name))
+    local items = (transcripts[session.id] or read_transcript(session.id)).items
+    for index = #items, 1, -1 do
+      if #results >= 200 then break end
+      local item = items[index]
+      if not item.parent and (item.type == "user" or item.type == "assistant") then
+        add(session, item.id, match(item.text))
+      end
+    end
+  end
+  return results
+end
 
 function api.hello()
   return { version = running_version or M.version(), pid = vim.fn.getpid() }

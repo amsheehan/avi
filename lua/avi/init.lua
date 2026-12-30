@@ -1088,12 +1088,20 @@ end
 
 -- Chats outside projects ------------------------------------------------------------------
 
+local function search_chats(provider)
+  chats.search(provider, function(id, item)
+    M.open(id)
+    if item and chat.active() and chat.active().id == id then chat.jump_to_item(item) end
+  end)
+end
+
 local function show_chats(provider)
   local function again()
     if vim.api.nvim_win_get_config(0).relative == "" then show_chats(provider) end
   end
   chats.open(provider, {
     open = function(session) M.open(session.id) end,
+    search = function() search_chats(provider) end,
     new = M.new_chat,
     rename = function(session)
       picker.input({ prompt = "Name: ", default = session.name }, function(name)
@@ -1113,16 +1121,28 @@ local function show_chats(provider)
   })
 end
 
-function M.open_dot()
+local function refresh_dot_name()
+  dot.refresh_name()
+  if sidebar.selected == dot.id and valid(main) and vim.api.nvim_win_get_buf(main) == terminals[dot.id] then
+    vim.wo[main].winbar = "  " .. dot.name:gsub("%%", "%%%%") .. "  ·  Ctrl-F search  ·  Ctrl-] sidebar"
+  end
+  sidebar.draw()
+end
+
+function M.open_dot(search_history)
   local progress, why = dot.start(function()
+    refresh_dot_name()
     -- Unless the user went elsewhere meanwhile.
-    if terminals[dot.id] and vim.api.nvim_get_current_buf() == terminals[dot.id] then vim.cmd.startinsert() end
+    if terminals[dot.id] and vim.api.nvim_get_current_buf() == terminals[dot.id] then
+      vim.cmd.startinsert()
+      if search_history then dot.search() end
+    end
   end)
   if not progress then return report(why) end
   sidebar.selected = dot.id
   local old = terminals[dot.id]
   if progress == "starting" then terminals[dot.id] = nil end -- it may belong to a Codex that is just ending
-  attach({ id = dot.id, name = "Dot" }, progress == "starting")
+  attach({ id = dot.id, name = dot.name }, progress == "starting")
   if old and old ~= terminals[dot.id] then pcall(vim.api.nvim_buf_delete, old, { force = true }) end
   if terminals[dot.id] then
     -- Codex would close Dot and leave its coding prompt here.
@@ -1131,8 +1151,16 @@ function M.open_dot()
     vim.keymap.set("t", "<Esc>", [[<C-\><C-n>]], { buffer = terminals[dot.id] })
     vim.keymap.set("t", "<C-w>", [[<C-\><C-n><C-w>]], { buffer = terminals[dot.id] })
     vim.keymap.set("t", "<C-g><Esc>", "<Esc>", { buffer = terminals[dot.id] })
+    vim.keymap.set({ "n", "t" }, "<C-f>", function()
+      if vim.fn.mode() ~= "t" then vim.cmd.startinsert() end
+      dot.search()
+    end, { buffer = terminals[dot.id] })
   end
   sidebar.draw(dot.id)
+  if progress == "open" then
+    refresh_dot_name()
+    if search_history then dot.search() end
+  end
 end
 
 open_chats = function(name)
@@ -1179,7 +1207,7 @@ local help_lines = {
   "  x           close a session",
   "  r           retry a failed setup, or refresh",
   "  f           find a file",
-  "  /           find text",
+  "  /           search on a chat row; elsewhere, find workspace text",
   "  za          show archived workspaces",
   "  Ctrl-W l    go to the composer",
   "  q           quit (work keeps running)",
@@ -1391,7 +1419,7 @@ local function palette()
       local project = current_project()
       if project then M.set_up_cloud(project) else vim.notify("Select a project first.") end
     end },
-    { "Dot", M.open_dot },
+    { dot.name == "Dot" and "Dot" or ("Dot · " .. dot.name), M.open_dot },
     { "ChatGPT chats", function() show_chats("codex") end },
     { "Claude chats", function() show_chats("claude") end },
     { "Gemini chats", function() show_chats("gemini") end },
@@ -1562,6 +1590,63 @@ local function scratch(name)
   return buffer
 end
 
+local function search_from_sidebar()
+  local row = sidebar.current()
+  local provider = row and row.chats
+  if provider == dot.id then return M.open_dot(true) end
+  if sidebar.agent_names[provider] then return search_chats(provider) end
+  M.explore("text")
+end
+
+local function start_dot()
+  local dot_name = config.load().dot_name
+  dot.name = type(dot_name) == "string" and vim.trim(dot_name):gsub("%s+", " ") or ""
+  if dot.name == "" then dot.name = "Dot" end
+  sidebar.draw()
+  if dot.start(refresh_dot_name, true) == "open" then refresh_dot_name() end
+end
+
+local function setup_autocmds()
+  vim.api.nvim_create_autocmd("FocusGained", { callback = function()
+    focused = true
+    watch_command_key()
+    on_state()
+  end })
+  vim.api.nvim_create_autocmd("FocusLost", { callback = function()
+    focused = false
+    watch_command_key()
+  end })
+  vim.api.nvim_create_autocmd({ "WinEnter", "VimResume" }, { callback = watch_command_key })
+  vim.api.nvim_create_autocmd({ "VimSuspend", "VimLeavePre" }, { callback = command_key.stop })
+  vim.api.nvim_create_autocmd("VimLeavePre", { callback = client.keep })
+  vim.api.nvim_create_autocmd("WinScrolled", { pattern = tostring(sidebar_window), callback = sidebar.on_scroll })
+  -- Unlike 'clipboard', this leaves the clipboard alone when text is deleted.
+  vim.api.nvim_create_autocmd("TextYankPost", { callback = function()
+    local event = vim.v.event
+    if event.operator == "y" and event.regname == "" then
+      pcall(vim.fn.setreg, "+", event.regcontents, event.regtype)
+    end
+  end })
+  -- A Neovim that is on no screen has nothing to number.
+  vim.api.nvim_create_autocmd("UILeave", { callback = watch_command_key })
+  unseen.setup()
+  vim.api.nvim_create_autocmd("UIEnter", { callback = function()
+    -- Not always the parent process: after :restart that is another one.
+    local screen = vim.api.nvim_get_chan_info(vim.v.event.chan)
+    tui = vim.tbl_get(screen, "client", "attributes", "pid") or vim.uv.os_getppid()
+    unseen.watch(tui, M._screen_lost)
+    if not hidden then return end -- avi's own start
+    hidden, shown = false, nil
+    dither.uncover()
+    watch_command_key()
+    on_state()
+  end })
+  vim.api.nvim_create_autocmd("VimResized", { callback = function()
+    sidebar.draw()
+    draw_home()
+  end })
+end
+
 function M.setup()
   dashboard, home = scratch("sessions"), scratch("workspace")
   vim.opt.showmode = false
@@ -1690,7 +1775,7 @@ function M.setup()
   map("o", function() M.preview() end)
   map("S", function() spotlight() end)
   map("f", function() M.explore("files") end)
-  map("/", function() M.explore("text") end)
+  map("/", search_from_sidebar)
   map("p", function()
     local workspace = current_workspace()
     if workspace then changes.pull_request(workspace.id) end
@@ -1716,44 +1801,7 @@ function M.setup()
   map("q", quit)
   vim.keymap.set("n", "gn", function() M.new_session() end, { buffer = home, nowait = true })
 
-  vim.api.nvim_create_autocmd("FocusGained", { callback = function()
-    focused = true
-    watch_command_key()
-    on_state()
-  end })
-  vim.api.nvim_create_autocmd("FocusLost", { callback = function()
-    focused = false
-    watch_command_key()
-  end })
-  vim.api.nvim_create_autocmd({ "WinEnter", "VimResume" }, { callback = watch_command_key })
-  vim.api.nvim_create_autocmd({ "VimSuspend", "VimLeavePre" }, { callback = command_key.stop })
-  vim.api.nvim_create_autocmd("VimLeavePre", { callback = client.keep })
-  vim.api.nvim_create_autocmd("WinScrolled", { pattern = tostring(sidebar_window), callback = sidebar.on_scroll })
-  -- Unlike 'clipboard', this leaves the clipboard alone when text is deleted.
-  vim.api.nvim_create_autocmd("TextYankPost", { callback = function()
-    local event = vim.v.event
-    if event.operator == "y" and event.regname == "" then
-      pcall(vim.fn.setreg, "+", event.regcontents, event.regtype)
-    end
-  end })
-  -- A Neovim that is on no screen has nothing to number.
-  vim.api.nvim_create_autocmd("UILeave", { callback = watch_command_key })
-  unseen.setup()
-  vim.api.nvim_create_autocmd("UIEnter", { callback = function()
-    -- Not always the parent process: after :restart that is another one.
-    local screen = vim.api.nvim_get_chan_info(vim.v.event.chan)
-    tui = vim.tbl_get(screen, "client", "attributes", "pid") or vim.uv.os_getppid()
-    unseen.watch(tui, M._screen_lost)
-    if not hidden then return end -- avi's own start
-    hidden, shown = false, nil
-    dither.uncover()
-    watch_command_key()
-    on_state()
-  end })
-  vim.api.nvim_create_autocmd("VimResized", { callback = function()
-    sidebar.draw()
-    draw_home()
-  end })
+  setup_autocmds()
 
   local ok, err = client.connect()
   if not ok then
@@ -1764,8 +1812,7 @@ function M.setup()
   client.on_transcript = chat.on_transcript
   remote.start()
   client.start_polling()
-  sidebar.draw()
-  dot.start() -- so that it is there when it is opened
+  start_dot()
   if client.stale then
     vim.notify("avi was updated. The background process follows once no agent is working.")
   end
