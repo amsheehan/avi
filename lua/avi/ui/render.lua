@@ -3,10 +3,11 @@ local agents = require("avi.agents")
 local M = {}
 
 M.highlights = {
-  AviUserBar = "Identifier", AviUserLine = "CursorLine", AviDim = "Comment", AviTool = "Function",
+  AviUserBar = "AviUser", AviUserLine = "CursorLine", AviDim = "Comment", AviTool = "Function",
   AviError = "DiagnosticError", AviWarn = "DiagnosticWarn", AviOk = "DiagnosticOk", AviAdd = "Added",
   AviDel = "Removed", AviTitle = "Title", AviAccent = "Special", AviInfo = "DiagnosticInfo",
   AviPlan = "Statement", AviUnread = "DiagnosticError", AviOpen = "AviAccent",
+  AviFaded = "AviDim",
   AviLogoV = "Normal",
 }
 
@@ -17,9 +18,10 @@ function M.setup_highlights()
   vim.api.nvim_set_hl(0, "AviBold", { bold = true, default = true })
   vim.api.nvim_set_hl(0, "AviNoCursor", { blend = 100, nocombine = true, default = true })
   -- Your own messages: bold, on a band of background, so they stand apart from the agent's.
-  local identifier = vim.api.nvim_get_hl(0, { name = "Identifier", link = false })
-  vim.api.nvim_set_hl(0, "AviUser", { fg = identifier.fg, bold = true, default = true })
+  vim.api.nvim_set_hl(0, "AviUser", { fg = "#a6d5ff", bold = true, default = true })
   vim.api.nvim_set_hl(0, "AviPin", { fg = "#ff79c6", bold = true, default = true })
+  local ok = vim.api.nvim_get_hl(0, { name = "DiagnosticOk", link = false })
+  vim.api.nvim_set_hl(0, "AviAnswer", { fg = ok.fg, bold = true, default = true })
   -- Floating terminals 1 to 6. No red: that means a failure.
   for number, colour in ipairs({ "#3d9be9", "#2fae7a", "#c678dd", "#e08a2e", "#1fb5c4", "#a3a635" }) do
     vim.api.nvim_set_hl(0, "AviTerminal" .. number, { fg = colour, default = true })
@@ -118,6 +120,16 @@ local function push_mark(out, col_start, col_end, group)
   out.marks[#out.marks + 1] = { line = #out.lines - 1, col_start = col_start, col_end = col_end, group = group }
 end
 
+-- What the user wrote, and the names of the files that went with it.
+local function push_prompt(out, text, labels)
+  for _, line in ipairs(vim.split(text or "", "\n", { plain = true })) do
+    push(out, "┃ " .. line, "AviUser", "AviUserLine")
+    push_mark(out, 0, 3, "AviUserBar")
+  end
+  for _, label in ipairs(labels or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
+  push(out, "")
+end
+
 -- A bar of `cells`, as its filled and empty parts. Anything above nothing
 -- shows, and only the whole fills it.
 function M.meter(fraction, cells)
@@ -128,6 +140,7 @@ function M.meter(fraction, cells)
   return string.rep("▰", filled), string.rep("▱", cells - filled)
 end
 
+local agent_names = { codex = "Codex", gemini = "Gemini" }
 local status_icons = { running = "◌", done = "●", error = "✗", stopped = "■" }
 local status_groups = { running = "AviInfo", done = "AviDim", error = "AviError", stopped = "AviDim" }
 
@@ -229,6 +242,41 @@ local function question_block(out, item)
   end
 end
 
+local review_states = {
+  posted = "posted to GitHub", held = "not posted yet", none = "not posted", failed = "could not be posted",
+  session = "in this session only",
+}
+local severity_groups = { critical = "AviError", major = "AviWarn", minor = "AviDim" }
+
+local function review_block(out, item)
+  local round = item.round > 1 and (", round " .. item.round) or ""
+  local state = review_states[item.posted]
+  push(out, "╭─ Review of #" .. item.pr.number .. round .. (state and ("  · " .. state) or ""), "AviPlan")
+  local function row(text, group)
+    push(out, "│ " .. text)
+    push_mark(out, 0, 3, "AviPlan")
+    if group then push_mark(out, #"│ ", -1, group) end
+  end
+  local summary = vim.trim(item.summary or "")
+  if summary ~= "" then
+    for _, line in ipairs(split(summary)) do row(line) end
+  end
+  for index, finding in ipairs(item.findings) do
+    if index > 1 or summary ~= "" then row("") end
+    local place = finding.file and (finding.file .. (finding.line and (":" .. finding.line) or "") .. "  ") or ""
+    row(finding.severity .. "  " .. place .. finding.title, severity_groups[finding.severity])
+    local body = vim.trim(finding.body or "")
+    if body ~= "" then
+      for _, line in ipairs(split(body)) do row("  " .. line) end
+    end
+  end
+  if #item.findings == 0 then
+    if summary ~= "" then row("") end
+    row("No findings.")
+  end
+  push(out, "╰─", "AviPlan")
+end
+
 -- Render one item. context: { cwd, width, expanded = { [id] = true },
 -- children = { [parent id] = { items } }, pinned = id of the first prompt,
 -- pin_height = lines to leave free for it }.
@@ -253,12 +301,7 @@ function M.item(item, context)
     for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
     push(out, "")
   elseif kind == "user" then
-    for _, line in ipairs(split(item.text)) do
-      push(out, "┃ " .. line, "AviUser", "AviUserLine")
-      push_mark(out, 0, 3, "AviUserBar")
-    end
-    for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
-    push(out, "")
+    push_prompt(out, item.text, item.attachments)
   elseif kind == "assistant" then
     if vim.trim(item.text or "") == "" then return out end
     for _, line in ipairs(split(vim.trim(item.text))) do push(out, line) end
@@ -285,6 +328,9 @@ function M.item(item, context)
     push(out, "")
   elseif kind == "question" then
     question_block(out, item)
+    push(out, "")
+  elseif kind == "review" then
+    review_block(out, item)
     push(out, "")
   elseif kind == "notice" then
     local lines = split(item.text)
@@ -325,6 +371,8 @@ function M.footer(context)
     end
     active = agent.status == "running"
   end
+  -- On their way to a cloud machine, which adds them to the transcript.
+  for _, message in ipairs(not agent and session.sending or {}) do push_prompt(out, message.text, message.labels) end
   local todos = context.todos
   if todos and active then
     local completed = 0
@@ -365,6 +413,10 @@ function M.footer(context)
         if ok then push(out, "      " .. truncate(encoded, 200), "AviDim") end
       end
       push(out, "    ga  review   ·   or type a reply to decline with guidance", "AviDim")
+    elseif request.own then
+      -- A typed message would not answer it: it sets the question aside and runs as any other.
+      push(out, "  ⚠ avi has a question", "AviWarn")
+      push(out, "    ga  answer", "AviDim")
     elseif request.kind == "question" then
       push(out, "  ⚠ The agent has a question", "AviWarn")
       push(out, "    ga  answer   ·   or type a reply", "AviDim")
@@ -376,7 +428,7 @@ function M.footer(context)
   elseif active then
     local elapsed = math.max(0, (context.now or os.time()) - (session.started_at or os.time()))
     local clock = elapsed >= 60 and (math.floor(elapsed / 60) .. "m " .. (elapsed % 60) .. "s") or (elapsed .. "s")
-    working("◐", (session.provider == "codex" and "Codex" or "Claude") .. " is working", "  · " .. clock)
+    working("◐", (agent_names[session.provider] or "Claude") .. " is working", "  · " .. clock)
   elseif context.workspace and context.workspace.status == "preparing" then
     local setup = context.workspace.setup
     working("◌", setup and setup.status == "running" and ("Running setup: " .. first_line(setup.command))

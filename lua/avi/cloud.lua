@@ -1,5 +1,5 @@
--- Cloud machines: one remote Linux machine per project that runs all of avi, so
--- its sessions keep going while this computer is off. A machine is a Fly.io
+-- Cloud machines: one remote Linux machine per project where sessions keep going
+-- while this computer is off. A machine is a Fly.io
 -- Sprite in the user's own organization, or any server reached over SSH.
 -- Nothing here reads or stores an agent's sign-in: the user signs in to the
 -- unmodified `codex`, `claude` and `gh` on the machine itself.
@@ -8,13 +8,14 @@ local git = require("avi.git")
 local util = require("avi.util")
 local M = {}
 
-M.agents = { "codex", "claude" }
-local neovim = { version = "v0.10.4", sha256 = "95aaa8e89473f5421114f2787c13ae0ec6e11ebbd1a13a1bd6fcf63420f8073f" }
+M.agents = { "codex", "claude", "gemini" }
+local neovim = { version = "v0.13.0", sha256 = "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0" }
 local storage_reserve = 1 -- dollars a month per machine: sleeping disks are outside Fly's limit
 -- API keys would be billed by use, and win over a subscription.
 local api_keys = {
   "OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+  "GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH",
 }
 
 local function fly() return vim.env.AVI_FLY or "fly" end
@@ -58,10 +59,10 @@ function M.machine(repository, cloud)
   }
 end
 
--- The command that runs `script` on the machine, with a terminal if asked.
-function M.ssh(machine, script, tty)
+-- The command that runs `script` on the machine; `options` are for ssh.
+function M.ssh(machine, script, options)
   local argv = { vim.env.AVI_SSH or "ssh", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15" }
-  if tty then argv[#argv + 1] = "-t" end
+  vim.list_extend(argv, options or {})
   if machine.org then
     vim.list_extend(argv, {
       "-o", "ProxyCommand=" .. fly() .. " sprites proxy --ssh -o " .. M.quote(machine.org) .. " -s " .. M.quote(machine.name),
@@ -205,31 +206,43 @@ end
 local function environment(machine)
   return "unset " .. table.concat(api_keys, " ") .. "; "
     .. (machine.org and 'export PATH="$HOME/.avi-tools/bin:$HOME/.local/bin:$PATH"; ' or "")
+    .. 'export PATH="$HOME/.avi-cloud/cloud-bin:$PATH" AVI_CLOUD=1 COLORTERM=truecolor; '
+end
+
+function M.command(machine, script, options)
+  return M.ssh(machine, environment(machine) .. script, options)
 end
 
 -- Copy this avi to the machine: the repository is private, and both ends then
 -- run the same version. Files keep their times, which are avi's version. It has
--- its own folder, because a server may have an avi of its own in ~/.avi.
-function M.install(machine, version)
+-- its own folder, because a server may have an avi of its own in ~/.avi. With
+-- `only_avi` the tools stay as they are.
+function M.install(machine, version, only_avi)
   local root = vim.env.AVI_ROOT
   local archive = vim.fn.tempname()
-  local packed = util.exec({ "tar", "-czf", archive, "-C", root, "avi", "init.lua", "lua", "scripts" }, { env = { COPYFILE_DISABLE = "1" } })
+  local packed = util.exec({ "tar", "-czf", archive, "-C", root, "avi", "init.lua", "lua", "scripts", "cloud-bin" }, { env = { COPYFILE_DISABLE = "1" } })
   if not packed.ok then return false, problem(packed) end
   local data = util.read_file(archive)
   os.remove(archive)
   -- Ubuntu's own Neovim, 0.11.6, crashes in avi's tests.
-  local needs = machine.org and ([[
-mkdir -p ~/.avi-tools
-if [ ! -x ~/.avi-tools/bin/nvim ]; then
+  local needs = machine.org and not only_avi and ([[
+mkdir -p ~/.avi-tools/bin
+nvim=~/.avi-tools/nvim-]] .. neovim.version .. [[
+
+if [ ! -x $nvim/bin/nvim ]; then
   curl -fsSL -o /tmp/avi-nvim.tgz https://github.com/neovim/neovim/releases/download/]] .. neovim.version .. [[/nvim-linux-x86_64.tar.gz
   echo "]] .. neovim.sha256 .. [[  /tmp/avi-nvim.tgz" | sha256sum -c --quiet -
-  tar -xzf /tmp/avi-nvim.tgz -C ~/.avi-tools --strip-components=1
+  mkdir -p $nvim && tar -xzf /tmp/avi-nvim.tgz -C $nvim --strip-components=1
   rm /tmp/avi-nvim.tgz
 fi
+ln -sfn $nvim/bin/nvim ~/.avi-tools/bin/nvim
 command -v bwrap >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap; } >/dev/null 2>&1 # for Codex's sandbox
 npm install --silent --no-fund --no-audit -g --prefix ~/.avi-tools @openai/codex@latest >&2 &
 codex=$!
+{ [ -x ~/.avi-tools/bin/agy ] || curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir ~/.avi-tools/bin >/dev/null; } & # it updates itself
+agy=$!
 claude install >/dev/null
+wait $agy || true
 wait $codex]]) or ""
   local result = M.run(machine, environment(machine) .. [[
 
@@ -239,7 +252,7 @@ rm -rf ~/.avi-cloud.new && mkdir ~/.avi-cloud.new && tar -xzf - -C ~/.avi-cloud.
 
 missing=
 for tool in nvim git tmux gh; do command -v $tool >/dev/null || missing="$missing $tool"; done
-command -v codex >/dev/null || command -v claude >/dev/null || missing="$missing codex-or-claude"
+command -v codex >/dev/null || command -v claude >/dev/null || command -v agy >/dev/null || missing="$missing codex-claude-or-agy"
 [ -z "$missing" ] || { echo "The machine is missing:$missing" >&2; exit 1; }
 rm -rf ~/.avi-cloud && mv ~/.avi-cloud.new ~/.avi-cloud
 echo ]] .. M.quote(version) .. [[ > ~/.avi-cloud/version
@@ -254,20 +267,23 @@ function M.parse_status(output)
   local codex = output:match("@codex\n(.-)@claude") or ""
   if codex:find("Logged in using ChatGPT", 1, true) then status.codex = "plan"
   elseif codex:find("Logged in", 1, true) then status.codex = "key" end
-  local ok, claude = pcall(vim.json.decode, output:match("@claude\n(.-)@github") or "")
+  local ok, claude = pcall(vim.json.decode, output:match("@claude\n(.-)@gemini") or "")
   if ok and type(claude) == "table" and claude.loggedIn == true then
     local plan = claude.authMethod == "claude.ai" and claude.apiProvider == "firstParty"
     status.claude = plan and "plan" or "key"
   end
+  local gemini = output:match("@gemini\n(.-)@github") or ""
+  if gemini:find("Signed in", 1, true) then status.gemini = gemini:find("(Google OAuth)", 1, true) and "plan" or "key" end
   if output:find("@github\nyes", 1, true) then status.github = "plan" end
   status.version = output:match("@version\n(%d+)")
   status.cloned = output:find("@cloned\nyes", 1, true) ~= nil
+  status.tools = output:find("@tools\nyes", 1, true) ~= nil
   return status
 end
 
 function M.status(machine)
   local result = M.run(machine, environment(machine) .. "echo @codex; codex login status 2>&1; echo @claude; claude auth status --json 2>/dev/null; "
-    .. "echo @github; gh auth status >/dev/null 2>&1 && echo yes; echo @version; cat ~/.avi-cloud/version 2>/dev/null; echo @cloned; [ -d " .. M.quote(machine.dir) .. "/.git ] && echo yes; true",
+    .. "echo @gemini; timeout 20 agy login --status </dev/null 2>&1; echo @github; gh auth status >/dev/null 2>&1 && echo yes; echo @version; cat ~/.avi-cloud/version 2>/dev/null; echo @cloned; [ -d " .. M.quote(machine.dir) .. "/.git ] && echo yes; echo @tools; [ -x ~/.avi-tools/bin/agy ] && echo yes; true",
     { timeout = 120000 })
   if not result.ok then return nil, "Could not reach the machine: " .. problem(result) end
   return M.parse_status(result.stdout)
@@ -278,11 +294,12 @@ end
 M.logins = {
   codex = "codex login --device-auth",
   claude = "claude auth login --claudeai",
-  github = "gh auth login --hostname github.com --git-protocol https && gh auth setup-git",
+  gemini = "agy login --no-browser",
+  github = "gh auth login --hostname github.com --git-protocol https --clipboard && gh auth setup-git",
 }
 
 function M.login_command(machine, name)
-  return M.ssh(machine, environment(machine) .. M.logins[name], true)
+  return M.command(machine, M.logins[name], { "-t" })
 end
 
 function M.clone(machine, name, email)
@@ -294,11 +311,12 @@ function M.clone(machine, name, email)
   return result.ok, not result.ok and problem(result) or nil
 end
 
--- avi's own screen, running on the machine. SSH_TTY lets Neovim copy to this
--- computer's clipboard; AVI_CLOUD makes the UI quit when it is left alone.
-function M.open_command(machine)
-  return M.ssh(machine, environment(machine) .. "cd " .. M.quote(machine.dir)
-    .. ' && export AVI_CLOUD=1 COLORTERM=truecolor SSH_TTY="${SSH_TTY:-$(tty)}" && exec ~/.avi-cloud/avi', true)
+-- avi's end of the connection from the UI (bridge.lua). It exits with
+-- M.outdated when the avi over there is not this one.
+M.outdated = 97
+function M.bridge_command(machine, version)
+  return M.command(machine, '[ "$(cat ~/.avi-cloud/version 2>/dev/null)" = ' .. M.quote(version) .. " ] || exit " .. M.outdated
+    .. "; exec ~/.avi-cloud/avi bridge")
 end
 
 -- Work on the machine that is not on GitHub, one line each.
@@ -306,7 +324,7 @@ function M.unsaved(machine)
   local result = M.run(machine, "[ -d " .. M.quote(machine.dir) .. "/.git ] || exit 0; cd " .. M.quote(machine.dir) .. [[ || exit 1
 git log --branches --not --remotes --format='commit %h %s' | head -20
 git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r tree; do
-  [ -z "$(git -C "$tree" status --porcelain 2>/dev/null)" ] || echo "uncommitted changes in $tree"
+  [ -z "$(git -C "$tree" -c core.hooksPath=/dev/null status --porcelain 2>/dev/null)" ] || echo "uncommitted changes in $tree"
 done]], { timeout = 120000 })
   if not result.ok then return nil, problem(result) end
   return vim.split(result.stdout, "\n", { trimempty = true })
@@ -332,6 +350,99 @@ end
 function M.keep_awake()
   local tool = vim.env.AVI_SPRITE_ENV or sprite_env
   if vim.fn.executable(tool) == 1 then util.exec({ tool, "keep-awake", "--for", "2m" }, {}, function() end) end
+end
+
+-- Clearing a worktree -----------------------------------------------------------
+-- Agents start servers in ways that outlive them, and that would restart forever
+-- once the worktree is gone: as Sprite services, systemd units, or on their own.
+
+M.stop_timeout = 5000
+
+local function sysroot() return vim.env.AVI_SYSROOT or "" end -- set by tests
+
+-- Matches `directory` and what is in it, but not a neighbour such as owl-2.
+local function inside(directory) return vim.pesc(directory) .. "%f[^%w_.-]" end
+
+local function delete_services(directory)
+  local tool = vim.env.AVI_SPRITE_ENV or sprite_env
+  if vim.fn.executable(tool) ~= 1 then return end
+  local list = decode(util.exec({ tool, "services", "list" }, { timeout = 30000 })) or {}
+  for name, service in pairs(list.services or {}) do
+    local process = service.process or {}
+    local text = table.concat(process.argv or {}, "\n") .. "\n" .. (process.cwd or "")
+    if text:find(inside(directory)) then util.exec({ tool, "services", "delete", name }, { timeout = 30000 }) end
+  end
+end
+
+-- Whether a unit's directory or commands, rather than say its environment, are
+-- in `directory`.
+local function runs_in(unit, directory)
+  for line in unit:gsub("\\\n", " "):gmatch("[^\n]+") do
+    local key, value = line:match("^(%w+)%s*=(.*)")
+    if key and (key == "WorkingDirectory" or key:find("^Exec")) and value:find(inside(directory)) then return true end
+  end
+  return false
+end
+
+local function delete_units(directory)
+  local as_root = vim.uv.getuid() == 0 and {} or { "sudo", "-n" }
+  for _, place in ipairs({
+    { path = sysroot() .. "/etc/systemd/system", prefix = as_root, systemctl = "systemctl" },
+    { path = sysroot() .. "/run/systemd/transient", prefix = as_root, systemctl = "systemctl" },
+    { path = vim.env.HOME .. "/.config/systemd/user", prefix = {}, systemctl = "systemctl --user" },
+  }) do
+    for name in vim.fs.dir(place.path) do
+      local path = place.path .. "/" .. name
+      local file = name:find("%.service$") and io.open(path)
+      local unit = file and file:read("*a") or ""
+      if file then file:close() end
+      if runs_in(unit, directory) then
+        local argv = vim.list_extend({}, place.prefix)
+        util.exec(vim.list_extend(argv, { "sh", "-c", ([[
+          S stop "$1"; S disable "$1"; rm -f "$2"; S daemon-reload; S reset-failed "$1"]]):gsub("S ", place.systemctl .. " "),
+          "sh", name, path }), { timeout = 30000 })
+      end
+    end
+  end
+end
+
+-- Processes in `directory` without a terminal. One with a terminal is a shell or
+-- an editor that the user opened there.
+local function processes(directory)
+  local found = {}
+  for name in vim.fs.dir(sysroot() .. "/proc") do
+    local proc = sysroot() .. "/proc/" .. name
+    local cwd = name:find("^%d+$") and vim.uv.fs_readlink(proc .. "/cwd")
+    if cwd and vim.startswith(cwd .. "/", directory .. "/") then
+      local file = io.open(proc .. "/stat")
+      local terminal = file and file:read("*a"):match("^.*%) %S+ %-?%d+ %-?%d+ %-?%d+ (%-?%d+)")
+      if file then file:close() end
+      if terminal == "0" then found[#found + 1] = tonumber(name) end
+    end
+  end
+  return found
+end
+
+local function stop_processes(directory)
+  directory = util.realpath(directory)
+  local function signal(name)
+    for _, pid in ipairs(processes(directory)) do vim.uv.kill(pid, name) end
+  end
+  signal("sigterm")
+  local deadline = vim.uv.now() + M.stop_timeout
+  while #processes(directory) > 0 do
+    if vim.uv.now() > deadline then return signal("sigkill") end
+    util.sleep(100)
+  end
+end
+
+-- Stop everything that runs from `directory` on this cloud machine, and keep it
+-- from starting again. Needs util.async.
+function M.clear(directory)
+  if not vim.env.AVI_CLOUD then return end
+  delete_services(directory)
+  delete_units(directory)
+  stop_processes(directory)
 end
 
 return M

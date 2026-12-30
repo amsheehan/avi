@@ -95,6 +95,19 @@ function M.repo(files)
   return dir
 end
 
+-- Someone else's commit in `repo`, held only by refs/avi/pr/1, with tracked git
+-- hooks that core.hooksPath turns on wherever that commit is checked out.
+-- Returns the commit and the file in which each hook that runs leaves its name.
+function M.commit_with_hooks(repo)
+  local marker = M.tmp() .. "/hooks"
+  for _, hook in ipairs({ "post-checkout", "post-index-change", "reference-transaction", "pre-commit", "pre-push" }) do
+    M.write(repo .. "/.husky/" .. hook, "#!/bin/sh\necho " .. hook .. " >> " .. marker .. "\n")
+  end
+  M.sh(repo, "chmod +x .husky/* && git switch -q --detach && git add -A && git commit -qm theirs"
+    .. " && git update-ref refs/avi/pr/1 HEAD && git switch -q main && git config core.hooksPath .husky")
+  return M.sh(repo, "git rev-parse refs/avi/pr/1"), marker
+end
+
 -- Run fn in a coroutine with util.async and wait for it to finish.
 function M.async(fn, timeout)
   local done, result = false, nil

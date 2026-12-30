@@ -40,7 +40,9 @@ local function as_text(path, remaining)
   return bytes
 end
 
-function M.inputs(attachments)
+-- What to send to the agent for the attachments. An agent elsewhere cannot open
+-- files here: `place` copies one to it and returns the path there.
+function M.inputs(attachments, place)
   local result = {}
   local remaining = inline_limit
   for _, attachment in ipairs(attachments) do
@@ -49,7 +51,10 @@ function M.inputs(attachments)
       return nil, "Attachment is no longer readable: " .. attachment.label
     end
     if image_extensions[vim.fn.fnamemodify(path, ":e"):lower()] then
-      table.insert(result, { type = "localImage", path = path })
+      local there, why = path, nil
+      if place then there, why = place(path) end
+      if not there then return nil, "Could not copy " .. attachment.label .. ": " .. why end
+      table.insert(result, { type = "localImage", path = there })
     else
       local text, err = as_text(path, remaining)
       if err then return nil, "Could not read " .. attachment.label .. ": " .. err end
@@ -58,9 +63,12 @@ function M.inputs(attachments)
         remaining = remaining - #text
         table.insert(result, { type = "text", text = header .. text })
       else
+        local there, why = path, nil
+        if place then there, why = place(path) end
+        if not there then return nil, "Could not copy " .. attachment.label .. ": " .. why end
         table.insert(result, {
           type = "text",
-          text = header .. "Local file path: " .. vim.json.encode(path)
+          text = header .. "Local file path: " .. vim.json.encode(there)
             .. "\nUse available file tools to inspect this attachment if supported.",
         })
       end

@@ -1,10 +1,12 @@
--- The session list: Dot and each agent's chats, pinned sessions, then projects,
--- their workspaces, and each workspace's sessions, with live status, git, dev
--- server and pull request details.
+-- The session list: Dot, each agent's chats and Code Review, pinned sessions,
+-- then projects, their workspaces, and each workspace's sessions, with live
+-- status, git, dev server and pull request details.
 local agents = require("avi.agents")
 local client = require("avi.client")
+local dot_chat = require("avi.ui.dot")
 local floats = require("avi.floats")
 local motion = require("avi.ui.motion")
+local remote = require("avi.remote")
 local M = {}
 
 local namespace = vim.api.nvim_create_namespace("avi-sidebar")
@@ -27,7 +29,7 @@ local looks = {
   done = { "✓", "AviOk" }, stopped = { "■", "AviDim" }, idle = { "○", "AviDim" }, archived = { "▫", "AviDim" },
 }
 
-M.agent_names = { codex = "ChatGPT", claude = "Claude" }
+M.agent_names = { codex = "ChatGPT", claude = "Claude", gemini = "Gemini" }
 
 -- A status's mark and its colour.
 function M.icon(status)
@@ -77,6 +79,47 @@ function M.workspace_status(workspace, sessions)
   if found.done then return "done" end
   if found.stopped then return "stopped" end
   return "idle"
+end
+
+local function has_unread(sessions)
+  return vim.iter(sessions):any(function(session) return session.unread == true end)
+end
+
+local function sorted_projects()
+  local order = vim.tbl_values(client.state.projects)
+  table.sort(order, function(a, b)
+    if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
+    return a.id < b.id
+  end)
+  return order
+end
+
+-- What the list would show with "?", "✗" or "●", for where it cannot be seen:
+-- { name, count } for each agent with chats, and then each project with workspaces,
+-- that need the user.
+function M.attention()
+  local list, counts = {}, {}
+  for _, name in ipairs({ "codex", "claude", "gemini" }) do
+    -- As in chats_status, a failure that was seen does not count.
+    local waiting = vim.tbl_filter(function(session)
+      return session.unread == true or session_status(session) == "needs_input"
+    end, client.chats(name))
+    if #waiting > 0 then list[#list + 1] = { name = M.agent_names[name], count = #waiting } end
+  end
+  for _, workspace in pairs(client.state.workspaces) do
+    -- Without a project it is a chat, or on the cloud machine of a deleted project.
+    if workspace.project and not workspace.archived_at then
+      local sessions = client.sessions_of(workspace.id)
+      local status = M.workspace_status(workspace, sessions)
+      if status == "needs_input" or status == "failed" or has_unread(sessions) then
+        counts[workspace.project] = (counts[workspace.project] or 0) + 1
+      end
+    end
+  end
+  for _, project in ipairs(sorted_projects()) do
+    if counts[project.id] then list[#list + 1] = { name = project.name, count = counts[project.id] } end
+  end
+  return list
 end
 
 local function ago(time)
@@ -221,7 +264,7 @@ end
 local function same(a, b)
   return a and b and a.workspace == b.workspace and a.session == b.session and a.project == b.project
     and a.agent == b.agent and a.directory == b.directory and a.pinned == b.pinned
-    and a.chats == b.chats
+    and a.chats == b.chats and a.reviews == b.reviews
 end
 
 -- The rows of the first nine sessions and agents on screen: the one at index 3
@@ -297,7 +340,7 @@ function M.draw(prefer)
   -- A session opened from the pinned list keeps the cursor there.
   if previous and previous.pinned and previous.session == prefer and not selected_agent then prefer = nil end
   -- Every project is listed, with or without workspaces.
-  local groups, order = {}, vim.tbl_values(state.projects)
+  local groups, order = {}, sorted_projects()
   for _, project in ipairs(order) do groups[project.id] = {} end
   for _, workspace in pairs(state.workspaces) do
     if groups[workspace.project] and (M.show_archived or not workspace.archived_at) then
@@ -309,10 +352,6 @@ function M.draw(prefer)
       notice(workspace, groups[workspace.project][#groups[workspace.project]].status)
     end
   end
-  table.sort(order, function(a, b)
-    if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
-    return a.id < b.id
-  end)
   local lines, marks = {}, {}
   rows, edges = {}, {}
   local cursor_row, selected_row, selected_pin
@@ -326,8 +365,7 @@ function M.draw(prefer)
   local function agent_rows(session, indent)
     local list = session.delegates
     if not list or #list == 0 then return end
-    local open = expanded[session.id]
-    if open == nil then open = session.id == M.selected or session.agent == "active" end
+    local open = expanded[session.id] == true
     local owner = rows[#lines]
     local title = indent .. (open and "▾ " or "▸ ") .. agents.summary(list, columns - #indent - 3)
     lines[#lines + 1] = truncate(title, columns - 1)
@@ -352,10 +390,15 @@ function M.draw(prefer)
       end
     end
   end
-  -- One line: a mark, the name, whether something is unread, and the time at
-  -- the right edge. Returns its row.
-  local function titled_row(icon, group, name, unread, time)
-    local dot = unread and " ●" or ""
+  -- The cloud after the name of what runs on a cloud machine.
+  local function mark_cloud(row, start, place, colour)
+    if place ~= "" then mark(row, start, start + #place, colour) end
+  end
+  -- One line: a mark, the name, whether it is in the cloud, whether something
+  -- is unread, and the time at the right edge. Returns its row.
+  local function titled_row(icon, group, name, unread, time, workspace)
+    local place, colour = remote.mark(workspace or {})
+    local dot = place .. (unread and " ●" or "")
     local name_width = columns - 4 - vim.fn.strdisplaywidth(time) - vim.fn.strdisplaywidth(dot) - 2
     name = truncate(name, math.max(6, name_width))
     local text = " " .. icon .. " " .. name .. dot
@@ -368,16 +411,17 @@ function M.draw(prefer)
       mark(row, 2 + #icon, 2 + #icon + #name, "AviBold")
       mark(row, 2 + #icon + #name, 2 + #icon + #name + #dot, "AviUnread")
     end
+    mark_cloud(row, 2 + #icon + #name, place, colour)
     mark(row, #text, -1, "AviDim")
     edges[row] = vim.fn.strdisplaywidth(time)
     return row
   end
   local open_session = state.sessions[M.selected or ""]
   local open_chat = open_session and (state.workspaces[open_session.workspace] or {}).chat and open_session.provider
-  for _, name in ipairs({ "dot", "codex", "claude" }) do
+  for _, name in ipairs({ "dot", "codex", "claude", "gemini" }) do
     local row
     if name == "dot" then
-      row = titled_row("◇", "AviAccent", "Dot", false, "")
+      row = titled_row("◇", "AviAccent", dot_chat.name, false, "")
     else
       local sessions = client.chats(name)
       local unread = false
@@ -391,6 +435,7 @@ function M.draw(prefer)
       if prefer and prefer == M.selected then cursor_row = row end
     end
   end
+  rows[titled_row("◆", "AviAccent", "Code Review", false, "")] = { reviews = true }
   local pins = pinned_sessions()
   if #pins > 0 then
     vim.list_extend(lines, { "", "Pinned" })
@@ -401,7 +446,8 @@ function M.draw(prefer)
     local project = state.projects[workspace.project or ""] or {} -- a chat has none
     local icon, group = icon_for(workspace.archived_at and "archived" or session_status(session))
     if session.kind == "terminal" then icon, group = "$", "AviDim" end
-    local dot = session.unread and " ●" or ""
+    local cloud, colour = remote.mark(session)
+    local dot = cloud .. (session.unread and " ●" or "")
     local place = truncate(project.name or M.agent_names[session.provider], math.floor(columns / 3))
     local taken = 5 + vim.fn.strdisplaywidth(dot) + vim.fn.strdisplaywidth(place)
     local text = " " .. icon .. " " .. truncate(session.name or session.id, math.max(6, columns - taken)) .. dot
@@ -416,6 +462,7 @@ function M.draw(prefer)
       mark(#lines, 2 + #icon, #text - #dot, "AviBold")
       mark(#lines, #text - #dot, #text, "AviUnread")
     end
+    mark_cloud(#lines, #text - #dot, cloud, colour)
     mark(#lines, #text, -1, "AviDim")
     edges[#lines] = vim.fn.strdisplaywidth(place)
     if session.id == M.selected then selected_pin = #lines end
@@ -447,11 +494,10 @@ function M.draw(prefer)
     end)
     for _, entry in ipairs(entries) do
       local workspace, sessions = entry.workspace, entry.sessions
-      local unread = false
-      for _, session in ipairs(sessions) do unread = unread or session.unread == true end
+      local unread = has_unread(sessions)
       local icon, group = icon_for(entry.status)
       local time = ago(entry.recency)
-      local row = titled_row(icon, group, workspace.name or workspace.id, unread, time)
+      local row = titled_row(icon, group, workspace.name or workspace.id, unread, time, workspace)
       local first = sessions[1]
       rows[row] = {
         workspace = workspace.id, session = #sessions == 1 and first.id or nil, repository = key, project = project.id,
@@ -484,14 +530,16 @@ function M.draw(prefer)
           local status = session_status(session)
           local session_icon, session_group = icon_for(status)
           if session.kind == "terminal" then session_icon, session_group = "$", "AviDim" end
-          local session_dot = session.unread and " ●" or ""
-          local label = "   └ " .. session_icon .. " " .. truncate(session.name or session.id, math.max(6, columns - 10)) .. session_dot
+          local cloud, colour = remote.mark(session)
+          local session_dot = cloud .. (session.unread and " ●" or "")
+          local label = "   └ " .. session_icon .. " " .. truncate(session.name or session.id, math.max(6, columns - 10 - vim.fn.strdisplaywidth(cloud))) .. session_dot
           lines[#lines + 1] = label
           rows[#lines] = { workspace = workspace.id, session = session.id, repository = key, project = project.id }
           local offset = #"   └ "
           mark(#lines, offset, offset + #session_icon, session_group)
           names[#lines] = { offset + #session_icon + 1, #label - #session_dot }
           if session.unread then mark(#lines, #label - #session_dot, #label, "AviUnread") end
+          mark_cloud(#lines, #label - #session_dot, cloud, colour)
           if session.id == M.selected then selected_row = #lines end
           if prefer == session.id then cursor_row = #lines end
           agent_rows(session, "     ")

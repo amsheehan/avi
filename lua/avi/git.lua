@@ -5,12 +5,38 @@ local M = {}
 
 local empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 local env = { GIT_TERMINAL_PROMPT = "0", GIT_ASKPASS = "echo", SSH_ASKPASS = "echo", GIT_OPTIONAL_LOCKS = "0" }
+M.env = env -- for git commands run elsewhere: they must not ask anything on avi's screen
+
+-- A worktree that holds someone else's code has a file of its name plus this
+-- beside it, out of reach of that code. It is a file because the background
+-- process, the UI and a cloud machine's bridge each run git.
+local untrusted_suffix = ".avi-untrusted"
+
+-- From here on no git command of avi's runs a hook in this worktree.
+function M.distrust(directory) return util.write_file(directory .. untrusted_suffix, "") end
+function M.trust(directory) os.remove(directory .. untrusted_suffix) end
+
+-- The environment for a program that runs git in `directory`. With a relative
+-- core.hooksPath hooks come from the checkout, so in someone else's they are off.
+local function environment(directory, variables)
+  local path = directory and util.realpath(directory)
+  while path and not vim.uv.fs_stat(path .. untrusted_suffix) do
+    local parent = vim.fs.dirname(path)
+    path = parent ~= path and parent or nil
+  end
+  if not path then return variables end
+  local count = tonumber(vim.env.GIT_CONFIG_COUNT) or 0
+  return vim.tbl_extend("force", variables, {
+    GIT_CONFIG_COUNT = tostring(count + 1),
+    ["GIT_CONFIG_KEY_" .. count] = "core.hooksPath", ["GIT_CONFIG_VALUE_" .. count] = "/dev/null",
+  })
+end
 
 function M.run(directory, args, options)
   local argv = { "git", "-C", directory }
   vim.list_extend(argv, args)
   options = options or {}
-  return util.exec(argv, { env = env, timeout = options.timeout or 60000, stdin = options.stdin })
+  return util.exec(argv, { env = environment(directory, env), timeout = options.timeout or 60000, stdin = options.stdin })
 end
 
 local function out(directory, args)
@@ -63,6 +89,15 @@ M.ref_exists = exists
 
 function M.has_remote(directory)
   return M.run(directory, { "remote", "get-url", "origin" }).ok
+end
+
+-- "owner/name" when origin is a repository on github.com.
+function M.github_repo(directory)
+  local url = out(directory, { "remote", "get-url", "origin" })
+  if not url then return nil end
+  local path = url:match("^https://github%.com/(.+)$") or url:match("^git@github%.com:(.+)$")
+    or url:match("^ssh://git@github%.com/(.+)$")
+  return path and path:gsub("%.git$", ""):match("^[^/]+/[^/]+$")
 end
 
 function M.default_branch(repository)
@@ -280,10 +315,20 @@ function M.push(directory)
   return true
 end
 
-function M.fetch(repository)
-  local result = M.run(repository, { "fetch", "--prune", "origin" }, { timeout = 120000 })
+-- util.exec reports a command that ran out of time with this code.
+local function timed_out(result) return result.code == 124 end
+
+local function fetch(repository, args)
+  local result = M.run(repository, vim.list_extend({ "fetch" }, args), { timeout = 120000 })
+  if timed_out(result) then return false, "Fetching from the remote did not finish in time. Try again.", true end
   if not result.ok then return false, M.error(result) end
   return true
+end
+
+-- Fetch all of origin, or only `refspec`. On failure returns false, why, and
+-- whether that is because it did not finish in time.
+function M.fetch(repository, refspec)
+  return fetch(repository, refspec and { "origin", refspec } or { "--prune", "origin" })
 end
 
 local function checks(rollup)
@@ -310,21 +355,169 @@ local function sign_in_problem(result)
   if result.code == 4 or result.stderr:find("HTTP 401", 1, true) then return "GitHub sign-in needed" end
 end
 
+local function gh(args, options)
+  options = options or {}
+  return util.exec(vim.list_extend({ "gh" }, args), {
+    cwd = options.cwd, stdin = options.stdin, timeout = options.timeout or 30000,
+    env = environment(options.cwd, { GH_PROMPT_DISABLED = "1", GIT_TERMINAL_PROMPT = "0" }),
+  })
+end
+
+local function gh_message(result)
+  local text = vim.trim(result.stderr ~= "" and result.stderr or result.stdout)
+  if text == "" then text = "gh exited with status " .. tostring(result.code) end
+  return #text > 800 and text:sub(-800) or text
+end
+
+local function decode(text)
+  local ok, value = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
+  if ok and type(value) == "table" then return value end
+end
+
+-- Why gh did not do what it only had to look up.
+local function gh_problem(result)
+  if timed_out(result) then return "GitHub did not answer. Try again." end
+  return sign_in_problem(result) or gh_message(result)
+end
+
+-- The decoded reply of a gh command that prints JSON, or nil and why not.
+local function gh_json(args, options)
+  if vim.fn.executable("gh") ~= 1 then return nil, "gh is not installed" end
+  local result = gh(args, options)
+  if not result.ok then return nil, gh_problem(result) end
+  local value = decode(result.stdout)
+  if not value then return nil, "gh sent a reply that could not be read." end
+  return value
+end
+
 -- The pull request for the checked-out branch, or nil and any sign-in problem.
-function M.pull_request(directory)
+-- A checkout with no branch cannot say which one it holds, so `number` does.
+function M.pull_request(directory, number)
   if vim.fn.executable("gh") ~= 1 then return nil end
-  local result = util.exec({
-    "gh", "pr", "view", "--json", "url,state,number,title,reviewDecision,statusCheckRollup,headRefName",
-  }, { cwd = directory, env = { GH_PROMPT_DISABLED = "1", GIT_TERMINAL_PROMPT = "0" }, timeout = 15000 })
+  local args = { "pr", "view", "--json", "url,state,number,title,reviewDecision,statusCheckRollup,headRefName" }
+  if number and not M.current_branch(directory) then table.insert(args, 3, tostring(number)) end
+  local result = gh(args, { cwd = directory, timeout = 15000 })
   if not result.ok then return nil, sign_in_problem(result) end
-  local ok, pr = pcall(vim.json.decode, result.stdout, { luanil = { object = true, array = true } })
-  if not ok or type(pr) ~= "table" or not pr.url then return nil end
+  local pr = decode(result.stdout)
+  if not pr or not pr.url then return nil end
   return {
     url = pr.url, number = pr.number, title = pr.title, branch = pr.headRefName,
     state = (pr.state or "OPEN"):lower(),
     review = pr.reviewDecision and pr.reviewDecision ~= "" and pr.reviewDecision:lower() or nil,
     checks = checks(pr.statusCheckRollup),
   }
+end
+
+local login
+
+function M.github_login(timeout)
+  if login then return login end
+  if vim.fn.executable("gh") ~= 1 then return nil, "gh is not installed" end
+  local result = gh({ "api", "user", "--jq", ".login" }, { timeout = timeout })
+  if not result.ok then return nil, gh_problem(result) end
+  login = vim.trim(result.stdout)
+  return login
+end
+
+-- Epoch seconds of GitHub's UTC timestamps. strptime() reads them as local
+-- time on glibc, so they are counted from the fields, with years that start in
+-- March so that the leap day comes last.
+local function epoch(timestamp)
+  local year, month, day, hour, minute, second = timestamp:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)Z$")
+  if not year then return nil end
+  month = tonumber(month)
+  if month <= 2 then year = year - 1 end
+  local days = year * 365 + math.floor(year / 4) - math.floor(year / 100) + math.floor(year / 400)
+    + math.floor((153 * ((month + 9) % 12) + 2) / 5) + day - 1 - 719468
+  return days * 86400 + hour * 3600 + minute * 60 + second
+end
+
+local function search(qualifier)
+  local found, problem = gh_json({
+    "search", "prs", "--state", "open", "--limit", "50",
+    "--json", "number,title,url,repository,author,isDraft,updatedAt", qualifier,
+  })
+  if not found then return nil, problem end
+  return vim.tbl_map(function(pr)
+    return {
+      repo = pr.repository.nameWithOwner, number = pr.number, title = pr.title, url = pr.url,
+      author = pr.author and pr.author.login, draft = pr.isDraft,
+      updated_at = epoch(pr.updatedAt),
+    }
+  end, found)
+end
+
+-- Checked with gh 2.96.0 on 2026-12-28: these qualifiers are accepted. By
+-- GitHub's search documentation review-requested:@me also matches requests to
+-- the user's teams and user-review-requested:@me only direct ones, so the
+-- difference is the team group. No open or past team request was there to
+-- observe it on.
+function M.review_list()
+  local mine, problem = search("author:@me")
+  if not mine then return nil, problem end
+  local review, review_problem = search("user-review-requested:@me")
+  if not review then return nil, review_problem end
+  local requested, requested_problem = search("review-requested:@me")
+  if not requested then return nil, requested_problem end
+  local direct = {}
+  for _, pr in ipairs(review) do direct[pr.url] = true end
+  local team = vim.tbl_filter(function(pr) return not direct[pr.url] end, requested)
+  return { mine = mine, review = review, team = team }
+end
+
+function M.pull_request_details(repo, number, timeout)
+  local pr, problem = gh_json({
+    "pr", "view", tostring(number), "--repo", repo, "--json",
+    "number,title,body,url,author,baseRefName,headRefName,headRepository,headRepositoryOwner,headRefOid,isDraft",
+  }, { timeout = timeout })
+  if not pr then return nil, problem end
+  -- Both are null when the fork was deleted.
+  local owner, head = pr.headRepositoryOwner, pr.headRepository
+  return {
+    repo = repo, number = pr.number, title = pr.title, body = pr.body, url = pr.url,
+    author = pr.author and pr.author.login, base = pr.baseRefName, branch = pr.headRefName,
+    head_repo = owner and head and (owner.login .. "/" .. head.name) or nil,
+    head_sha = pr.headRefOid, draft = pr.isDraft,
+  }
+end
+
+-- A private ref, so that no branch is created for someone else's code.
+function M.fetch_pull_request(repository, number)
+  local ref = "refs/avi/pr/" .. number
+  local ok, problem = fetch(repository, { "origin", "+pull/" .. number .. "/head:" .. ref })
+  if not ok then return nil, problem end
+  return out(repository, { "rev-parse", ref })
+end
+
+-- A COMMENT review removes the user's review request: "Requested reviewers are
+-- no longer listed in the search results after they review a pull request"
+-- (GitHub's search documentation; the REST page for creating a review does not
+-- say). Seen on cli/cli on 2026-12-28: requested users who had only commented
+-- were no longer requested.
+-- On failure returns nil, why, and whether GitHub refused what the review says
+-- (HTTP 422). After any other failure it may have taken the review all the same.
+function M.post_review(repo, number, review)
+  if vim.fn.executable("gh") ~= 1 then return nil, "gh is not installed" end
+  local comments = vim.tbl_map(function(comment)
+    return { path = comment.path, line = comment.line, side = "RIGHT", body = comment.body }
+  end, review.comments)
+  local result = gh({ "api", "repos/" .. repo .. "/pulls/" .. number .. "/reviews", "--method", "POST", "--input", "-" }, {
+    stdin = vim.json.encode({ event = "COMMENT", commit_id = review.commit, body = review.body, comments = comments }),
+  })
+  if not result.ok then return nil, gh_message(result), result.stderr:find("(HTTP 422)", 1, true) ~= nil end
+  local reply = decode(result.stdout)
+  if not reply or not reply.html_url then return nil, "gh sent a reply that could not be read." end
+  return reply.html_url
+end
+
+-- In a folder on a cloud machine, the same function runs over there.
+for name, run in pairs(M) do
+  if type(run) == "function" and name ~= "error" then
+    M[name] = function(directory, ...)
+      if type(directory) == "string" and vim.startswith(directory, "cloud://") then return require("avi.remote").git(name, directory, ...) end
+      return run(directory, ...)
+    end
+  end
 end
 
 return M

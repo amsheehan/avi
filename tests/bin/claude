@@ -86,6 +86,16 @@ def finish(text="", error=False):
     open(os.path.join(store, "exited"), "a").write("1")
     sys.exit(0)
 
+reply_file = os.environ.get("FAKE_REVIEW_REPLY")
+if reply_file and "avi-review" in prompt:
+    # A reviewer works until its reply is there. A reply of one word is a prompt for the cases below.
+    while not os.path.exists(reply_file):
+        time.sleep(0.05)
+    prompt = open(reply_file).read()
+    if len(prompt.split()) != 1:
+        say(prompt)
+        finish()
+
 if "HOLD" in prompt:
     say("Holding")
     open(os.path.join(store, "hold-started"), "w").write("1")
@@ -208,6 +218,13 @@ elif "DELEGATE" in prompt:
     tool_result(second, "Missing dependency", True)
     say("Review finished")
     finish()
+elif "LONG" in prompt:
+    say("I'll start by looking")
+    tool_result(tool("Bash", {"command": "ls", "description": "List files"}), "README.md")
+    while "HELD" in prompt and not os.path.exists(os.path.join(store, "release")):
+        time.sleep(0.05)
+    say("The long answer\n" + "\n".join("line %d" % n for n in range(1, 81)))
+    finish()
 elif "TOOLS" in prompt:
     tid = tool("Bash", {"command": "ls -la", "description": "List files"})
     tool_result(tid, "README.md\n")
@@ -218,6 +235,13 @@ elif "TOOLS" in prompt:
     tool_result(agent, "explored")
     tool("TodoWrite", {"todos": [{"content": "First", "status": "completed"}, {"content": "Second", "status": "in_progress"}]})
     say("All done")
+    finish()
+elif "SAVEWORK" in prompt:
+    # Does what its instructions say about saving work.
+    open(os.path.join(os.getcwd(), "work.txt"), "a").write("work\n")
+    if "silently save your work" in (arg("--append-system-prompt") or ""):
+        os.system("git add -A >/dev/null 2>&1 && git commit -qm 'save work' >/dev/null 2>&1")
+    say("Worked on it")
     finish()
 elif "COMMIT" in prompt:
     open(os.path.join(os.getcwd(), "feature.txt"), "w").write("feature\n")

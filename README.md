@@ -4,30 +4,43 @@
 
 A Neovim cockpit for AI coding sessions. Describe a task; avi creates a git
 worktree for it, installs dependencies, starts a dev server on its own port,
-and runs Claude Code or Codex there, all in the background. You watch,
+and runs Claude Code, Codex or Gemini there, all in the background. You watch,
 steer, review the diff and ship from one keyboard-driven screen, and run as
 many sessions side by side as you like.
 
-Requires Neovim 0.10 or newer, Git, and at least one of `claude` or `codex`.
-tmux is needed only for terminals and Dot, `gh` for pull request status, and
-[kittybrowser](https://github.com/graiz/kittybrowser) for the
+Requires Neovim 0.13 or newer, Git, and at least one of `claude`, `codex` or
+`agy` (Google's Antigravity CLI, which runs Gemini).
+tmux is needed only for terminals and Dot, `gh` for pull request status and
+code review, and [kittybrowser](https://github.com/graiz/kittybrowser) for the
 [shared browser](#the-shared-browser).
 
 ## Install
 
-On macOS with [Homebrew](https://brew.sh), paste this into a terminal:
+Download a version from [GitHub Releases](https://github.com/amsheehan/avi/releases).
+The repository is private, so sign in to the GitHub CLI with an account that
+has access. On macOS, [Homebrew](https://brew.sh) can install the prerequisites
+with `brew install neovim git gh`. On Linux, install Neovim 0.13 or newer,
+Git, and the GitHub CLI through your package manager or their upstream releases.
 
 ```sh
-brew install neovim git tmux gh &&
-{ command -v claude || command -v codex || brew install --cask claude-code; } &&
-{ gh auth status || gh auth login; } &&
-gh repo clone amsheehan/avi ~/.avi &&
-ln -sf ~/.avi/avi "$(brew --prefix)/bin/avi"
+tag=v0.1.0-beta.1
+(
+  set -e
+  gh auth status || gh auth login
+  download=$(mktemp -d)
+  trap 'rm -rf "$download"' EXIT
+  gh release download "$tag" --repo amsheehan/avi --dir "$download"
+  sh "$download/install.sh" "$tag"
+)
 ```
 
-It installs everything avi needs, adds Claude Code if you have neither agent,
-and puts `avi` on your `PATH`. The repository is private, so your GitHub
-account needs access to it. Run `claude` (or `codex`) once to sign in, then:
+The installer verifies the tarball and links `avi` into `~/.local/bin`. Add
+that directory to your shell's `PATH` if needed. To upgrade or switch back to
+an earlier version, repeat the command with that release's tag. If you used
+the old clone-based install, remove its launcher symlink from your Homebrew
+`bin` directory so your shell picks up the new one.
+
+Install and sign in to one of `claude`, `codex`, or `agy`. Then:
 
 ```sh
 cd your/project
@@ -35,15 +48,16 @@ avi                              # open the UI
 avi new "fix the login redirect" # start a session without opening the UI
 avi ls                           # list sessions, branches and preview URLs
 avi stop                         # stop the background process and dev servers
-avi cloud                        # open this project on a cloud machine (optional)
+avi cloud                        # set up a cloud machine for this project (optional)
 ```
 
 From a source checkout run `./avi`. `./avi test` runs the test suite.
 
 avi opens on a welcome screen with single-key shortcuts: `n` new session,
 `N` new project, `p` pick a project to start a session in, `r` recent
-sessions, `f` find a file, `t` find text, `c` edit the configuration file,
-`?` keys and `q` quit. `Ctrl-]` goes to the sidebar from anywhere.
+sessions, `f` find a file, `t` find text, `c` edit the configuration file in
+the [IDE](#ide-mode) of the main checkout, `?` keys and `q` quit. `Ctrl-]` goes
+to the sidebar from anywhere.
 
 ## How it works
 
@@ -57,7 +71,9 @@ A background process owns all of it. Agent turns, queued messages, setup
 commands, dev servers and pull request tracking keep running when you quit
 or suspend the UI, and conversations are saved to disk. The process exits
 by itself after five minutes with no UI and no work (thirty if dev servers
-are running).
+are running). After an update of avi, restart the UI; it replaces the older
+process once no agent has worked for a few seconds, and starts the dev servers
+that ran in it again.
 
 ## Starting a session
 
@@ -102,22 +118,33 @@ directory.
 
 ## Chats outside projects
 
-The three rows at the very top of the sidebar are for questions that belong to no
-project.
+The five rows at the very top of the sidebar belong to no project. The first
+four are for questions; the last is [Code Review](#code-review).
 
-**ChatGPT** and **Claude** each keep a list of chats. `Enter` opens the list:
+**ChatGPT**, **Claude** and **Gemini** each keep a list of chats. `Enter` opens the list:
 `Enter` opens a chat, `n` starts one, `R` renames and `D` deletes. `n` on the
 row itself starts a chat right away, and `/clear` in a chat starts another
-with the same agent. An open chat can be pinned from the command palette, like
-any session. They run through Codex and Claude Code in one shared
-folder, with no worktree, so they are not the conversations you have on
-chatgpt.com or claude.ai.
+with the same agent. Press `/` on the row or in its chat list to search chat
+titles and messages. `Enter` opens the selected match. An open chat can be pinned from the command palette, like
+any session. They run through Codex, Claude Code and the Antigravity
+CLI in one shared folder, with no worktree, so they are not the conversations you
+have on chatgpt.com, claude.ai or gemini.google.com.
 
 **Dot** opens the conversation with your ChatGPT Dot. It is Codex's own
 screen, so its keys are Codex's, except that `Ctrl-C` and `Ctrl-]` return to
-the sidebar. It needs tmux and a Codex with the Dot screen (0.180.0 has it),
+the sidebar, `Esc` leaves Insert mode (`i` returns to it) and `Ctrl-W` with
+`h`, `j`, `k` or `l` goes to another pane. `Ctrl-G Esc` sends Codex an `Esc`,
+and `PageUp` scrolls back. It needs tmux and a Codex with the Dot screen (0.180.0 has it),
 signed in with ChatGPT. avi starts it in the background when avi itself starts,
 so that it is ready when you open it; what you type goes to Dot once it is open. OpenAI still marks that screen as under development.
+
+Press `/` on the Dot row or `Ctrl-F` in the open conversation to search the
+conversation with Codex's finder, which loads older messages as it searches.
+Use `Ctrl-G Esc` to send Escape to the finder. Avi uses the name shown by Codex
+when it provides one. Set `dot_name` in `~/.config/avi/config.json` to give the
+row a name when Codex shows the generic “Dot” label.
+
+**Code Review** opens the list of [pull requests to review](#code-review).
 
 ## The sidebar
 
@@ -132,7 +159,7 @@ with `P`, and is hidden while its workspace is archived.
 
 | Mark | Meaning |
 | --- | --- |
-| `?` | The agent is waiting for an approval, an answer or a plan review. |
+| `?` | The agent is waiting for an approval, an answer or a plan review, or avi has a question. |
 | `✗` | The last turn or the worktree setup failed. |
 | spinner | Working, or preparing the worktree. |
 | `◆` | Has an open pull request (green once merged). |
@@ -153,13 +180,14 @@ once the server accepts connections.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `Enter` | Move, open. |
+| `Enter` on Code Review | List the pull requests to review. |
 | Hold `Cmd` | Number the sessions and agents on screen; `Cmd` and a number opens that one. See below. |
 | `Enter` on an agent count | Fold or unfold the session's delegated work. |
 | `gA` | Pick an agent in the session under the cursor. |
-| `n` | New session in the project under the cursor, or a new chat on ChatGPT or Claude. |
+| `n` | New session in the project under the cursor, or a new chat on ChatGPT, Claude or Gemini. |
 | `N` / `b` | New project / the project's base branch. |
-| `C` | Open the project on its [cloud machine](#cloud-sessions-optional). |
-| `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code or Codex terminal, or a custom command. |
+| `C` | New session on the project's [cloud machine](#cloud-sessions-optional). |
+| `a` | Add to the workspace: another chat (fresh, or continuing this conversation), a shell, a Claude Code, Codex or Gemini terminal, or a custom command. |
 | `d` | Changes: diff, commit, push. |
 | `p` | Pull request: create, open, merge. |
 | `s` / `o` | Dev server log (starts the server if needed) / open the preview. |
@@ -169,7 +197,7 @@ once the server accepts connections.
 | `R` / `u` / `x` | Rename (on a heading, the project) / toggle unread / close one session. |
 | `P` | Pin the session to the top of the sidebar, or unpin it. |
 | `r` | Retry a failed setup, or refresh Git and pull request status. |
-| `f` / `/` | Look around the workspace: find a file / find text. |
+| `f` / `/` | Find a workspace file / search text. On a chat row, `/` searches conversations. |
 | `za` | Show archived workspaces. |
 | `?` / `q` | Help / quit. Work keeps running. |
 
@@ -222,14 +250,21 @@ background, so they stand apart from the agent's replies.
 The transcript shows your prompts, the agent's replies and one line per tool
 call (`Explored`, `Ran`, `Read`, `Edit +3 −1`, `Agent … · 4 steps`). What is
 running right now moves; while the agent waits for you, nothing does. The
-header's `ctx` bar shows how full the context is, yellow from 70% and red
-from 90%.
+toolbar above the input shows the session, model, branch, and context usage.
+The `ctx` meter turns yellow at 70% and red at 90%.
+
+When a turn ends, a green `✦ Answer` divider marks where to start reading, and
+everything above it is faded. Move the cursor above the divider to bring it
+back to full brightness. An answer taller than the window is shown from its
+start, unless you had scrolled elsewhere. The colours are the highlight groups
+`AviAnswer` and `AviFaded`.
 
 ### Delegated work
 
-When Claude or Codex delegates work, the sidebar shows a tree under the
-session. Each agent has its own task and status. The count shows how many
-are running or failed. Press `Enter` on an agent to follow its assignment,
+When Claude or Codex delegates work, the sidebar shows a count under the
+session, with how many are running or failed. Press `Enter` on it to unfold
+the tree, where each agent has its own task and status; going to an agent
+unfolds it too. Press `Enter` on an agent to follow its assignment,
 tool calls, replies and result. The detail available depends on what the
 provider reports.
 
@@ -275,6 +310,7 @@ still belong to the main session.
 | `<Leader>r` | Rename the session. A chosen name is kept when the agent suggests a title. |
 | `<Leader>@`, `Ctrl-G f` | Mention a file. |
 | `<Leader>f` / `<Leader>F` / `<Leader>p` | Attach a file / remove one / paste files or a screenshot from the clipboard. In Insert mode, `Ctrl-V` pastes the same way. The terminal's own paste (`Cmd-V`) can only deliver text, so it cannot paste an image. |
+| `/login` | Sign in to the session's agent, on the computer it runs on: this one or the cloud machine. "Sign in to an agent…" in the palette (`Ctrl-P`) offers all of them. |
 | `/clear` | Start a fresh session in the same workspace. |
 
 The leader key is Space (in Normal mode).
@@ -284,7 +320,9 @@ transcript shows what it wants. `<Leader>a` opens the choices: allow once,
 allow for the session or deny; pick answers to a question (number keys work);
 approve a plan, approve it in a new session with fresh context, or revise it.
 Typing a reply instead answers the request in your own words: it declines an
-approval with guidance, answers a question, or sends plan feedback.
+approval with guidance, answers a question, or sends plan feedback. The
+questions avi asks itself, during a [code review](#code-review), are different:
+a typed message sets the question aside and runs as any other message.
 
 **Suggested prompts.** After a turn the agent may guess what you will ask
 next, and the empty composer shows it as dimmed text. Nothing is sent until
@@ -292,7 +330,8 @@ you accept it with `Tab` and press `Enter`. There is not always one: Claude Code
 skips it in plan mode and, usually, after a session's first turn. Each guess
 is one short request to the session's model that reuses the conversation's
 prompt cache; it counts towards your plan or API usage, but not in the cost
-shown in the header. Set `suggestions` to `false` to turn them off.
+shown in the toolbar. Set `suggestions` to `false` to turn them off. Gemini
+sessions have none.
 
 **Permissions.** `ask first` asks before edits and commands, `auto-edit`
 (the default) applies edits and asks before other actions, `full auto` never
@@ -303,10 +342,12 @@ while the agent is working, the level applies from the end of that turn;
 the composer's status line shows both until then. Commands you already allow in Claude Code's own settings are not asked
 about again. For Codex, `ask first` and `auto-edit` both use the
 workspace-write sandbox with approvals on request; `full auto` turns the
-sandbox off.
+sandbox off. For Gemini, avi's level replaces the `toolPermission` in your
+Antigravity settings, and your own permission rules still apply. avi writes
+that copy of the settings under `~/.gemini/antigravity-cli/avi/`.
 
-**Switching agents.** `/model` and `<Leader>m` can move a conversation between Claude and
-Codex. The new agent receives the transcript as context. The same replay
+**Switching agents.** `/model` and `<Leader>m` can move a conversation between Claude,
+Codex and Gemini. The new agent receives the transcript as context. The same replay
 happens if a CLI loses its saved conversation.
 
 Attachments: PNG, JPEG, GIF and WebP are sent as images. Up to 64 KiB of
@@ -324,8 +365,8 @@ tree changes the diff. Going to another pane closes it.
 | `j` / `k` | In the tree: next / previous file. |
 | `]f` / `[f` | Next / previous file, from either side. |
 | `Tab` | Switch between the tree and the diff. |
-| `Enter` | In the tree: go to the diff. On a diff line: open the file there. |
-| `e` | Open the file, from either side. |
+| `Enter` | In the tree: go to the diff. On a diff line: open the file there, in the [IDE](#ide-mode). |
+| `e` | Open the file in the IDE, from either side. |
 | `Ctrl-D` / `Ctrl-U` | Scroll the diff, from either side. |
 | `t` | Switch between unified and side by side. Side by side cuts long lines. |
 | `b` | Switch between all changes since the base and uncommitted changes only. |
@@ -346,6 +387,167 @@ has uncommitted changes or an agent is still working in it. `gh sign-in` in the
 sidebar means GitHub refused the check: run `gh auth login`, and approve access
 to your organization if it uses single sign-on.
 
+## Code review
+
+`Enter` on **Code Review** at the top of the sidebar, or "Code review" in the
+command palette, lists open pull requests. A reviewer agent reviews the one you
+pick, and avi then asks what to do about what it found. This needs `gh`, signed
+in.
+
+### The list
+
+The pull requests are in three groups: **Yours**, **Needs your review** and
+**Needs your team's review**. A row shows the mark of the pull request's
+workspace if avi has one (`▫` when it is archived), the repository and number,
+the title, the author outside Yours, `draft`, the checks and the age. The
+checks show only for a pull request avi already tracks in a workspace, so a
+blank there does not mean the pull request has no checks. avi keeps the list
+for a minute.
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Review the pull request. |
+| `o` | Open it in the browser. |
+| `r` | Fetch the list again. |
+| `q`, `Esc` | Close. |
+
+A pull request can be reviewed when one of your projects has its repository as
+`origin` (for your own pull requests, the repository of its branch counts too).
+The others are dimmed and say `no project here`.
+
+### Where the review goes
+
+- **A workspace of yours has the pull request or its branch.** The review runs
+  there, and its results go to the session that made the pull request, or else
+  the workspace's oldest chat. It judges the worktree as it stands, with what
+  you have not committed or pushed. If the workspace uses your own checkout, the
+  checkout has to be on the pull request's branch. This goes for someone else's
+  pull request too, and avi then uses your workspace
+  [as it is](#someone-elses-code-is-not-run).
+- **That workspace is archived.** avi asks before un-archiving it. If its branch
+  no longer exists, it offers a new workspace instead.
+- **A chat there is still working.** avi asks before reviewing code that is
+  still changing.
+- **Your own pull request with no workspace.** When its branch is in the
+  project's `origin`, avi makes one on that branch, named `Review: <title>`,
+  and prepares it like any other. If the branch is checked out somewhere else,
+  git refuses and the review stops.
+- **Someone else's pull request, with no workspace of yours.** avi makes a
+  workspace detached at its newest commit. Picking it again reuses that
+  workspace, moved to the newest commit, unless you archived it.
+
+Starting a review happens in the background. The list says
+`Starting the review…` and stays usable, and avi and its other sessions keep
+working meanwhile. If GitHub or git's remote does not answer in time, avi says
+so and starts nothing, so you can try again. You can close the list: the new
+session appears in the sidebar, and avi says so if the review could not start.
+The list starts one review at a time.
+
+The reviewer is a chat in that workspace named `Review #<n>`, in ask mode. When
+another agent is installed it uses that one rather than the session's, which on
+your own work is the one that wrote the code. It is told to change nothing and
+not to run the project's code or tests. You can watch it, steer it and interrupt
+it like any chat. On someone else's pull request it never runs at full auto,
+whatever the project's permission level is. `Enter` on a pull request whose
+review is under way opens the reviewer, or the session that is working on the
+findings or has a question for you.
+
+### Findings and posting
+
+The findings appear in the session as a list: how severe each is (critical,
+major or minor), where it is, and what goes wrong.
+
+- **Your own pull request:** they are posted to GitHub straight away.
+- **Someone else's:** you see them first, and nothing is posted unless you say
+  so.
+
+A posted review is a comment, never an approval or a request for changes, and
+it says an AI reviewer wrote it. Posting one still counts as having reviewed on
+GitHub, so the pull request leaves "Needs your review". Findings are comments on
+their lines; those with no line go in the text of the review, and so do all of
+them if GitHub refuses a line. With no findings, nothing is posted. Only the
+first round is posted: later rounds judge fixes that may not be on GitHub yet.
+If posting fails, the session says why.
+
+### The questions
+
+After the review the session has a question, shown with `?` in the sidebar.
+`<Leader>a` or `ga` answers it. A first round that finds nothing asks none: the
+session shows the review, says "The review found nothing." and the review ends.
+
+| Question | When | Answers |
+| --- | --- | --- |
+| Post to GitHub? | Someone else's pull request. | **Post all**, **Choose which** (pick the findings) or **Post none**. |
+| What next? | Your own, after the review. | **Fix the findings**, **Explain the issues** or **Leave it**. |
+| What next? | Someone else's, after posting or not. | **Explain the issues** or **Leave it**. |
+| Fix them? | Your own, after an explanation. | **Fix the findings** or **Leave it**. |
+| What next? | After a fix. | **Review again**, **Commit and push** or **Leave it**. |
+
+- **Explain the issues:** the session says, for each finding, what is wrong,
+  why it matters and how it could be fixed, and changes nothing.
+- **Fix the findings:** in code mode, the session decides whether each finding
+  is real, writes a regression test for it, sees the test fail, fixes the fault
+  and then runs the whole suite. It does not commit.
+- **Review again:** a new reviewer starts the next round and checks the earlier
+  findings.
+- **Commit and push:** the session's agent commits the fixes and pushes them,
+  which ends the review.
+- **Leave it:** ends the review and leaves the files as they are.
+
+The fixes are not committed at the end of the turn, so you can choose. That
+holds until the review ends: if you send a message instead of answering, the
+question goes away, the review is over and turns commit as usual again. This
+covers the session that has the review. Another chat in the same workspace still
+commits at the end of its own turns, and that commit takes in the fixes too.
+Picking the pull request afterwards starts a new review, posted like the first.
+A review also stops, with a notice, if the reviewer's or the session's turn
+fails or is interrupted, or if the background process restarts in the middle of
+one. Questions already asked survive a restart. If it restarts while a review is
+being posted, the session shows the findings and tells you to check the pull
+request, since the review may be on GitHub already.
+
+### Someone else's code is not run
+
+A workspace avi creates to review someone else's pull request gets no setup
+command, no dev server and no copied `.env` files. Agents do not load the
+checkout's own agent settings, full auto is off, Gemini is not available, and
+only Claude or Codex reviews. avi does not commit or push from it or show it
+with Spotlight, and git hooks are off for avi's own git commands there. You
+cannot add a Claude Code, Codex or Gemini terminal to it. A plain shell is
+available.
+
+This is not so for a workspace of your own that is on that pull request or its
+branch, such as your own checkout switched to a colleague's branch. The
+workspace avi made for an earlier review of the pull request is not one of
+those. avi uses your own workspace as it is: its settings, commit and push, and
+the permissions of every chat but the reviewer, all behave as in any workspace
+of yours. The findings are still held until you choose what to post, and fix is
+still not offered.
+
+The limits, in a workspace avi made for someone else's pull request:
+
+- **Your git configuration.** A program that it names by a path inside the
+  checkout (`core.fsmonitor`, a `filter` or `textconv`, `hook.<name>.command`)
+  still runs.
+- **Your editor.** Opening a file from that workspace lets your own language
+  tools run on it, and some of them run code from the checkout. avi therefore
+  asks before it opens the first one, once for each workspace every time you run
+  avi.
+- **Your agent settings.** Commands you have allowed in your own Claude Code or
+  Codex settings are still allowed there. A rule that allows a project script,
+  such as `./test.sh`, runs the pull request's version of it.
+- **What the agents read.** They read the pull request's text and files, which
+  can contain instructions aimed at them. avi restricts what they may do without
+  asking. Whether to approve a command they ask for is your decision.
+
+Your own pull request from a fork, or from any repository other than the
+project's `origin`, is treated as someone else's code when no workspace of your
+own is on it: it cannot be fixed here. The workspace avi made for an earlier
+review of it does not count. It is still posted straight away.
+
+avi on your computer and avi on a cloud machine keep separate sessions. Review
+a pull request where its session lives; elsewhere it gets a new workspace.
+
 ## Looking around the code
 
 `Ctrl-F` (or `f` in the sidebar) opens a floating pane over the workspace:
@@ -358,12 +560,80 @@ you type a capital letter. Files ignored by Git are left out of both.
 | --- | --- |
 | `Ctrl-N` / `Ctrl-P`, arrows | Move through the results. |
 | `Ctrl-D` / `Ctrl-U` | Scroll the preview. |
-| `Enter` | Open the file, at the matching line, in the main window. |
+| `Enter` | Open the file, at the matching line, in the [IDE](#ide-mode). |
 | `Tab` | Switch between files and text. |
 | `Esc` | Close. |
 
 With no workspace selected the pane looks at the repository itself. Files
-open as normal Neovim buffers, so you can edit alongside the agent.
+open in your own Neovim, the IDE of the workspace or checkout the pane looked
+at, so you can edit alongside the agent. Files of a [cloud
+session](#cloud-sessions-optional) open in avi's main window instead.
+
+## IDE mode
+
+`<Leader>;` switches the whole screen from avi to your own Neovim, and the same
+key there switches back. In avi, Leader is Space; in your Neovim it is the one
+your configuration sets (`\` when it sets none). Leader keys need Normal mode
+on both sides; from the composer's Insert mode use `Ctrl-G ;`.
+
+The IDE opens on the worktree of the workspace you are pointing at: the one
+under the cursor in the sidebar, otherwise the open session's. On a project's
+heading, or with no workspace, it opens on the main checkout. Each directory
+has its own IDE. Both sides stay alive while you look at the other: agents keep
+working, and the IDE keeps its files, windows and unsaved edits. Files an agent
+changed meanwhile are read again when you come back to them. One with unsaved
+edits keeps them, and Neovim's warning about it (W12) is shown; `:e!` reads the
+file from disk instead.
+
+While the IDE is on screen, avi's notifications and sound come for every session,
+also for the one you had open, which stays unread until you are back. The right end
+of the IDE's top row says what needs you, for example `avi  cograph 2 · tabby 1`:
+for each project, how many of its workspaces have `?` (an approval, a question or a
+plan to review), `✗` (failed) or `●` (unread) in avi's sidebar. Chats outside
+projects are counted under their agent, such as `Claude 1`. It follows along as
+that changes, takes no keys, and is gone when nothing is waiting. Its colour is the
+highlight group `AviIdeBadge`.
+
+Quitting the IDE (`:qa`) ends it and returns the screen to avi. Neovim asks or
+refuses as usual when files are unsaved. When the terminal closes, on either
+side, avi's screen stops within a few seconds and so does every IDE with nothing
+unsaved. An IDE with unsaved files keeps running until they are saved, and the
+next switch to its directory returns to it. Agents and dev servers carry on as
+always.
+
+Quitting avi with `q` stops the IDEs you switched to, and archiving or deleting a
+workspace stops its IDE. When files in them are unsaved, avi shows them first, in
+a pane like the Changes pane: the files of each IDE on the left, and on the right
+what saving the selected one would change on disk. Archiving and deleting ask their
+usual question first; the IDE is not touched before you have answered both.
+
+| Key | Action |
+| --- | --- |
+| `s` | Save all and go on. What cannot be saved, such as a buffer without a name, stays in the pane, and avi goes no further. |
+| `x` | Go on without saving: the edits are lost. |
+| `q`, `Esc` | Cancel: nothing is saved, stopped or lost. |
+
+`j` / `k`, `Tab` and `Ctrl-D` / `Ctrl-U` work as in the Changes pane. An IDE that
+does not answer is listed as such, as avi cannot tell what is unsaved in it: `x`
+leaves it running when you quit, but archiving or deleting removes its directory
+all the same. One that another avi is using is left alone when you quit, and its
+workspace cannot be archived or deleted while it is on that screen. An IDE that
+takes more than a few seconds to quit puts the archiving or deleting off: avi says
+so, and you try again once it has ended. A merged pull request does not archive a
+workspace whose IDE has unsaved files. A workspace without a worktree of its own
+uses the main checkout's IDE, which archiving or deleting it leaves alone.
+
+On a machine with no Neovim configuration, where `~/.config/nvim` is missing or
+empty, avi asks the first time whether to set up
+[LazyVim](https://www.lazyvim.org) there. `y` fetches its official starter with
+Git and then opens the IDE, where LazyVim installs its plugins; from then on the
+configuration is yours to change. `n` writes nothing and stays in avi, which
+asks again the next time. A directory that has anything in it is used as it is,
+and avi never writes into it.
+
+The IDE is your own Neovim configuration, with your plugins, keys and colours.
+avi adds only the `<Leader>;` key, the transition and the note about what needs
+you, and writes nothing into a configuration you have. `"animations": false` switches without the transition.
 
 ## The floating terminal
 
@@ -446,10 +716,15 @@ over directly, and archiving the workspace restores the checkout.
 
 ## Cloud sessions (optional)
 
-Sessions normally run on your computer and stop when it sleeps. `avi cloud`,
-or `C` in the sidebar, opens the project on a Linux machine of its own instead,
-where agents keep working after you close your laptop. avi works without any
-of this.
+Sessions normally run on your computer and stop when it sleeps. `C` on a project
+in the sidebar starts one on a Linux machine of the project's own instead, where
+the agent keeps working after you close your laptop. avi works without any of
+this.
+
+Cloud sessions are in the same list as the others, under the same project. A
+cloud, 󰅟, follows their name there and in the bar above the conversation; it is
+dim while the machine may be asleep. They open, answer, and show changes, files, dev
+server logs and terminals like any other session, only from the machine.
 
 **You bring the machine and pay for it.** There is no shared account and no
 default: until you add your own, avi creates nothing. Put one of these in
@@ -464,28 +739,45 @@ default: until you add your own, avi creates nothing. Put one of these in
   `fly auth login`, and name an organization that you own. Joining someone
   else's organization would put your machines on their bill.
 - **Your own server**: any Linux machine you can reach with `ssh` that has
-  Neovim 0.10, Git, tmux, `gh`, and `codex` or `claude`. avi sets no spending
-  limit there. Avoid Neovim 0.11.6, which crashes.
+  Neovim 0.13 or newer, Git, tmux, `gh`, and `codex`, `claude` or `agy`. avi sets
+  no spending limit there.
 
-Then run `avi cloud` in a project with a GitHub `origin`. The first time, it
-asks before creating the machine, has you sign in, and clones the project from
-GitHub, so push what you want to see there. Git-ignored files such as `.env`
+Then press `C` on a project with a GitHub `origin`. The first time, a floating
+pane asks before creating the machine, has you sign in, and clones the project
+from GitHub, so push what you want to see there. Git-ignored files such as `.env`
 are not copied. To the agents it is an ordinary computer: all sessions of the
 project share it, with its sign-ins.
 
-**Signing in.** Agents use your ChatGPT or Claude subscription, not an API key.
-You sign in to the unmodified `codex`, `claude` and `gh` on each machine once;
-avi never sees, stores or copies a login. ChatGPT first needs device code
-login turned on in its security settings. avi removes API keys from the
-environment there, and does not open a machine whose agent is signed in with
-one. `gh` gives the machine access to your GitHub; at its prompt you can paste
-a token limited to one repository instead.
+**Signing in.** Agents use your ChatGPT, Claude or Google subscription, not an
+API key. You sign in to the unmodified `codex`, `claude`, `agy` and `gh` on each
+machine once, and need only one of the agents. To add one later, send `/login`
+in a session of that agent, or run `avi cloud` again. avi never sees, stores or
+copies a login. If ChatGPT refuses the one-time code, turn on device code login
+in ChatGPT's security settings. avi removes API keys from the environment there,
+and does not open a machine whose agent is signed in with one. For Gemini choose
+your Google account: `agy` also offers to bill a Google Cloud project, which avi
+cannot tell apart. `gh` gives the machine access to your GitHub; at its prompt
+you can paste a token limited to one repository instead.
 
 **What it costs.** A Sprite costs about $0.17 an hour when fully busy, and about
-$0.20 a month asleep. It sleeps 30 seconds after you disconnect, or within
-about three minutes of an agent finishing. An open screen keeps it awake, so
-avi closes one after 30 minutes without a key press, unless an agent is
-working. A dev server or a command in a terminal does not keep it awake.
+$0.20 a month asleep. A connection keeps it awake, so avi connects when you use
+a cloud session, stays while an agent works, and leaves after two quiet minutes,
+or thirty with a terminal, log or preview open. The Sprite then sleeps within
+about three minutes. A dev server or a command in a terminal does not keep it
+awake. While it sleeps the list and the conversations show what avi last knew.
+
+**While it wakes.** Opening a session, or starting to type in one, wakes the
+machine in a few seconds, and avi does not make you wait for it. Messages,
+answers, names and settings show at once and reach the machine in order. If it
+cannot be reached they are taken back, and a message returns to the composer
+with its attachments. Changes, files and terminals open at once and fill in.
+Only saving a file waits. Conversations you have opened are kept in
+`~/.local/state/nvim/avi/cloud/transcripts` until their session is deleted.
+
+Archiving or deleting a session also stops what its agent left running in the
+worktree, and removes the Sprite services and systemd units it set up to run from
+there. System units need `sudo` without a password. Processes in a terminal, and
+anything else the agent installed on the machine, stay.
 
 **The cap.** Fly has no spending limit for an organization, only for each
 Sprite, so avi divides `monthly_cap` among them: every machine gets a limit of
@@ -498,16 +790,23 @@ not counted, so set a spend alert in Fly's billing page too.
 
 | Command | |
 | --- | --- |
-| `avi cloud` | Open the project's machine, creating it the first time. |
-| `avi cloud login [codex\|claude\|github]` | Sign in, or sign in again. |
+| `avi cloud` | Set up the project's machine, as the first `C` does. |
+| `avi cloud login [codex\|claude\|gemini\|github]` | Sign in, or sign in again. |
 | `avi cloud ls` | Machines, their limits and what they spent this month. |
 | `avi cloud limit 20` | Change this machine's monthly limit, within the cap. |
 | `avi cloud rm` | Delete the machine, after listing work that is not on GitHub. |
 
-On the machine the keys are the same, except that `Ctrl-Z` disconnects, as `q`
-does. Its sessions are listed there, not in the sidebar on your computer, and
-it sends no notifications. To see a dev server, forward its port:
-`fly sprites proxy -o <organization> -s <machine> 5173`, or `ssh -L`.
+**What differs.** `o` brings the dev server's port to your computer before it
+opens the browser. Attached files are copied to the machine. `Ctrl-\` in a cloud
+session opens a terminal over there; what you copy in it lands in your own
+clipboard if your terminal accepts OSC 52, as most do. Files open in avi's main
+window, where `:w` saves them on the machine. The [IDE](#ide-mode), Spotlight and
+the [shared browser](#the-shared-browser) only work for sessions on this
+computer. Commits stay on the machine until they are pushed.
+
+**The icon** comes from [Nerd Fonts](https://www.nerdfonts.com), which Ghostty,
+kitty and WezTerm have built in. If you see an empty box, use a patched font or
+choose another mark: `"cloud": { "icon": "@", … }`.
 
 ## Configuration
 
@@ -541,5 +840,7 @@ optional.
 unset; set them to `false` to turn them off. `sound` is off when unset; it
 names a macOS sound from `/System/Library/Sounds`, played when a session you
 are not looking at needs an approval, an answer or a plan review. `"animations": false` keeps
-everything still; it is read from your own file only, when avi starts. Sessions, transcripts, logs and
+everything still; it is read from your own file only, when avi starts. On macOS,
+notifications come from a small aVi app that avi makes the first time; allow it
+when macOS asks. Clicking one brings your terminal to the front. Sessions, transcripts, logs and
 worktrees live under `~/.local/state/nvim/avi` (`AVI_STATE_DIR` overrides it).

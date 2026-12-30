@@ -7,7 +7,7 @@ if not tmux.available() then return T end
 
 local function start(options)
   options = options or {}
-  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false }))
+  t.write(vim.env.AVI_CONFIG, vim.json.encode({ dev_autostart = false, notify = false, dot_name = options.name }))
   vim.env.AVI_SOCKET = "avi-dot-test-" .. vim.fn.getpid()
   t.defer(function() tmux.run({ "kill-server" }) end)
   local fake = t.tmp()
@@ -99,6 +99,37 @@ function T.dot_is_ready_before_it_is_opened()
   t.eq(before, child.log(), "nothing more is started or typed")
 end
 
+function T.dot_search_opens_the_codex_history_finder()
+  local child = start({ name = "Gunt" })
+  child.open()
+  child.shows("DOT ROOM")
+  t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 3000)
+  t.eq("Gunt", child.lua([[return require("avi.ui.dot").name]]))
+  local before = child.log()
+  child.type("<Esc>")
+  child.type("<C-f>")
+  child.shows("Find in transcript")
+  t.ok(not child.log():sub(#before + 1):find("\\r", 1, true), "the search shortcut does not submit the draft")
+  t.eq("t", child.lua([[return vim.fn.mode()]]))
+end
+
+function T.search_from_the_sidebar_waits_for_dot()
+  local child = start({ screen = "slow" })
+  child.type("<C-]>")
+  child.type("gg/")
+  child.shows("Find in transcript")
+end
+
+function T.dot_uses_the_name_reported_by_codex()
+  local child = start({ name = "Gunt", screen = "named" })
+  t.wait(function()
+    return child.lua([[
+      local sidebar = require("avi.ui.sidebar")
+      return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(sidebar.window), 0, 1, false)[1]
+    ]]):find("Oona", 1, true)
+  end, 8000, "the sidebar never showed the Dot name")
+end
+
 function T.dot_is_asked_for_again_while_codex_refuses_it()
   local child = start({ screen = "early" })
   child.open()
@@ -143,6 +174,37 @@ function T.ctrl_c_goes_to_the_sidebar_and_leaves_dot_open()
   child.type("<C-c>")
   t.wait(child.in_sidebar)
   t.eq(before, child.log(), "Codex never sees it")
+end
+
+function T.ctrl_w_leaves_dot_for_the_other_panes()
+  local child = start()
+  child.open()
+  child.shows("DOT ROOM")
+  t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 3000)
+  local before = child.log()
+  child.type("<C-w>")
+  child.type("h")
+  t.wait(child.in_sidebar, 1000, "Ctrl-W h did not reach the sidebar")
+  t.eq("n", child.lua([[return vim.fn.mode()]]))
+  child.type("<C-w>l")
+  t.eq("terminal", child.lua([[return vim.bo.buftype]]))
+  t.eq(before, child.log(), "Codex never sees it")
+end
+
+function T.escape_leaves_insert_mode_and_ctrl_g_escape_goes_to_codex()
+  local child = start()
+  child.open()
+  child.shows("DOT ROOM")
+  t.wait(function() return child.lua([[return vim.fn.mode()]]) == "t" end, 3000)
+  local before = child.log()
+  child.type("<Esc>")
+  t.eq("nt", child.lua([[return vim.fn.mode(1)]]))
+  vim.wait(200)
+  t.eq(before, child.log(), "Codex never sees it")
+  child.type("i")
+  child.type("<C-g><Esc>")
+  t.wait(function() return child.log() == before .. "key '\\x1b'\n" end, 2000, "Codex did not get Escape")
+  t.eq("t", child.lua([[return vim.fn.mode()]]))
 end
 
 function T.a_codex_without_dot_is_never_sent_the_command()

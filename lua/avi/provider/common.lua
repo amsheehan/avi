@@ -12,6 +12,11 @@
 --   suggestion(text)            after done: a guess at the user's next prompt
 local M = {}
 
+-- The program behind a provider. Gemini's is Google's Antigravity CLI.
+function M.command(provider)
+  return vim.env["AVI_" .. provider:upper()] or (provider == "gemini" and "agy" or provider)
+end
+
 M.title_instruction = table.concat({
   "You may set the session title by writing a short title (5-8 words) wrapped in XML tags:",
   "<avi-title>Your title here</avi-title>.",

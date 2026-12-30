@@ -32,6 +32,16 @@ function M.is_managed(repository, path)
   return vim.startswith(util.realpath(path), util.realpath(util.mkdir(M.root(repository))) .. "/")
 end
 
+-- Whether `path` is still a whole worktree of this repository, on `branch` or,
+-- without one, detached at the commit `detach`.
+function M.is_intact(repository, path, branch, detach)
+  local toplevel = git.repository(path)
+  if not toplevel or util.realpath(toplevel) ~= util.realpath(path) then return false end
+  if git.common_dir(path) ~= git.common_dir(repository) then return false end
+  if git.current_branch(path) ~= branch then return false end
+  return branch ~= nil or git.head(path) == detach
+end
+
 -- Slugs already taken by a directory or an avi/* branch.
 function M.used_slugs(repository)
   local used = {}
@@ -85,8 +95,31 @@ function M.copy_ignored(repository, path, patterns)
   return copied
 end
 
+-- Where an existing branch can be checked out from: "local", "origin" or nil.
+function M.find_branch(repository, branch)
+  if git.ref_exists(repository, "refs/heads/" .. branch) then return "local" end
+  if git.ref_exists(repository, "refs/remotes/origin/" .. branch) then return "origin" end
+end
+
+-- Clear what a removal that was cut short, or a directory deleted by hand, left
+-- behind: git still counts the path and the branch as taken.
+local function forget_leftovers(repository, slug)
+  local trash = M.root(repository) .. "/.trash"
+  for name in vim.fs.dir(trash) do
+    -- The number can read like 1.2e+14. Without the check, "crow" would match "crow-2-<number>".
+    if vim.startswith(name, slug .. "-") and name:sub(#slug + 2):match("^[%d.e+]+$") then
+      util.exec({ "rm", "-rf", trash .. "/" .. name })
+    end
+  end
+  git.run(repository, { "worktree", "prune" })
+end
+
 -- Create a worktree for `slug` on branch avi/<slug>, started from the newest
--- version of the base branch. Returns { path, branch, base, base_ref, warning }.
+-- version of the base branch; or on the existing `branch`, or detached at the
+-- commit `detach`. `hooks = false` skips git hooks, now and in every later git
+-- command of avi's there: the user's own post-checkout hook may well run
+-- something from the code being checked out, as an install does.
+-- Returns { path, branch, base, base_ref, warning, copied }.
 function M.create(options)
   local repository = options.repository
   local warning
@@ -96,17 +129,33 @@ function M.create(options)
   end
   local base_ref, base = git.resolve_base(repository, options.base)
   local path = util.mkdir(M.root(repository)) .. "/" .. options.slug
-  local branch = "avi/" .. options.slug
+  local branch = options.branch or (not options.detach and "avi/" .. options.slug) or nil
   if vim.uv.fs_stat(path) then return nil, "Worktree directory already exists: " .. path end
-  if git.run(repository, { "rev-parse", "--verify", "--quiet", "refs/heads/avi" }).ok then
+  local existing = options.branch or options.detach
+  if not existing and git.run(repository, { "rev-parse", "--verify", "--quiet", "refs/heads/avi" }).ok then
     return nil, "This repository has a branch named `avi`, which blocks avi's own avi/<name> branches. Rename it first."
   end
-  local result
-  if not base_ref then
-    result = git.run(repository, { "worktree", "add", "--orphan", "-b", branch, path }, { timeout = 600000 })
+  local args = options.hooks == false and { "-c", "core.hooksPath=/dev/null" } or {}
+  vim.list_extend(args, { "worktree", "add" })
+  if options.detach then
+    vim.list_extend(args, { "--detach", path, options.detach })
+  elseif options.branch then
+    local place = M.find_branch(repository, branch)
+    if not place then return nil, "The branch " .. branch .. " no longer exists." end
+    vim.list_extend(args, place == "local" and { path, branch } or { "-b", branch, path, "origin/" .. branch })
+  elseif not base_ref then
+    vim.list_extend(args, { "--orphan", "-b", branch, path })
   else
-    result = git.run(repository, { "worktree", "add", "--no-track", "-b", branch, path, base_ref }, { timeout = 600000 })
+    vim.list_extend(args, { "--no-track", "-b", branch, path, base_ref })
   end
+  forget_leftovers(repository, options.slug)
+  if options.hooks == false then
+    local marked, why = git.distrust(path)
+    if not marked then return nil, "Could not turn git hooks off for the worktree: " .. tostring(why) end
+  else
+    git.trust(path)
+  end
+  local result = git.run(repository, args, { timeout = 600000 })
   if not result.ok then return nil, git.error(result) end
   local copied = M.copy_ignored(repository, path, options.copy)
   return { path = path, branch = branch, base = base, base_ref = base_ref, warning = warning, copied = copied }
@@ -129,6 +178,7 @@ function M.remove(repository, path, options)
   if not M.is_managed(repository, path) then return false, "Not an avi-managed worktree: " .. path end
   if not vim.uv.fs_stat(path) then
     git.run(repository, { "worktree", "prune" })
+    git.trust(path)
     return true
   end
   if not options.force and git.is_dirty(path) then
@@ -155,7 +205,12 @@ function M.remove(repository, path, options)
     if not removed.ok then util.exec({ "rm", "-rf", trash }, {}, function() end) end
   end
   git.run(repository, { "worktree", "prune" })
-  if branch then git.run(repository, { "branch", "-d", branch }) end
+  if branch then
+    -- Not `branch -d`: it only compares with the main checkout, which may be behind origin.
+    local unique = git.run(repository, { "rev-list", "--count", "refs/heads/" .. branch, "--not", "HEAD", "--remotes" })
+    if unique.ok and vim.trim(unique.stdout) == "0" then git.run(repository, { "branch", "-D", branch }) end
+  end
+  git.trust(path)
   return true
 end
 

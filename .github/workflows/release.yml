@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            nvim_asset: nvim-linux-x86_64.tar.gz
+            nvim_sha256: c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0
+          - os: macos-15
+            nvim_asset: nvim-macos-arm64.tar.gz
+            nvim_sha256: e7370c530d093f0e3091fb49a0251f541bfa2dcadc09f39acc78521e0f011c47
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Neovim and tmux
+        env:
+          NVIM_ASSET: ${{ matrix.nvim_asset }}
+          NVIM_SHA256: ${{ matrix.nvim_sha256 }}
+        run: |
+          curl -fsSL "https://github.com/neovim/neovim/releases/download/v0.13.0/$NVIM_ASSET" -o "$RUNNER_TEMP/nvim.tar.gz"
+          printf '%s  %s\n' "$NVIM_SHA256" "$RUNNER_TEMP/nvim.tar.gz" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/nvim"
+          tar -xzf "$RUNNER_TEMP/nvim.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/nvim"
+          echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
+          if ! command -v tmux >/dev/null 2>&1; then
+            if [ "$RUNNER_OS" = macOS ]; then
+              brew install tmux
+            else
+              sudo apt-get update
+              sudo apt-get install -y tmux
+            fi
+          fi
+      - name: Test the packaged installer
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag=v0.0.0-ci
+          if [ "$REF_TYPE" = tag ]; then tag=$REF_NAME; fi
+          sh scripts/package-release.sh "$tag"
+          export XDG_DATA_HOME="$RUNNER_TEMP/avi install test/data"
+          export AVI_BIN_DIR="$RUNNER_TEMP/avi install test/bin"
+          sh dist/install.sh "$tag"
+          "$AVI_BIN_DIR/avi" --help
+          sh dist/install.sh "$tag"
+      - run: ./avi test
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Package the tagged release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          sh scripts/package-release.sh "$TAG"
+      - name: Publish on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          options=()
+          case "$TAG" in *-*) options+=(--prerelease) ;; esac
+          gh release create "$TAG" --verify-tag --generate-notes "${options[@]}" \
+            dist/install.sh "dist/avi-$TAG.tar.gz" "dist/avi-$TAG.tar.gz.sha256"
