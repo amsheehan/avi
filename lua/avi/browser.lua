@@ -32,6 +32,22 @@ local function running(name)
   return util.exec({ kb(), "ctl", "-i", name, "status" }).ok
 end
 
+-- "hidden" for a browser without a terminal (the agent's, on a cloud machine),
+-- "shown" for one in a terminal, nil when it is not running. kb lists one per
+-- line: name, page, pane ("none (headless…)" for a hidden one), id.
+function M.state(name)
+  for _, line in ipairs(vim.split(util.exec({ kb(), "list" }).stdout, "\n", { trimempty = true })) do
+    local fields = vim.split(line, "\t")
+    if fields[1] == name then return vim.startswith(fields[3] or "", "none") and "hidden" or "shown" end
+  end
+end
+
+-- What avi on a cloud machine writes to its terminal to ask avi on the user's
+-- computer for the browser's window.
+function M.request(name, url)
+  return "\27]7770;avi-browser;" .. name .. ";" .. (url or "") .. "\27\\"
+end
+
 -- Returns true, or false and what to tell the user.
 function M.open(name, url)
   if not M.available() then

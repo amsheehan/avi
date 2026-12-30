@@ -110,6 +110,21 @@ function T.only_plain_names_and_web_addresses_are_valid()
   end
 end
 
+function T.state_tells_hidden_from_shown()
+  local dir = setup()
+  t.eq(nil, browser.state("avi-finch"))
+  t.write(dir .. "/list", "avi-finch\thttps://example.com/\tnone (headless; it quits after 10 minutes without a command)\tavi-finch\n")
+  t.eq("hidden", browser.state("avi-finch"))
+  t.write(dir .. "/list", "avi-finch-2\thttps://a/\t\tavi-finch-2\navi-finch\thttps://example.com/\t\tavi-finch\n")
+  t.eq("shown", browser.state("avi-finch"))
+  t.eq(nil, browser.state("avi-fin"))
+end
+
+function T.the_request_is_one_escape_sequence()
+  t.eq("\27]7770;avi-browser;avi-finch;http://localhost:3000\27\\", browser.request("avi-finch", "http://localhost:3000"))
+  t.eq("\27]7770;avi-browser;avi-finch;\27\\", browser.request("avi-finch"))
+end
+
 function T.forget_does_nothing_without_a_profile()
   local dir = setup()
   browser.forget("avi-finch")

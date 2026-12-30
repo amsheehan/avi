@@ -201,6 +201,16 @@ function T.avi_cloud_browser_refuses_bad_names_and_missing_machines()
   t.ok(not (t.read(dir .. "/fly.log") or ""):find("create", 1, true), "it must not create a machine")
 end
 
+function T.the_machine_is_told_when_avi_is_listening()
+  setup()
+  local argv = cloud.open_command(machine("a"))
+  t.ok(not argv[#argv]:find("AVI_CLOUD_TAB", 1, true))
+  vim.env.AVI_CLOUD_TAB = "1"
+  t.defer(function() vim.env.AVI_CLOUD_TAB = nil end)
+  argv = cloud.open_command(machine("a"))
+  t.match("export AVI_CLOUD=1 AVI_CLOUD_TAB=1 ", argv[#argv])
+end
+
 function T.unsaved_work_is_listed_before_deleting()
   setup()
   local home = vim.env.FAKE_REMOTE_HOME

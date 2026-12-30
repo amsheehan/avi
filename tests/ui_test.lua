@@ -2290,4 +2290,36 @@ function T.O_works_without_a_dev_server_and_says_when_kb_is_missing()
   t.eq(1, #vim.split(vim.trim(t.read(dir .. "/open.log")), "\n"), "no window without kb")
 end
 
+function T.on_a_cloud_machine_O_asks_the_users_computer_for_the_window()
+  local workspace, dir = browser_setup()
+  vim.env.AVI_CLOUD, vim.env.AVI_CLOUD_TAB = "1", "1"
+  t.defer(function() vim.env.AVI_CLOUD, vim.env.AVI_CLOUD_TAB = nil, nil end)
+  local sent, messages, notify, send_to_terminal = {}, {}, vim.notify, avi._send_to_terminal
+  avi._send_to_terminal = function(text) sent[#sent + 1] = text end
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify, avi._send_to_terminal = notify, send_to_terminal end)
+  local name = "avi-" .. workspace.id
+  workspace.dev = { status = "running", port = 4000, url = "http://localhost:4000" }
+
+  keys("O")
+  t.eq({ "\27]7770;avi-browser;" .. name .. ";http://localhost:4000\27\\" }, sent)
+  t.eq(nil, t.read(dir .. "/open.log"), "no window on the machine")
+  t.eq({}, messages)
+
+  t.write(dir .. "/list", name .. "\thttp://localhost:4000/\t\t" .. name .. "\n")
+  keys("O")
+  t.eq(1, #sent)
+  t.eq("The shared browser is already open.", messages[1])
+
+  os.remove(dir .. "/list")
+  vim.env.AVI_CLOUD_TAB = nil
+  keys("O")
+  t.eq(1, #sent)
+  t.match("avi cloud browser " .. vim.pesc(name), messages[2])
+
+  vim.env.AVI_KB = "/nonexistent/kb"
+  keys("O")
+  t.eq("kittybrowser is not installed on this machine.", messages[3])
+end
+
 return T

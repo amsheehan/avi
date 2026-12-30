@@ -319,9 +319,12 @@ end
 
 -- avi's own screen, running on the machine. SSH_TTY lets Neovim copy to this
 -- computer's clipboard; AVI_CLOUD makes the UI quit when it is left alone.
+-- AVI_CLOUD_TAB says that an avi on this computer shows it, and listens for
+-- the requests it writes to its terminal.
 function M.open_command(machine)
   return M.ssh(machine, environment(machine) .. "cd " .. M.quote(machine.dir)
-    .. ' && export AVI_CLOUD=1 COLORTERM=truecolor SSH_TTY="${SSH_TTY:-$(tty)}" && exec ~/.avi-cloud/avi', true)
+    .. " && export AVI_CLOUD=1 " .. (vim.env.AVI_CLOUD_TAB and "AVI_CLOUD_TAB=1 " or "")
+    .. 'COLORTERM=truecolor SSH_TTY="${SSH_TTY:-$(tty)}" && exec ~/.avi-cloud/avi', true)
 end
 
 -- A workspace's browser, drawn in this terminal by kittybrowser on the machine.
