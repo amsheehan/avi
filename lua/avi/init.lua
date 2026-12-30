@@ -923,6 +923,8 @@ function M.quit_when_idle()
   end))
 end
 
+M.browser_request_gap_ms = 10000
+
 -- The project's cloud machine, in a tab of its own: avi over there has the same
 -- keys, so all of them go to it.
 function M.cloud()
@@ -946,11 +948,14 @@ function M.cloud()
   end
   vim.keymap.set("n", "q", "<Cmd>bdelete!<CR>", { buffer = buffer })
   -- avi on the machine asks for a browser's window by writing to its terminal.
+  local last_request
   vim.api.nvim_create_autocmd("TermRequest", {
     buffer = buffer, callback = function(args)
       local sequence = type(args.data) == "table" and args.data.sequence or vim.v.termrequest -- the latter in Neovim 0.10
       local name, url = browser.parse_request(sequence or "")
-      if not name then return end
+      -- Whatever runs on the machine can write a request, so they are spaced out.
+      if not name or (last_request and vim.uv.now() - last_request < M.browser_request_gap_ms) then return end
+      last_request = vim.uv.now()
       util.exec(browser.cloud_window_command(directory, name, url ~= "" and url or nil), {}, vim.schedule_wrap(function(result)
         if not result.ok then vim.notify("Could not open a Ghostty window: " .. vim.trim(result.stderr)) end
       end))

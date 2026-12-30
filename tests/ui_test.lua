@@ -2343,4 +2343,21 @@ function T.a_request_from_the_cloud_tab_opens_the_window()
   t.wait(function() return #vim.api.nvim_list_tabpages() == 1 end, 3000, "the tab closes with it")
 end
 
+function T.the_machine_cannot_ask_for_windows_faster_than_one_in_ten_seconds()
+  setup()
+  local root, dir = vim.env.AVI_ROOT, t.tmp()
+  vim.env.AVI_OPEN, vim.env.FAKE_KB_DIR = root .. "/tests/bin/open", dir
+  local fake = t.tmp()
+  t.write(fake .. "/avi", "#!/bin/sh\nfor name in avi-a avi-a avi-b avi-c; do printf '\\033]7770;avi-browser;%s;\\033\\\\' $name; done\nsleep 1\n")
+  t.sh(fake, "chmod +x avi")
+  vim.env.AVI_ROOT = fake
+  t.defer(function() vim.env.AVI_ROOT = root end)
+  avi.cloud()
+  vim.env.AVI_ROOT = root
+  t.wait(function() return t.read(dir .. "/open.log") end, 3000, "no window was asked for")
+  t.wait(function() return #vim.api.nvim_list_tabpages() == 1 end, 3000, "the tab closes with it")
+  t.eq(1, #vim.split(vim.trim(t.read(dir .. "/open.log")), "\n"), "one window, however many are asked for at once")
+  t.eq(10000, avi.browser_request_gap_ms)
+end
+
 return T

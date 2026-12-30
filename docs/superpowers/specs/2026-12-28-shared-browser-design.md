@@ -219,3 +219,16 @@ Letting Codex's sandbox reach kb (tried with `codex sandbox`, 0.180.0, macOS):
   where `sandbox` is given, the profile is ignored. Not tried: the profile
   through avi's own connection to Codex, on Linux, or with the write access
   avi gives to the repository's Git folder.
+
+Stage 2 on the Sprite `avi-avi-573dcb` (2026-12-30):
+
+- avi's own install put the pinned kb 0.4.0 in `~/.avi-tools/bin` in 12 s.
+  Chrome was already there, so the Chrome step has not run on a new machine.
+- `avi cloud browser`, started in a Ghostty window by the command avi builds,
+  swapped a hidden browser for a shown one on the same page, at scale 2, "in
+  pixels, with kitty graphics".
+- The terminal's idle time is not reset by an animated page or by the agent's
+  `kb ctl` commands. A real 30-minute close was not waited for.
+- A request written by avi's code in the machine's Neovim (0.13.0) arrived
+  through SSH in a Neovim terminal here and was parsed. `O` pressed in a live
+  cloud tab has not been tried.

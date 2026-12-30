@@ -209,23 +209,31 @@ local function environment(machine)
 end
 
 -- The shared browser for a Sprite: Chrome, of which Google publishes only the
--- current version, and a fixed kittybrowser.
+-- current version, and a fixed kittybrowser. Failing to install them leaves
+-- the machine usable; `O` there then says that kittybrowser is missing.
 function M.browser_needs()
   local kb = M.kittybrowser
   return [[
-if ! command -v google-chrome >/dev/null; then
-  curl -fsSL -o /tmp/avi-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/avi-chrome.deb >/dev/null 2>&1
-  rm -f /tmp/avi-chrome.deb
-fi
-if [ "$(~/.avi-tools/bin/kb --version 2>/dev/null)" != "kb ]] .. kb.version:sub(2) .. [[" ]; then
-  curl -fsSL -o /tmp/avi-kb.tgz https://github.com/graiz/kittybrowser/releases/download/]] .. kb.version .. [[/kb-x86_64-unknown-linux-gnu.tar.gz
-  echo "]] .. kb.sha256 .. [[  /tmp/avi-kb.tgz" | sha256sum -c --quiet -
-  tar -xzf /tmp/avi-kb.tgz -C /tmp
-  mkdir -p ~/.avi-tools/bin
-  install -m 755 /tmp/kb-x86_64-unknown-linux-gnu/kb ~/.avi-tools/bin/kb
-  rm -rf /tmp/avi-kb.tgz /tmp/kb-x86_64-unknown-linux-gnu
-fi
+set +e # a subshell on the left of || would ignore its own -e
+(
+  set -e
+  if ! command -v google-chrome >/dev/null; then
+    curl -fsSL -o /tmp/avi-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+    sudo apt-get update -qq >/dev/null
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/avi-chrome.deb >/dev/null
+    rm -f /tmp/avi-chrome.deb
+  fi
+  if [ "$(~/.avi-tools/bin/kb --version 2>/dev/null)" != "kb ]] .. kb.version:sub(2) .. [[" ]; then
+    curl -fsSL -o /tmp/avi-kb.tgz https://github.com/graiz/kittybrowser/releases/download/]] .. kb.version .. [[/kb-x86_64-unknown-linux-gnu.tar.gz
+    echo "]] .. kb.sha256 .. [[  /tmp/avi-kb.tgz" | sha256sum -c --quiet -
+    tar -xzf /tmp/avi-kb.tgz -C /tmp
+    mkdir -p ~/.avi-tools/bin
+    install -m 755 /tmp/kb-x86_64-unknown-linux-gnu/kb ~/.avi-tools/bin/kb
+    rm -rf /tmp/avi-kb.tgz /tmp/kb-x86_64-unknown-linux-gnu
+  fi
+)
+[ $? -eq 0 ] || echo "avi: could not install the shared browser (Chrome and kittybrowser) on this machine" >&2
+set -e
 ]]
 end
 

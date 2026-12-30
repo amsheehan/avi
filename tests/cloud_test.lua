@@ -135,8 +135,8 @@ local function browser_needs(extra)
     local result = vim.system({ "/bin/sh", "-c", "set -e\n" .. cloud.browser_needs() },
       { env = { HOME = home, PATH = bin .. ":/usr/bin:/bin" }, text = true, stdin = "" }):wait()
     t.eq(0, result.code, result.stderr)
-    return t.read(home .. "/log") or ""
-  end
+    return t.read(home .. "/log") or "", result.stderr
+  end, bin
 end
 
 function T.a_sprite_gets_chrome_and_a_pinned_kittybrowser()
@@ -148,6 +148,22 @@ function T.a_sprite_gets_chrome_and_a_pinned_kittybrowser()
   t.match('echo "ff835032ae1d1f4383036c7df8251b5200525b19c46458298be0abf0aa2c76f3  /tmp/avi%-kb%.tgz" | sha256sum %-c',
     cloud.browser_needs())
   t.match("install %-m 755 /tmp/kb%-x86_64%-unknown%-linux%-gnu/kb ", log)
+end
+
+function T.the_package_lists_are_fresh_before_chrome_is_installed()
+  local _, run = browser_needs()
+  local log = run()
+  local update, install = log:find("sudo apt%-get update"), log:find("apt%-get install")
+  t.ok(update and install and update < install, log)
+end
+
+function T.a_browser_that_cannot_be_installed_does_not_block_the_machine()
+  local home, run, bin = browser_needs()
+  t.write(bin .. "/curl", "#!/bin/sh\nexit 7\n") -- as without a network
+  local log, stderr = run()
+  t.ok(not log:find("install", 1, true), "nothing is installed from a download that failed")
+  t.match("shared browser", stderr)
+  t.eq(nil, vim.uv.fs_stat(home .. "/.avi-tools/bin/kb"))
 end
 
 function T.a_sprite_that_has_them_downloads_nothing()
