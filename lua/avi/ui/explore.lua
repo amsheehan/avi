@@ -10,6 +10,20 @@ local nouns = { files = { "file", "files" }, text = { "match", "matches" } }
 local namespace = vim.api.nvim_create_namespace("avi-explore")
 
 local function find_files(state, query, done)
+  if not state.files and remote.split(state.dir) then
+    done({}, 0, "Loading…")
+    if state.loading then return end
+    state.loading = true
+    return remote.background(function()
+      local ok, files = pcall(git.files, state.dir)
+      state.loading = nil
+      if ok then state.files = files end
+      vim.schedule(function()
+        if ok and not state.closed then state.update() elseif not ok then done({}, 0, "The files could not be listed") end
+      end)
+      if not ok then error(files, 0) end
+    end)
+  end
   state.files = state.files or git.files(state.dir)
   local found = query == "" and state.files or vim.fn.matchfuzzy(state.files, query)
   local results = {}
@@ -91,35 +105,46 @@ function M.open(options)
     return state.results[vim.api.nvim_win_get_cursor(list_window)[1]]
   end
 
+  local function fill_preview(lines, syntax)
+    vim.bo[preview].modifiable = true
+    vim.api.nvim_buf_set_lines(preview, 0, -1, false, lines)
+    vim.bo[preview].modifiable = false
+    pcall(function() vim.bo[preview].syntax = syntax end)
+  end
+
+  local function preview_text(path, text)
+    if not text then return fill_preview({ "  Nothing to show" }, "") end
+    if text:find("\0", 1, true) then return fill_preview({ "  Binary file" }, "") end
+    fill_preview(vim.split(text, "\n", { plain = true }), vim.filetype.match({ filename = path }) or "")
+  end
+
   local function show_preview()
     if not with_preview then return end
     local item = current()
     if state.previewed ~= (item and item.path) then
       state.previewed = item and item.path
-      local lines, syntax = {}, ""
-      if item then
-        local path = state.dir .. "/" .. item.path
-        local text
-        if remote.split(path) then
+      local path = item and state.dir .. "/" .. item.path
+      if not item then
+        fill_preview({}, "")
+      elseif remote.split(path) then
+        fill_preview({}, "")
+        local text, arrived
+        local function here() return not state.closed and state.previewed == item.path end
+        vim.defer_fn(function() if here() and not arrived then fill_preview({ "  Loading…" }, "") end end, 100)
+        remote.background(function()
           text = remote.read(path, 512 * 1024)
-        else
-          local file = io.open(path, "rb")
-          text = file and file:read(512 * 1024)
-          if file then file:close() end
-        end
-        if not text then
-          lines = { "  Nothing to show" }
-        elseif text:find("\0", 1, true) then
-          lines = { "  Binary file" }
-        else
-          lines = vim.split(text, "\n", { plain = true })
-          syntax = vim.filetype.match({ filename = path }) or ""
-        end
+          arrived = true
+          vim.schedule(function()
+            if not here() then return end
+            preview_text(path, text)
+            show_preview() -- go to the line
+          end)
+        end)
+      else
+        local file = io.open(path, "rb")
+        preview_text(path, file and file:read(512 * 1024))
+        if file then file:close() end
       end
-      vim.bo[preview].modifiable = true
-      vim.api.nvim_buf_set_lines(preview, 0, -1, false, lines)
-      vim.bo[preview].modifiable = false
-      pcall(function() vim.bo[preview].syntax = syntax end)
       vim.api.nvim_win_set_config(preview_window, { title = item and (" " .. item.path .. " ") or "" })
     end
     local line = math.min(item and item.line or 1, vim.api.nvim_buf_line_count(preview))
@@ -158,6 +183,8 @@ function M.open(options)
       show_preview()
     end)
   end
+
+  state.update = update
 
   local function finish(item)
     if state.closed then return end

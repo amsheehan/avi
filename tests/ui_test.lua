@@ -62,6 +62,14 @@ local function to_row(test)
 end
 local function to_heading() to_row(function(row) return row.project end) end
 local function session(id) return client.state.sessions[id] end
+-- Collect what avi would open in the IDE. tests/ide_test.lua opens it for real,
+-- which needs a terminal.
+local function opened_in_ide()
+  local switch, opened = avi.ide, {}
+  t.defer(function() avi.ide = switch end)
+  avi.ide = function(options) opened[#opened + 1] = options end
+  return opened
+end
 local function type_prompt(text)
   local view = chat.active()
   vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, vim.split(text, "\n"))
@@ -205,7 +213,7 @@ function T.the_final_answer_has_a_divider_and_what_led_to_it_is_faded()
   settled(id)
   local marked, faded = answers()
   t.eq({ "All done" }, marked)
-  t.eq("All done", faded, "everything above the answer is faded")
+  t.eq("All done", faded, "the fade ends at the answer")
   t.ok(not transcript():find("━", 1, true), "the divider is not part of the text")
 
   local window = chat.windows()
@@ -227,6 +235,20 @@ function T.the_final_answer_has_a_divider_and_what_led_to_it_is_faded()
   marked, faded = answers()
   t.eq({ "All done", "Holding" }, marked, "earlier answers keep their divider")
   t.eq("Holding", faded)
+
+  local buffer = chat.active().transcript
+  local priorities = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buffer, -1, 0, -1, { details = true })) do
+    local details = mark[4]
+    if details.hl_group then priorities[details.hl_group] = details.priority end
+  end
+  for _, group in ipairs({ "AviUser", "AviUserBar" }) do
+    t.eq(0xa6d5ff, vim.api.nvim_get_hl(0, { name = group, link = false }).fg)
+  end
+  t.eq(0xff79c6, vim.api.nvim_get_hl(0, { name = "AviPin", link = false }).fg, "the pinned prompt is pink")
+  t.ok(priorities.AviUser > priorities.AviFaded, "the follow-up prompt stays bright")
+  t.ok(priorities.AviUserBar > priorities.AviFaded, "the prompt bar stays bright")
+  t.eq(0, vim.wo[chat._pin_window()].winblend, "the pinned prompt is opaque")
 end
 
 -- The row of the transcript window that the answer's first line is on.
@@ -506,6 +528,56 @@ function T.sidebar_groups_sorts_and_navigates()
   t.match("└ ✓ ECHO tab", sidebar_text())
 end
 
+function T.attention_counts_workspaces_that_need_you_by_project()
+  local repo = setup()
+  t.eq({}, sidebar.attention())
+  local beta = client.call("project_create", { directory = t.repo(), name = "beta" }).project
+  local alpha = client.call("project_create", { directory = repo, name = "Alpha" }).project
+  -- A workspace is done once its session is as given.
+  local function start(project, text, agent, unread)
+    local started = client.call("start", { project = project, text = text, worktree = false })
+    t.wait(function()
+      local one = session(started.session)
+      return one and (agent == "asks" and #one.requests == 1 or one.agent == agent)
+    end, 10000, text .. " did not get there")
+    client.call("session_update", { session = started.session, fields = { unread = unread } })
+    client.poll()
+    return started
+  end
+  start(alpha, "ASK", "asks", false)
+  local finished = start(alpha, "ECHO finished", "done", true)
+  local failed = start(beta, "FAIL", "failed", false)
+  start(beta, "ECHO idle", "done", false)
+  t.eq({ { name = "Alpha", count = 2 }, { name = "beta", count = 1 } }, sidebar.attention())
+  -- Two unread sessions are still one workspace.
+  local tab = client.call("session_create", { workspace = finished.workspace, text = "ECHO tab" })
+  t.wait(function() return session(tab.session) and session(tab.session).agent == "done" end)
+  t.eq({ { name = "Alpha", count = 2 }, { name = "beta", count = 1 } }, sidebar.attention())
+  t.ok(client.call("archive", { workspace = failed.workspace, force = true }))
+  client.poll()
+  t.ok(client.state.workspaces[failed.workspace].archived_at)
+  t.eq({ { name = "Alpha", count = 2 } }, sidebar.attention())
+end
+
+function T.attention_counts_chats_by_agent()
+  setup()
+  local function start(text, agent, unread)
+    local id = client.call("start", { chat = true, provider = "claude", text = text }).session
+    t.wait(function()
+      local one = session(id)
+      return one and (agent == "asks" and #one.requests == 1 or one.agent == agent)
+    end, 10000, text .. " did not get there")
+    client.call("session_update", { session = id, fields = { unread = unread } })
+    client.poll()
+  end
+  start("ECHO read", "done", false)
+  start("FAIL", "failed", false) -- its row does not show this either
+  t.eq({}, sidebar.attention())
+  start("ASK", "asks", false)
+  start("ECHO unread", "done", true)
+  t.eq({ { name = "Claude", count = 2 } }, sidebar.attention())
+end
+
 -- Put the sidebar cursor on a session's row, in the pinned list or under its workspace.
 local function sidebar_cursor(id, pinned)
   vim.api.nvim_set_current_win(sidebar.window)
@@ -750,9 +822,9 @@ function T.changes_view_lists_files_and_drives_git()
   -- Enter on a diff line opens the file at that line.
   avi.changes()
   diff_cursor(view, "src/app.lua", "return a")
+  local opened = opened_in_ide()
   keys("<CR>")
-  t.match("src/app.lua$", vim.api.nvim_buf_get_name(0))
-  t.eq(2, vim.api.nvim_win_get_cursor(0)[1])
+  t.eq({ { directory = workspace.dir, file = workspace.dir .. "/src/app.lua", line = 2 } }, opened)
   t.eq(nil, view.tree_window, "opening a file closes the float")
 end
 
@@ -872,18 +944,22 @@ local function asking()
   if not vim.w.avi_picker then return nil end
   return vim.trim(vim.api.nvim_win_get_config(0).title[1][1])
 end
-local function shows(path) return vim.api.nvim_buf_get_name(0) == vim.uv.fs_realpath(path) end
-local function loaded(path) return vim.fn.bufexists(vim.uv.fs_realpath(path)) == 1 end
 
 function T.a_file_of_someone_elses_code_is_opened_only_after_asking_once()
   local repo = setup()
   local workspace = open_theirs(repo, t.sh(repo, "git rev-parse HEAD"))
   local file, readme = workspace.dir .. "/src/app.lua", workspace.dir .. "/README.md"
+  -- The IDE itself asks too, however it is reached.
+  avi.ide({ directory = workspace.dir })
+  t.eq(theirs_question, asking())
+  keys("n")
+  vim.wait(100)
+  local opened = opened_in_ide()
   avi.edit(file)
   t.eq(theirs_question, asking())
   keys("n")
   vim.wait(100)
-  t.ok(not loaded(file), "no opens nothing")
+  t.eq({}, opened, "no opens nothing")
 
   -- Explore and both keys of the changes pane ask as well.
   local pane = avi.explore("files")
@@ -901,22 +977,22 @@ function T.a_file_of_someone_elses_code_is_opened_only_after_asking_once()
     keys("n")
     vim.wait(100)
   end
-  t.ok(not loaded(file))
+  t.eq({}, opened)
 
   avi.edit(file, 2)
   keys("y")
-  t.wait(function() return shows(file) end, 2000, "yes did not open it")
-  t.eq(2, vim.api.nvim_win_get_cursor(0)[1])
+  t.wait(function() return #opened == 1 end, 2000, "yes did not open it")
+  t.eq({ file, 2 }, { opened[1].file, opened[1].line })
   avi.edit(readme)
   t.eq(nil, asking(), "this workspace was agreed to")
-  t.ok(shows(readme))
+  t.eq(readme, opened[2] and opened[2].file)
 
   local other = open_theirs(repo, t.sh(repo, "git rev-parse HEAD"))
   avi.edit(other.dir .. "/README.md")
   t.eq(theirs_question, asking(), "another one was not")
   keys("n")
   vim.wait(100)
-  t.ok(not loaded(other.dir .. "/README.md"))
+  t.eq(2, #opened)
 end
 
 function T.a_file_of_an_ordinary_workspace_opens_without_a_question()
@@ -926,10 +1002,11 @@ function T.a_file_of_an_ordinary_workspace_opens_without_a_question()
   send("ECHO go")
   local id = active_id()
   settled(id)
-  for _, file in ipairs({ client.state.workspaces[session(id).workspace].dir .. "/README.md", repo .. "/README.md" }) do
+  local opened = opened_in_ide()
+  for index, file in ipairs({ client.state.workspaces[session(id).workspace].dir .. "/README.md", repo .. "/README.md" }) do
     avi.edit(file)
     t.eq(nil, asking())
-    t.ok(shows(file))
+    t.eq(file, opened[index] and opened[index].file)
   end
 end
 
@@ -1139,10 +1216,10 @@ function T.explore_pane_finds_files_and_text_and_opens_the_match()
     "a capital letter makes the search case-sensitive")
   query(pane, "Needle")
   t.wait(function() return buffer_text(pane.list):find("other.lua:3", 1, true) end)
+  local opened = opened_in_ide()
   keys("<CR>")
-  t.wait(function() return vim.api.nvim_buf_get_name(0):find("src/other.lua", 1, true) end, 3000, "Enter opens the file")
-  t.eq(3, vim.api.nvim_win_get_cursor(0)[1], "at the matching line")
-  t.eq("", vim.api.nvim_win_get_config(0).relative, "in the main window")
+  t.wait(function() return #opened > 0 end, 3000, "Enter opens the file")
+  t.eq({ { directory = repo, file = repo .. "/src/other.lua", line = 3 } }, opened, "at the matching line")
 end
 
 function T.cancelling_the_command_palette_returns_to_where_you_were()
@@ -2006,7 +2083,7 @@ function T.sending_from_insert_mode_returns_to_normal_mode()
 end
 
 function T.avi_opens_on_a_welcome_screen_with_working_keys()
-  setup()
+  local repo = setup()
   vim.wait(50)
   local _, main = unpack(vim.api.nvim_tabpage_list_wins(0))
   t.eq(main, vim.api.nvim_get_current_win(), "the welcome screen has focus")
@@ -2014,8 +2091,9 @@ function T.avi_opens_on_a_welcome_screen_with_working_keys()
   for _, label in ipairs({ "New session", "New project", "Projects", "Recent sessions", "Find text", "Configuration", "Quit" }) do
     t.match(label, text)
   end
+  local opened = opened_in_ide()
   keys("c")
-  t.eq(vim.env.AVI_CONFIG, vim.api.nvim_buf_get_name(0), "c opens the configuration file")
+  t.eq({ { directory = repo, file = vim.env.AVI_CONFIG } }, opened, "c opens the configuration file")
   avi.new_session()
   send("ECHO a")
   local id = active_id()
@@ -2050,7 +2128,7 @@ function T.the_first_prompt_is_pinned_to_the_top_of_the_transcript()
   local window = chat.windows()
   t.eq(vim.fn.screenpos(window, vim.fn.line("w0", window), 1).row, vim.fn.win_screenpos(chat._pin_window())[1],
     "the pin sits on the first line under the header")
-  avi.edit(vim.env.AVI_WORKSPACE .. "/src/app.lua")
+  vim.api.nvim_win_set_buf(window, vim.api.nvim_create_buf(false, true))
   t.wait(function() return chat._pin() == nil end, 3000, "it is hidden while another view covers the transcript")
   chat.restore()
   t.wait(function() return chat._pin() end, 3000, "and comes back with the conversation")
@@ -2379,12 +2457,31 @@ function T.a_chat_has_no_dev_server_and_no_changes()
   t.eq(nil, client.state.workspaces[session(id).workspace].dev)
 end
 
-function T.no_chat_starts_while_an_older_background_process_runs()
+function T.a_chat_starts_while_an_older_background_process_runs()
   setup()
   client.stale = true
   t.defer(function() client.stale = nil end)
-  avi.new_chat("claude")
-  t.eq(nil, chat.active())
+  avi.new_chat("codex")
+  t.ok(chat.active() and chat.active().draft, "no draft was opened")
+  send("hello")
+  local id = active_id()
+  settled(id)
+  t.eq(true, client.state.workspaces[session(id).workspace].chat)
+end
+
+function T.what_an_older_background_process_cannot_start_says_why()
+  setup()
+  client.stale = true
+  t.defer(function() client.stale = nil end)
+  local said = {}
+  local original = vim.notify
+  vim.notify = function(text) said[#said + 1] = text end
+  t.defer(function() vim.notify = original end)
+  avi.new_chat("unheard-of") -- as Gemini is to one from before it was added
+  type_prompt("hello")
+  chat._send(chat.active())
+  t.match("Unknown provider.*older avi", table.concat(said, "\n"))
+  t.match("hello", buffer_text(chat.active().composer), "the prompt is kept")
 end
 
 function T.archiving_a_chat_deletes_it_after_asking()

@@ -94,14 +94,12 @@ end
 -- options: directory, number (optional), title, focus_sidebar, cloud (the
 -- machine whose terminal it is instead).
 function M.show(options)
-  local command, number
-  if options.cloud then
-    command, number = remote.terminal(options.cloud, options.number)
-  else
-    command, number = M.prepare(options.directory, options.number)
-    command = command and tmux.command({ "attach-session", "-t", "=" .. command })
+  local function failed(why) vim.notify("Could not open the terminal: " .. why, vim.log.levels.ERROR) end
+  local session, number
+  if not options.cloud then
+    session, number = M.prepare(options.directory, options.number)
+    if not session then return failed(number) end
   end
-  if not command then return vim.notify("Could not open the terminal: " .. number, vim.log.levels.ERROR) end
   local view = {
     origin = vim.api.nvim_get_current_win(), cursor = vim.api.nvim_win_get_cursor(0),
     insert = vim.fn.mode():match("^[it]") ~= nil,
@@ -110,18 +108,41 @@ function M.show(options)
   view.buffer = vim.api.nvim_create_buf(false, true)
   view.window = vim.api.nvim_open_win(view.buffer, true, vim.tbl_extend("force", M.layout(), {
     style = "minimal", border = "rounded", footer = " Ctrl-\\ hide ",
-    title = " Terminal " .. number .. " · " .. options.title .. " ",
   }))
-  local colour = floats.highlight(number)
-  vim.wo[view.window].winhighlight = "FloatBorder:" .. colour .. ",FloatTitle:" .. colour
   open = view
-  local job = vim.fn.termopen(command, {
-    env = { TMUX = "" },
-    on_exit = vim.schedule_wrap(function() if open == view then M.hide() end end),
-  })
+  local function set_title()
+    vim.api.nvim_win_set_config(view.window, { title = " Terminal " .. (number and number .. " " or "") .. "· " .. options.title .. " " })
+    if not number then return end
+    local colour = floats.highlight(number)
+    vim.wo[view.window].winhighlight = "FloatBorder:" .. colour .. ",FloatTitle:" .. colour
+  end
+  local function run(command)
+    return vim.fn.termopen(command, {
+      env = { TMUX = "" },
+      on_exit = vim.schedule_wrap(function() if open == view then M.hide() end end),
+    })
+  end
+  set_title()
   if options.cloud then
     vim.b[view.buffer].avi_cloud = options.cloud
-    remote.track(options.cloud, job)
+    vim.api.nvim_buf_set_lines(view.buffer, 0, -1, false, { "", "  Opening…" })
+    vim.bo[view.buffer].modified = false
+    remote.background(function()
+      local command, found = remote.terminal(options.cloud, options.number)
+      vim.schedule(function()
+        if open ~= view then return end -- hidden meanwhile
+        if not command then
+          M.hide()
+          return failed(found)
+        end
+        number = found
+        set_title()
+        vim.api.nvim_buf_call(view.buffer, function() remote.track(options.cloud, run(command)) end)
+        type_in(view.window)
+      end)
+    end)
+  else
+    run(tmux.command({ "attach-session", "-t", "=" .. session }))
   end
   vim.keymap.set({ "n", "t" }, "<C-]>", function()
     M.hide()
@@ -136,7 +157,7 @@ function M.show(options)
   vim.api.nvim_create_autocmd("VimResized", {
     group = group, callback = function() vim.api.nvim_win_set_config(view.window, M.layout()) end,
   })
-  type_in(view.window)
+  if not options.cloud then type_in(view.window) end
 end
 
 return M

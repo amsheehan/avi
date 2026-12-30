@@ -570,6 +570,15 @@ function T.modes_and_permissions_become_cli_flags_and_prefixes()
   t.match("PROMPT%[ECHO again%]", last_text(started.session))
 end
 
+function T.the_configured_model_is_not_given_to_another_agent()
+  setup({ provider = "codex", model = "gpt-fake", effort = "medium" })
+  local started = call("start", { directory = t.repo(), text = "ECHO q", provider = "claude" })
+  idle(started.session)
+  t.eq({ "", "" }, { session(started.session).model, session(started.session).effort })
+  local tab = session(call("session_create", { workspace = started.workspace }).session)
+  t.eq({ "codex", "gpt-fake", "medium" }, { tab.provider, tab.model, tab.effort })
+end
+
 function T.worktree_sessions_are_told_to_commit_and_allowed_to()
   local fake = setup({ permission = "ask" })
   local started = call("start", { directory = t.repo(), text = "ECHO go" })
@@ -966,6 +975,126 @@ function T.archiving_or_deleting_a_workspace_leaves_the_projects_terminals_alone
   end
 end
 
+-- An IDE for a workspace, stopped when the test ends. Shown on a screen only when
+-- there is something to edit in it.
+local function start_ide(directory, text)
+  local helpers = require("ide_helpers")
+  helpers.isolate()
+  local address = helpers.start(directory)
+  if not text then return address end
+  helpers.attach(address)
+  local server = helpers.server(address)
+  server.lua("vim.cmd.edit('README.md'); vim.api.nvim_buf_set_lines(0, 0, -1, false, { ... })", text)
+  return address, server
+end
+
+function T.archiving_stops_the_workspaces_ide()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local ide = require("avi.ide")
+  for _, method in ipairs({ "archive", "delete" }) do
+    local started = call("start", { directory = t.repo(), text = "hello" })
+    idle(started.session)
+    local ws = workspace(started.workspace)
+    local address = start_ide(ws.dir)
+    t.ok(ide.running(address))
+    call(method, { workspace = ws.id })
+    t.eq(false, ide.running(address), method)
+    t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 5000, "worktree should be removed")
+  end
+end
+
+-- That is the main checkout's, which others may be using.
+function T.archiving_a_workspace_without_a_worktree_leaves_the_ide_alone()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local repo = t.repo()
+  local address, server = start_ide(repo, "changed")
+  for _, hidden in ipairs({ false, true }) do
+    if hidden then server.lua("vim.api.nvim_list_uis = function() return {} end") end
+    for _, method in ipairs({ "archive", "delete" }) do
+      local started = call("start", { directory = repo, text = "hello", worktree = false })
+      idle(started.session)
+      t.eq(repo, workspace(started.workspace).dir)
+      call(method, { workspace = started.workspace })
+    end
+  end
+  server.lua("vim.cmd('edit!')") -- one with nothing unsaved would be stopped
+  local started = call("start", { directory = repo, text = "hello", worktree = false })
+  idle(started.session)
+  call("archive", { workspace = started.workspace })
+  t.eq(true, require("avi.ide").running(address))
+end
+
+-- A configuration can write files as its Neovim quits.
+function T.what_the_ide_writes_as_it_stops_counts_as_uncommitted()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local address, server = start_ide(ws.dir, "changed")
+  server.lua([[
+    vim.cmd("edit!")
+    vim.api.nvim_list_uis = function() return {} end
+    vim.api.nvim_create_autocmd("VimLeavePre", { command = "call writefile(['notes'], 'notes.txt')" })
+  ]])
+  local refused = daemon.call("archive", { workspace = ws.id })
+  t.eq(false, require("avi.ide").running(address))
+  t.eq(true, refused.dirty)
+  t.eq(nil, ws.archived_at)
+  t.eq("notes\n", t.read(ws.dir .. "/notes.txt"))
+end
+
+-- Its worktree must not go while it still runs there.
+function T.a_workspace_whose_ide_is_slow_to_stop_is_not_archived_yet()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local _, server = start_ide(ws.dir, "changed")
+  local pid = server.lua([[
+    vim.cmd("edit!")
+    vim.api.nvim_list_uis = function() return {} end
+    vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
+      vim.uv.sleep(6000)
+      vim.fn.writefile({ "notes" }, "notes.txt")
+    end })
+    return vim.fn.getpid()
+  ]])
+  local function archive(force) return daemon.call("archive", { workspace = ws.id, force = force }) end
+  t.eq("The workspace's IDE is still stopping.", archive(true).error)
+  t.eq(nil, ws.archived_at)
+  t.wait(function() return vim.uv.kill(pid, 0) ~= 0 end, 8000, "the IDE never stopped")
+  t.eq("notes\n", t.read(ws.dir .. "/notes.txt"))
+  t.eq(true, archive().dirty)
+  t.eq(true, archive(true).result)
+  t.ok(ws.archived_at)
+end
+
+-- avi's screen asks about them first; whatever comes past it loses nothing.
+function T.a_workspace_with_unsaved_ide_files_is_not_archived_even_when_forced()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local _, server = start_ide(ws.dir, "changed")
+  local function refusal() return daemon.call("archive", { workspace = ws.id, force = true }).error end
+  t.eq("The workspace's IDE is on another screen.", refusal())
+  server.lua("vim.api.nvim_list_uis = function() return {} end")
+  t.eq("The workspace's IDE has unsaved files.", refusal())
+  local pid = server.lua("return vim.fn.getpid()")
+  vim.uv.kill(pid, "sigstop")
+  local why = refusal()
+  vim.uv.kill(pid, "sigcont")
+  t.eq("The workspace's IDE is not answering.", why)
+  t.eq(nil, ws.archived_at)
+  t.ok(vim.uv.fs_stat(ws.dir))
+  t.eq("changed", server.lua("return vim.fn.getline(1)"))
+end
+
 -- Regression tests from review ---------------------------------------------------
 
 function T.text_mentioning_the_title_tag_is_not_lost()
@@ -1098,6 +1227,40 @@ function T.a_merge_archives_only_once_the_agent_is_idle()
   t.ok(vim.uv.fs_stat(ws.dir), "the worktree must stay while the agent uses it")
   call("interrupt", { session = started.session })
   t.wait(function() return ws.archived_at ~= nil end, 5000, "an idle merged workspace is archived")
+end
+
+function T.a_merged_workspace_with_unsaved_ide_files_is_not_archived_automatically()
+  local ide = require("avi.ide")
+  local original = ide.busy
+  t.defer(function() ide.busy = original end)
+  local asked, unsaved = nil, true
+  ide.busy = function(directory)
+    asked = directory
+    return unsaved
+  end
+  setup()
+  local merged, open = fake_gh()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "hello" })
+  local ws = workspace(started.workspace)
+  idle(started.session)
+  -- Its branch gets another name after the first turn.
+  t.wait(function() return ws.branch:find("friendly") end, 3000)
+  t.sh(repo, "git update-ref refs/remotes/origin/" .. ws.branch .. " " .. ws.branch)
+  t.write(open, "1")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr and ws.pr.state == "open" end, 5000, "the open pull request should be noticed")
+  t.write(merged, "1")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr.state == "merged" and asked end, 5000, "the IDE was not asked")
+  t.eq(ws.dir, asked)
+  vim.wait(300)
+  t.eq(nil, ws.archived_at)
+  t.ok(vim.uv.fs_stat(ws.dir))
+  unsaved = false
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.archived_at ~= nil end, 5000, "with nothing unsaved it is archived")
+  t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 5000, "worktree should be removed")
 end
 
 function T.a_github_sign_in_problem_keeps_the_known_pull_request_until_it_is_solved()
@@ -1945,7 +2108,7 @@ function T.unarchiving_is_refused_until_the_removal_has_ended()
   local reached, released
   local run
   run = stub(git, "run", function(directory, args, options)
-    if args[1] == "branch" and args[2] == "-d" then
+    if args[1] == "branch" and args[2] == "-D" then
       reached = true
       while not released do util.sleep(10) end
     end
@@ -2089,6 +2252,91 @@ function T.unarchiving_names_a_directory_that_is_in_the_way()
   t.eq("ready", ws.status)
   t.sh(ws.dir, "rm -rf .git && mv ../git-file .git")
   comes_back(ws)
+end
+
+function T.archiving_deletes_the_sprite_services_that_run_from_the_worktree()
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws, dir = workspace(started.workspace), t.tmp()
+  t.write(dir .. "/list.json", vim.json.encode({ services = {
+    http = { endpoint = { port = 8080 } },
+    shell = { process = { argv = { "/bin/bash", "-c", "cd '" .. ws.dir .. "' && exec pnpm dev" } } },
+    cwd = { process = { argv = { "pnpm", "dev" }, cwd = ws.dir .. "/apps/web" } },
+    neighbour = { process = { argv = { "pnpm", "dev" }, cwd = ws.dir .. "-2" } },
+    postgres = { process = { argv = { "postgres" }, env = { SEED = ws.dir .. "/seed.sql" } } },
+  } }))
+  -- Whether the worktree is still there is part of the log: services go first.
+  t.write(dir .. "/sprite-env", "#!/bin/sh\n[ \"$2\" = list ] && exec cat " .. dir .. "/list.json\n"
+    .. "[ -d '" .. ws.dir .. "' ] && echo \"$*\" >> " .. dir .. "/log\n")
+  t.sh(dir, "chmod +x sprite-env")
+  vim.env.AVI_SPRITE_ENV, vim.env.AVI_CLOUD = dir .. "/sprite-env", "1"
+  t.defer(function() vim.env.AVI_SPRITE_ENV, vim.env.AVI_CLOUD = nil, nil end)
+  call("archive", { workspace = ws.id })
+  t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 10000, "worktree should be removed")
+  local log = vim.split(t.read(dir .. "/log") or "", "\n", { trimempty = true })
+  table.sort(log)
+  t.eq({ "services delete cwd", "services delete shell" }, log)
+end
+
+-- A root directory with the parts of a Linux machine that clearing a worktree looks at.
+local function machine()
+  local root = t.tmp()
+  local path, home = vim.env.PATH, vim.env.HOME
+  vim.env.AVI_SYSROOT, vim.env.AVI_CLOUD, vim.env.HOME = root, "1", root .. "/home"
+  vim.env.PATH = root .. "/bin:" .. path
+  t.defer(function() vim.env.AVI_SYSROOT, vim.env.AVI_CLOUD, vim.env.PATH, vim.env.HOME = nil, nil, path, home end)
+  t.write(root .. "/bin/sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nSUDO=sudo. exec \"$@\"\n")
+  t.write(root .. "/bin/systemctl", "#!/bin/sh\necho \"$SUDO$*\" >> " .. root .. "/log\n")
+  t.sh(root, "chmod +x bin/*; mkdir -p proc home")
+  return root
+end
+
+function T.clearing_a_worktree_removes_the_systemd_units_that_run_from_it()
+  local root = machine()
+  local system, user = root .. "/etc/systemd/system/", root .. "/home/.config/systemd/user/"
+  local transient = root .. "/run/systemd/transient/"
+  t.write(system .. "web.service", "[Service]\nWorkingDirectory=/w/owl/apps/web\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "shell.service", "[Service]\nExecStart=/bin/sh -c \\\n  'cd /w/owl && exec pnpm dev'\n")
+  t.write(transient .. "api.service", '[Service]\nExecStart="/w/owl/node_modules/.bin/tsx" "watch"\n')
+  t.write(user .. "mine.service", "[Service]\nWorkingDirectory=/w/owl\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "neighbour.service", "[Service]\nWorkingDirectory=/w/owl-2\nExecStart=/usr/bin/vite\n")
+  t.write(system .. "db.service", "[Service]\nEnvironment=SEED=/w/owl/seed.sql\nExecStart=/usr/bin/postgres\n")
+  t.async(function() require("avi.cloud").clear("/w/owl") return true end)
+  t.eq({ "db.service", "neighbour.service" }, vim.split(t.sh(system, "ls"), "\n"))
+  t.eq("", t.sh(root, "ls run/systemd/transient home/.config/systemd/user | grep service || true"))
+  local log = t.read(root .. "/log")
+  for _, name in ipairs({ "web", "shell", "api" }) do t.match("sudo%.stop " .. name .. "%.service\n", log) end
+  t.match("sudo%.disable web%.service\n", log)
+  t.match("\n%-%-user stop mine%.service\n", "\n" .. log)
+  t.eq(nil, log:find("neighbour") or log:find("db"))
+end
+
+function T.clearing_a_worktree_stops_what_still_runs_in_it_but_not_in_a_terminal()
+  local root, cloud = machine(), require("avi.cloud")
+  local grace = cloud.stop_timeout
+  cloud.stop_timeout = 300
+  t.defer(function() cloud.stop_timeout = grace end)
+  local tree = root .. "/w/owl"
+  t.sh(root, "mkdir -p w/owl/apps w/owl-2")
+  -- Each child lists itself in the machine's /proc, and is gone from it when it ends.
+  local function child(cwd, tty, on_term)
+    local handle = vim.system({ "/bin/sh", "-c", ([[
+      p=%s/proc/$$; mkdir $p; echo "$$ (a) b) S 1 1 1 %d -1" > $p/stat; trap '%s' TERM
+      ln -s %s $p/cwd; while :; do sleep 0.05; done]]):format(root, tty, on_term or "rm -r $p; exit", cwd) })
+    t.defer(function() handle:kill(9) end)
+    t.wait(function() return vim.uv.fs_readlink(root .. "/proc/" .. handle.pid .. "/cwd") end)
+    return function() return not handle:is_closing() end
+  end
+  local server, stubborn = child(tree .. "/apps", 0), child(tree, 0, ":")
+  local shell, neighbour = child(tree, 34816), child(tree .. "-2", 0)
+  vim.env.AVI_CLOUD = nil
+  t.async(function() cloud.clear(tree) return true end)
+  t.eq({ true, true }, { server(), stubborn() }, "only on a cloud machine")
+  vim.env.AVI_CLOUD = "1"
+  t.async(function() cloud.clear(tree) return true end)
+  t.wait(function() return not server() and not stubborn() end, 3000, "both should have ended")
+  t.eq({ true, true }, { shell(), neighbour() })
 end
 
 return T

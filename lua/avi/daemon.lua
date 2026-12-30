@@ -8,6 +8,7 @@ local config = require("avi.config")
 local devserver = require("avi.devserver")
 local floats = require("avi.floats")
 local git = require("avi.git")
+local ide = require("avi.ide")
 local names = require("avi.names")
 local reviewflow = require("avi.reviewflow")
 local spotlight = require("avi.spotlight")
@@ -28,6 +29,7 @@ local requests = {}    -- session id -> { request id -> full request }
 local replays = {}     -- session id -> input to resend if resuming fails
 local removing = {}    -- workspace id -> true while its archived worktree is being removed
 local floating = {}    -- project id -> its floating terminals that run something; never saved
+local run = vim.fn.getpid() .. "-" .. vim.uv.hrtime() -- transcript cursors mean nothing to another process
 local idle_ticks = 0 -- seconds of running time since a UI last polled
 local save_scheduled, loaded = false, false
 local op_limit = 4000
@@ -321,7 +323,7 @@ local function refresh_git(workspace, with_pr)
         end
       end
       if workspace.archive_when_idle and workspace.managed and settings(workspace).auto_archive_merged then
-        local idle = true
+        local idle = not ide.busy(workspace.dir)
         for _, session in ipairs(sessions_of(workspace.id)) do
           if session.agent == "active" or #session.queue > 0 then idle = false end
         end
@@ -724,10 +726,13 @@ local function new_session(workspace, params)
   local number = (workspace.session_count or 0) + 1
   workspace.session_count = number
   local kind = params.kind or "chat"
+  local provider = params.provider or loaded_settings.provider
+  local configured = provider == loaded_settings.provider -- the model is that agent's, and means nothing to another
   local session = {
     id = workspace.id .. "-s" .. number, workspace = workspace.id, kind = kind,
-    provider = params.provider or loaded_settings.provider,
-    model = params.model or loaded_settings.model or "", effort = params.effort or loaded_settings.effort or "",
+    provider = provider,
+    model = params.model or configured and loaded_settings.model or "",
+    effort = params.effort or configured and loaded_settings.effort or "",
     mode = params.mode or "code",
     permission = params.permission or (state.projects[workspace.project] or {}).permission or loaded_settings.permission,
     name = params.name or (kind == "terminal" and "Terminal" or "New session"), renamed = params.name ~= nil or nil,
@@ -797,7 +802,7 @@ end
 -- Changed state and new transcript operations since the client's cursors.
 function api.poll(params)
   idle_ticks = 0
-  local result = { rev = rev }
+  local result = { rev = rev, run = run }
   if params.rev ~= rev then
     result.terminals = next(floating) and floating or nil
     result.state = state
@@ -1296,9 +1301,27 @@ local function has_conversation(workspace)
   return false
 end
 
-local function teardown(workspace, force)
-  if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not force and git.is_dirty(workspace.dir) then
-    error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
+-- `params` are those of api.archive: `force` discards uncommitted changes, `abandon_ide`
+-- leaves an IDE behind that does not answer.
+local function teardown(workspace, params)
+  local function refuse_changes()
+    if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not params.force and git.is_dirty(workspace.dir) then
+      error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
+    end
+  end
+  refuse_changes()
+  -- While the directory exists, as the address comes from its real path. The UI has
+  -- asked about unsaved files by now; what turned up since then is not dropped.
+  -- Without a worktree of its own, the IDE there is the main checkout's.
+  local address = workspace.managed and workspace.dir and ide.address(workspace.dir)
+  if address and vim.uv.fs_stat(address) then
+    local gone, stays = ide.stop(address, {})
+    if stays == "shown" then fail("The workspace's IDE is on another screen.") end
+    if stays == "unsaved" then fail("The workspace's IDE has unsaved files.") end
+    if not gone and not params.abandon_ide then
+      fail(stays and "The workspace's IDE is not answering." or "The workspace's IDE is still stopping.")
+    end
+    refuse_changes() -- it can write files as it quits
   end
   local spotlighted = workspace.repository and state.spotlights and state.spotlights[workspace.repository]
   if spotlighted and spotlighted.workspace == workspace.id then
@@ -1328,6 +1351,7 @@ local function teardown(workspace, force)
     util.async(function()
       -- Give the agent and dev server a moment to let go of the directory.
       util.sleep(300)
+      cloud.clear(directory)
       local ok, removed, why = pcall(worktree.remove, repository, directory, { force = true, branch = branch })
       removing[workspace.id] = nil
       if not ok then removed, why = false, removed end
@@ -1352,7 +1376,7 @@ function api.archive(params)
   if workspace.archived_at then return true end
   if workspace.status == "preparing" then fail("The workspace is still being prepared.") end
   local keep = has_conversation(workspace)
-  teardown(workspace, params.force)
+  teardown(workspace, params)
   if keep then
     workspace.archived_at = os.time()
     reviewflow.archived(workspace)
@@ -1430,7 +1454,7 @@ end
 function api.delete(params)
   local workspace = get_workspace(params.workspace)
   if workspace.status == "preparing" then fail("The workspace is still being prepared.") end
-  if not workspace.archived_at then teardown(workspace, params.force) end
+  if not workspace.archived_at then teardown(workspace, params) end
   delete_workspace(workspace)
   touch()
   return true

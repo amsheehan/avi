@@ -121,6 +121,21 @@ function T.worktree_starts_from_fetched_base_and_copies_env()
   t.match("already exists", err)
 end
 
+function T.worktree_remove_deletes_a_branch_that_origin_has_although_local_main_is_behind()
+  local origin = t.repo()
+  local clone = t.tmp() .. "/clone"
+  t.sh(origin, "git clone -q . " .. clone)
+  t.sh(origin, "git commit -q --allow-empty -m later")
+  local tree = assert(worktree.create({ repository = clone, slug = "robin" }))
+  t.ok(worktree.remove(clone, tree.path, { branch = tree.branch }))
+  t.eq("", t.sh(clone, "git branch --list 'avi/*'"))
+  -- The same, but with a commit that only this branch has.
+  local work = assert(worktree.create({ repository = clone, slug = "owl" }))
+  t.sh(work.path, "git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m work")
+  t.ok(worktree.remove(clone, work.path, { branch = work.branch }))
+  t.match("avi/owl", t.sh(clone, "git branch --list 'avi/*'"), "unpushed work is kept")
+end
+
 function T.worktree_remove_keeps_dirty_work_and_unmerged_branches()
   local repo = t.repo()
   local tree = assert(worktree.create({ repository = repo, slug = "crow" }))

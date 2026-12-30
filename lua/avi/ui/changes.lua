@@ -4,6 +4,7 @@
 local client = require("avi.client")
 local git = require("avi.git")
 local picker = require("avi.ui.picker")
+local remote = require("avi.remote")
 local sidebyside = require("avi.ui.sidebyside")
 local unified = require("avi.ui.unified")
 local M = {}
@@ -35,6 +36,12 @@ end
 
 local function is_open(view)
   return view.tree_window and vim.api.nvim_win_is_valid(view.tree_window) and vim.api.nvim_win_is_valid(view.diff_window)
+end
+
+-- Run something that asks Git. On a cloud machine that takes a while, so there
+-- it runs beside everything else.
+local function with_git(view, fn)
+  if workspace_of(view).cloud then remote.background(fn) else fn() end
 end
 
 -- Rows of a file tree: { depth, name } for a directory, { depth, file } for a
@@ -81,7 +88,7 @@ local function header(workspace, view)
   local sync = {}
   if summary.ahead then sync[1] = "↑" .. summary.ahead .. " ↓" .. (summary.behind or 0) end
   if summary.pushed and (summary.unpushed or 0) > 0 then sync[#sync + 1] = summary.unpushed .. " unpushed" end
-  if not summary.pushed and git.has_remote(workspace.dir) then sync[#sync + 1] = "not pushed" end
+  if not summary.pushed and view.has_remote then sync[#sync + 1] = "not pushed" end
   if #sync > 0 then lines[#lines + 1] = { table.concat(sync, "  ·  "), "AviDim" } end
   local pr = workspace.pr
   if pr then
@@ -161,19 +168,12 @@ local function draw_tree(view, workspace, rows)
   end
 end
 
--- Put the selected file's diff in the right pane, at its top unless it is the
--- file already there.
-local function draw_diff(view)
-  local file = view.files[view.index]
+-- Put a file's diff in the right pane, at its top unless it is the file
+-- already there or the one that was there when the float was closed.
+local function show_diff(view, file, diff)
   local window, buffer = view.diff_window, view.diff_buffer
   local kept = file and view.shown == file.path and vim.api.nvim_win_call(window, vim.fn.winsaveview)
   view.shown = file and file.path
-  local diff = {}
-  if file then
-    view.diffs[file.path] = view.diffs[file.path]
-      or vim.split(git.diff(workspace_of(view).dir, view.base_ref, file.path, file.from), "\n", { trimempty = true })
-    diff = view.diffs[file.path]
-  end
   vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
   unified.clear(buffer, window)
   local parsed = sidebyside.parse(diff)
@@ -198,7 +198,41 @@ local function draw_diff(view)
     vim.list_extend(title, { { " +" .. file.added, "AviAdd" }, { " −" .. file.deleted .. " ", "AviDel" } })
   end
   vim.api.nvim_win_set_config(window, { title = title })
+  if view.position and view.position.path == view.shown then kept = view.position.view end
+  view.position = nil
   vim.api.nvim_win_call(window, function() vim.fn.winrestview(kept or { lnum = 1, col = 0, topline = 1, leftcol = 0 }) end)
+end
+
+-- Say something in a pane instead of what belongs there.
+local function show_note(view, pane, text)
+  local buffer = view[pane .. "_buffer"]
+  vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
+  if pane == "diff" then unified.clear(buffer, view.diff_window) end
+  set_lines(buffer, { text and "  " .. text or "" })
+end
+
+local function draw_diff(view)
+  local file = view.files[view.index]
+  if not file then return show_diff(view, nil, {}) end
+  local diffs, workspace = view.diffs, workspace_of(view)
+  local function read()
+    diffs[file.path] = vim.split(git.diff(workspace.dir, view.base_ref, file.path, file.from), "\n", { trimempty = true })
+  end
+  if not workspace.cloud and not diffs[file.path] then read() end
+  if diffs[file.path] then return show_diff(view, file, diffs[file.path]) end
+  local function wanted() return is_open(view) and view.diffs == diffs and view.files[view.index] == file end
+  if view.shown ~= file.path then
+    view.shown, view.rows = nil, {} -- what is on screen is another file's
+    vim.defer_fn(function() if wanted() and not diffs[file.path] then show_note(view, "diff", "Loading…") end end, 100)
+  end
+  remote.background(function()
+    local ok, why = pcall(read)
+    vim.schedule(function()
+      if not wanted() then return end
+      if ok then show_diff(view, file, diffs[file.path]) else show_note(view, "diff", "The diff could not be read. r tries again.") end
+    end)
+    if not ok then error(why, 0) end
+  end)
 end
 
 local function select_file(view, index)
@@ -208,15 +242,10 @@ local function select_file(view, index)
   draw_diff(view)
 end
 
--- Read the changes again and redraw both panes, keeping the selected file.
-function M.render(view)
-  local workspace = workspace_of(view)
-  if not workspace or not is_open(view) then return end
-  local selected = view.files and view.files[view.index]
-  view.base_ref = view.scope == "branch" and workspace.base_ref or nil
-  view.seen = vim.deepcopy(seen(workspace))
+local function draw(view, workspace, files)
+  local selected = view.files[view.index]
   view.diffs = {}
-  local rows = tree_rows(git.changes(workspace.dir, view.base_ref))
+  local rows = tree_rows(files)
   view.files = {}
   for _, row in ipairs(rows) do view.files[#view.files + 1] = row.file end
   view.index = math.max(1, math.min(view.index or 1, #view.files))
@@ -225,6 +254,35 @@ function M.render(view)
   end
   draw_tree(view, workspace, rows)
   if #view.files > 0 then select_file(view, view.index) else draw_diff(view) end
+end
+
+-- Read the changes again and redraw both panes, keeping the selected file.
+function M.render(view)
+  local workspace = workspace_of(view)
+  if not workspace or not is_open(view) then return end
+  view.base_ref = view.scope == "branch" and workspace.base_ref or nil
+  view.seen = vim.deepcopy(seen(workspace))
+  local function read()
+    local files = git.changes(workspace.dir, view.base_ref)
+    view.has_remote = not (workspace.git or {}).pushed and git.has_remote(workspace.dir)
+    return files
+  end
+  if not workspace.cloud then return draw(view, workspace, read()) end
+  if #view.files == 0 then
+    show_note(view, "tree", "Loading…")
+    show_note(view, "diff")
+  end
+  view.reading = (view.reading or 0) + 1
+  local reading = view.reading
+  remote.background(function()
+    local ok, files = pcall(read)
+    vim.schedule(function()
+      if view.reading ~= reading or not is_open(view) or not workspace_of(view) then return end
+      if ok then return draw(view, workspace_of(view), files) end
+      if #view.files == 0 then show_note(view, "tree", "The changes could not be read. r tries again.") end
+    end)
+    if not ok then error(files, 0) end
+  end)
 end
 
 -- The selected file and the line of its new version at a row of the diff.
@@ -236,7 +294,7 @@ function M.locate(view, row)
 end
 
 -- Where a pane goes: the tree takes about a quarter of the float.
-local function layout()
+function M.layout()
   local width, height = math.max(20, vim.o.columns - 8), math.max(3, vim.o.lines - 6)
   local tree = math.min(44, math.max(math.min(26, math.floor(width / 2)), math.floor(width * 0.27)))
   local base = { relative = "editor", row = 1, height = height }
@@ -261,8 +319,7 @@ local function close(view)
 end
 
 local function refresh(view)
-  client.call("refresh", { workspace = view.workspace })
-  M.render(view)
+  client.later("refresh", { workspace = view.workspace }, function() M.render(view) end)
 end
 
 -- A commit or a push would run hooks that can come from the checkout.
@@ -282,7 +339,7 @@ local function ask_agent(workspace, prompt)
   for _, view in pairs(views) do close(view) end
 end
 
--- Open the selected file in the editor: at the diff line under the cursor, or
+-- Open the selected file in the IDE: at the diff line under the cursor, or
 -- from the tree at the first change.
 local function edit(view)
   local row = 1
@@ -301,41 +358,51 @@ local function edit(view)
   local full = workspace_of(view).dir .. "/" .. path
   if not workspace_of(view).cloud and not vim.uv.fs_stat(full) then return vim.notify(path .. " no longer exists.") end
   close(view)
-  actions.edit(full, line)
+  actions.edit(full, line, workspace_of(view).dir)
 end
 
 local function commit(view)
   local workspace = workspace_of(view)
   if someone_elses(workspace) then return end
-  if not git.is_dirty(workspace.dir) then return vim.notify("Nothing to commit.") end
-  picker.open({
-    title = "Commit", filter = false,
-    items = { "Write a message and commit everything", "Ask the agent to commit" },
-    on_choice = function(choice)
-      if choice:match("^Ask") then return ask_agent(workspace, M.prompts.commit) end
-      picker.input({ prompt = "Commit message: ", default = "Update files from avi" }, function(message)
-        if vim.trim(message) == "" then return end
-        local ok, err = git.commit_all(workspace.dir, message)
-        if not ok then vim.notify(err, vim.log.levels.ERROR) end
-        refresh(view)
-      end)
-    end,
-  })
+  with_git(view, function()
+    if not git.is_dirty(workspace.dir) then return vim.notify("Nothing to commit.") end
+    if not is_open(view) then return end
+    picker.open({
+      title = "Commit", filter = false,
+      items = { "Write a message and commit everything", "Ask the agent to commit" },
+      on_choice = function(choice)
+        if choice:match("^Ask") then return ask_agent(workspace, M.prompts.commit) end
+        picker.input({ prompt = "Commit message: ", default = "Update files from avi" }, function(message)
+          if vim.trim(message) == "" then return end
+          with_git(view, function()
+            local ok, err = git.commit_all(workspace.dir, message)
+            if not ok then vim.notify(err, vim.log.levels.ERROR) end
+            refresh(view)
+          end)
+        end)
+      end,
+    })
+  end)
 end
 
 local function revert(view)
   local path = M.locate(view, 1)
   if not path then return vim.notify("No file is selected.") end
   local workspace = workspace_of(view)
-  local uncommitted
-  for _, file in ipairs(git.changes(workspace.dir)) do
-    if file.path == path then uncommitted = file end
-  end
-  if not uncommitted then return vim.notify(path .. " has no uncommitted changes to discard.") end
-  picker.confirm("Discard uncommitted changes to " .. path .. "?", function()
-    local ok, err = git.revert_file(workspace.dir, path, uncommitted.untracked, uncommitted.from)
-    if not ok then vim.notify(err, vim.log.levels.ERROR) end
-    refresh(view)
+  with_git(view, function()
+    local uncommitted
+    for _, file in ipairs(git.changes(workspace.dir)) do
+      if file.path == path then uncommitted = file end
+    end
+    if not uncommitted then return vim.notify(path .. " has no uncommitted changes to discard.") end
+    if not is_open(view) then return end
+    picker.confirm("Discard uncommitted changes to " .. path .. "?", function()
+      with_git(view, function()
+        local ok, err = git.revert_file(workspace.dir, path, uncommitted.untracked, uncommitted.from)
+        if not ok then vim.notify(err, vim.log.levels.ERROR) end
+        refresh(view)
+      end)
+    end)
   end)
 end
 
@@ -363,7 +430,7 @@ function M.pull_request(workspace_id)
   else
     items[#items + 1] = { "Ask the agent to create a pull request", function() ask_agent(workspace, M.prompts.create_pr) end }
   end
-  items[#items + 1] = { "Check for a pull request now", function() client.call("refresh", { workspace = workspace_id }) end }
+  items[#items + 1] = { "Check for a pull request now", function() client.later("refresh", { workspace = workspace_id }, function() end) end }
   picker.open({
     title = workspace.pr_error and (workspace.pr_error .. ": run `gh auth login`") or "Pull request", items = items, filter = false, format = function(item) return item[1] end,
     on_choice = function(item) item[2]() end,
@@ -380,7 +447,7 @@ local function quote(view)
 end
 
 local function create(workspace_id)
-  local view = { workspace = workspace_id, scope = "branch" }
+  local view = { workspace = workspace_id, scope = "branch", files = {}, file_rows = {}, rows = {}, index = 1 }
   for _, name in ipairs({ "tree", "diff" }) do
     local buffer = vim.api.nvim_create_buf(false, true)
     view[name .. "_buffer"] = buffer
@@ -468,7 +535,7 @@ function M.open(workspace_id)
   view.origin = vim.api.nvim_get_current_win()
   vim.cmd.stopinsert()
   -- Under the pickers and prompts that its keys open.
-  local tree, diff = layout()
+  local tree, diff = M.layout()
   local style = { style = "minimal", border = "rounded", zindex = 40 }
   view.tree_window = vim.api.nvim_open_win(view.tree_buffer, true, vim.tbl_extend("force", tree, style, {
     title = " Changes · " .. (workspace.name or workspace_id) .. " ", footer = " Tab diff · b scope · t split ",
@@ -480,9 +547,6 @@ function M.open(workspace_id)
   vim.wo[view.tree_window].cursorline = true
   vim.wo[view.tree_window].wrap = false
   M.render(view)
-  if view.position and view.position.path == view.shown then
-    vim.api.nvim_win_call(view.diff_window, function() vim.fn.winrestview(view.position.view) end)
-  end
   vim.api.nvim_create_autocmd("WinEnter", {
     group = group,
     callback = vim.schedule_wrap(function()
@@ -497,7 +561,7 @@ function M.open(workspace_id)
   vim.api.nvim_create_autocmd("VimResized", {
     group = group,
     callback = function()
-      local left, right = layout()
+      local left, right = M.layout()
       vim.api.nvim_win_set_config(view.tree_window, left)
       vim.api.nvim_win_set_config(view.diff_window, right)
       M.render(view)

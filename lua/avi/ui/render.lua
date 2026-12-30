@@ -3,7 +3,7 @@ local agents = require("avi.agents")
 local M = {}
 
 M.highlights = {
-  AviUserBar = "Identifier", AviUserLine = "CursorLine", AviDim = "Comment", AviTool = "Function",
+  AviUserBar = "AviUser", AviUserLine = "CursorLine", AviDim = "Comment", AviTool = "Function",
   AviError = "DiagnosticError", AviWarn = "DiagnosticWarn", AviOk = "DiagnosticOk", AviAdd = "Added",
   AviDel = "Removed", AviTitle = "Title", AviAccent = "Special", AviInfo = "DiagnosticInfo",
   AviPlan = "Statement", AviUnread = "DiagnosticError", AviOpen = "AviAccent",
@@ -18,11 +18,10 @@ function M.setup_highlights()
   vim.api.nvim_set_hl(0, "AviBold", { bold = true, default = true })
   vim.api.nvim_set_hl(0, "AviNoCursor", { blend = 100, nocombine = true, default = true })
   -- Your own messages: bold, on a band of background, so they stand apart from the agent's.
-  local identifier = vim.api.nvim_get_hl(0, { name = "Identifier", link = false })
-  vim.api.nvim_set_hl(0, "AviUser", { fg = identifier.fg, bold = true, default = true })
+  vim.api.nvim_set_hl(0, "AviUser", { fg = "#a6d5ff", bold = true, default = true })
+  vim.api.nvim_set_hl(0, "AviPin", { fg = "#ff79c6", bold = true, default = true })
   local ok = vim.api.nvim_get_hl(0, { name = "DiagnosticOk", link = false })
   vim.api.nvim_set_hl(0, "AviAnswer", { fg = ok.fg, bold = true, default = true })
-  vim.api.nvim_set_hl(0, "AviPin", { fg = "#ff79c6", bold = true, default = true })
   -- Floating terminals 1 to 6. No red: that means a failure.
   for number, colour in ipairs({ "#3d9be9", "#2fae7a", "#c678dd", "#e08a2e", "#1fb5c4", "#a3a635" }) do
     vim.api.nvim_set_hl(0, "AviTerminal" .. number, { fg = colour, default = true })
@@ -119,6 +118,16 @@ end
 
 local function push_mark(out, col_start, col_end, group)
   out.marks[#out.marks + 1] = { line = #out.lines - 1, col_start = col_start, col_end = col_end, group = group }
+end
+
+-- What the user wrote, and the names of the files that went with it.
+local function push_prompt(out, text, labels)
+  for _, line in ipairs(vim.split(text or "", "\n", { plain = true })) do
+    push(out, "┃ " .. line, "AviUser", "AviUserLine")
+    push_mark(out, 0, 3, "AviUserBar")
+  end
+  for _, label in ipairs(labels or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
+  push(out, "")
 end
 
 -- A bar of `cells`, as its filled and empty parts. Anything above nothing
@@ -292,12 +301,7 @@ function M.item(item, context)
     for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
     push(out, "")
   elseif kind == "user" then
-    for _, line in ipairs(split(item.text)) do
-      push(out, "┃ " .. line, "AviUser", "AviUserLine")
-      push_mark(out, 0, 3, "AviUserBar")
-    end
-    for _, label in ipairs(item.attachments or {}) do push(out, "┃ ⌁ " .. label, "AviDim", "AviUserLine") end
-    push(out, "")
+    push_prompt(out, item.text, item.attachments)
   elseif kind == "assistant" then
     if vim.trim(item.text or "") == "" then return out end
     for _, line in ipairs(split(vim.trim(item.text))) do push(out, line) end
@@ -367,6 +371,8 @@ function M.footer(context)
     end
     active = agent.status == "running"
   end
+  -- On their way to a cloud machine, which adds them to the transcript.
+  for _, message in ipairs(not agent and session.sending or {}) do push_prompt(out, message.text, message.labels) end
   local todos = context.todos
   if todos and active then
     local completed = 0
