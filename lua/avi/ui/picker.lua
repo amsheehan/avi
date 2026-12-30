@@ -104,15 +104,15 @@ function M.open(options)
   end
 
   local done = false
-  local function finish(handler, item)
+  local function finish(handler, item, left)
     if done then return end
     done = true
-    vim.cmd.stopinsert()
+    if not left then vim.cmd.stopinsert() end
     close(windows)
-    if vim.api.nvim_win_is_valid(origin) then vim.api.nvim_set_current_win(origin) end
+    if not left and vim.api.nvim_win_is_valid(origin) then vim.api.nvim_set_current_win(origin) end
     if handler and item ~= nil then
       vim.schedule(function() handler(item) end)
-    elseif not handler and options.on_cancel then
+    elseif not handler and not left and options.on_cancel then
       vim.schedule(options.on_cancel)
     end
   end
@@ -121,6 +121,7 @@ function M.open(options)
   end
   local function choose() local item = current() if item ~= nil then act(options.on_choice, item) end end
   local function cancel() finish(nil) end
+  local function leave() vim.schedule(function() finish(nil, nil, true) end) end
   local function move(delta)
     local line = vim.api.nvim_win_get_cursor(list_window)[1] + delta
     line = math.max(1, math.min(line, vim.api.nvim_buf_line_count(list)))
@@ -175,7 +176,7 @@ function M.open(options)
     map({ "i", "n" }, "<Up>", function() move(-1) end)
     map("n", "j", function() move(1) end)
     map("n", "k", function() move(-1) end)
-    vim.api.nvim_create_autocmd("WinLeave", { buffer = prompt, once = true, callback = function() vim.schedule(cancel) end })
+    vim.api.nvim_create_autocmd("WinLeave", { buffer = prompt, once = true, callback = leave })
     vim.cmd.startinsert()
   else
     local function map(key, action)
@@ -190,7 +191,9 @@ function M.open(options)
       end
       -- For the other ways to move.
       vim.api.nvim_create_autocmd("CursorMoved", { buffer = list, callback = function()
-        vim.api.nvim_win_set_cursor(list_window, { landing(vim.api.nvim_win_get_cursor(list_window)[1], 1), 0 })
+        local line = vim.api.nvim_win_get_cursor(list_window)[1]
+        local target = landing(line, 1)
+        if target ~= line then vim.api.nvim_win_set_cursor(list_window, { target, 0 }) end
       end })
       vim.api.nvim_create_autocmd("WinLeave", { buffer = list, callback = vim.schedule_wrap(function()
         if done or vim.w.avi_picker then return end -- a question on top of it leaves it open
@@ -204,7 +207,7 @@ function M.open(options)
           finish(options.on_choice, items[index])
         end)
       end
-      vim.api.nvim_create_autocmd("WinLeave", { buffer = list, once = true, callback = function() vim.schedule(cancel) end })
+      vim.api.nvim_create_autocmd("WinLeave", { buffer = list, once = true, callback = leave })
     end
   end
   for key, action in pairs(options.keys or {}) do
