@@ -59,7 +59,8 @@ function M.reviewer_prompt(options)
       .. listed(previous.findings)
   end
   parts[#parts + 1] = "End your reply with exactly one fenced block of JSON in this shape, which is how your findings "
-    .. "are read:\n\n" .. FORMAT
+    .. "are read:\n\n" .. FORMAT .. "\n\nThe summary says what you found, in a sentence or two, and gives no verdict: "
+    .. "do not write that you approve or request changes. That decision belongs to the person who asked for this review."
   return table.concat(parts, "\n\n")
 end
 

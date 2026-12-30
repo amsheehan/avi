@@ -242,4 +242,11 @@ function T.choosing_findings_maps_labels_back_to_ids()
   t.eq({}, review().chosen("", result))
 end
 
+function T.the_reviewer_is_told_to_leave_the_verdict_to_the_user()
+  local prompt = review().reviewer_prompt({ pr = pr, round = 1 })
+  t.match("no verdict", prompt)
+  t.match("approve", prompt)
+  t.match("request changes", prompt)
+end
+
 return T
