@@ -945,6 +945,17 @@ function M.cloud()
     vim.keymap.set("t", key, function() vim.fn.chansend(job, byte) end, { buffer = buffer })
   end
   vim.keymap.set("n", "q", "<Cmd>bdelete!<CR>", { buffer = buffer })
+  -- avi on the machine asks for a browser's window by writing to its terminal.
+  vim.api.nvim_create_autocmd("TermRequest", {
+    buffer = buffer, callback = function(args)
+      local sequence = type(args.data) == "table" and args.data.sequence or vim.v.termrequest -- the latter in Neovim 0.10
+      local name, url = browser.parse_request(sequence or "")
+      if not name then return end
+      util.exec(browser.cloud_window_command(directory, name, url ~= "" and url or nil), {}, vim.schedule_wrap(function(result)
+        if not result.ok then vim.notify("Could not open a Ghostty window: " .. vim.trim(result.stderr)) end
+      end))
+    end,
+  })
   vim.cmd.startinsert()
 end
 

@@ -125,6 +125,27 @@ function T.the_request_is_one_escape_sequence()
   t.eq("\27]7770;avi-browser;avi-finch;\27\\", browser.request("avi-finch"))
 end
 
+function T.only_a_whole_valid_request_is_parsed()
+  t.eq({ "avi-finch", "http://localhost:3000" }, { browser.parse_request("\27]7770;avi-browser;avi-finch;http://localhost:3000") })
+  t.eq({ "avi-finch", "" }, { browser.parse_request(browser.request("avi-finch")) })
+  for _, bad in ipairs({
+    "\27]52;c;aGk=", "\27]7770;avi-browser;avi-finch", "\27]7770;avi-browser;avi-a b;",
+    "\27]7770;avi-browser;avi-finch;file:///etc/passwd", "\27]7770;avi-browser;avi-finch;http://a;extra",
+    "\27]7770;other;avi-finch;", "x\27]7770;avi-browser;avi-finch;",
+  }) do
+    t.eq(nil, (browser.parse_request(bad)), vim.inspect(bad))
+  end
+end
+
+function T.the_cloud_window_runs_avi_cloud_browser_in_the_projects_directory()
+  setup()
+  t.eq({ vim.env.AVI_OPEN, "-na", "Ghostty", "--args", "--working-directory=/tmp/my app", "-e",
+    vim.env.AVI_ROOT .. "/avi", "cloud", "browser", "avi-finch", "http://localhost:3000" },
+    browser.cloud_window_command("/tmp/my app", "avi-finch", "http://localhost:3000"))
+  local bare = browser.cloud_window_command("/tmp/app", "avi-finch")
+  t.eq("avi-finch", bare[#bare])
+end
+
 function T.forget_does_nothing_without_a_profile()
   local dir = setup()
   browser.forget("avi-finch")

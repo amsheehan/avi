@@ -2322,4 +2322,25 @@ function T.on_a_cloud_machine_O_asks_the_users_computer_for_the_window()
   t.eq("kittybrowser is not installed on this machine.", messages[3])
 end
 
+function T.a_request_from_the_cloud_tab_opens_the_window()
+  setup()
+  local root, dir = vim.env.AVI_ROOT, t.tmp()
+  vim.env.AVI_OPEN, vim.env.FAKE_KB_DIR = root .. "/tests/bin/open", dir
+  -- Stands in for avi on the machine: it asks for one window properly, and for one with a bad name.
+  local fake = t.tmp()
+  t.write(fake .. "/avi", "#!/bin/sh\nprintf '\\033]7770;avi-browser;avi-a b;\\033\\\\'\n"
+    .. "printf '\\033]7770;avi-browser;avi-finch;http://localhost:4000\\033\\\\'\nsleep 1\n")
+  t.sh(fake, "chmod +x avi")
+  vim.env.AVI_ROOT = fake
+  t.defer(function() vim.env.AVI_ROOT = root end)
+  avi.cloud()
+  vim.env.AVI_ROOT = root
+  local log = t.wait(function() return t.read(dir .. "/open.log") end, 3000, "no window was asked for")
+  vim.wait(300)
+  t.eq("-na Ghostty --args --working-directory=" .. vim.env.AVI_WORKSPACE .. " -e " .. root
+    .. "/avi cloud browser avi-finch http://localhost:4000\n", t.read(dir .. "/open.log"))
+  t.ok(log)
+  t.wait(function() return #vim.api.nvim_list_tabpages() == 1 end, 3000, "the tab closes with it")
+end
+
 return T

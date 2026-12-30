@@ -48,6 +48,23 @@ function M.request(name, url)
   return "\27]7770;avi-browser;" .. name .. ";" .. (url or "") .. "\27\\"
 end
 
+-- The name and web address in a request, or nil for anything else. The
+-- terminal may have taken the terminator off.
+function M.parse_request(sequence)
+  local body = sequence:gsub("\27\\$", ""):gsub("\7$", "")
+  local name, url = body:match("^\27%]7770;avi%-browser;([^;]*);([^;]*)$")
+  if name and M.valid(name, url) then return name, url end
+end
+
+-- Opens a Ghostty window on this computer that shows a cloud machine's
+-- browser. `avi cloud` finds the machine from the directory it runs in.
+function M.cloud_window_command(directory, name, url)
+  local command = { vim.env.AVI_OPEN or "open", "-na", "Ghostty", "--args", "--working-directory=" .. directory, "-e",
+    vim.env.AVI_ROOT .. "/avi", "cloud", "browser", name }
+  command[#command + 1] = url
+  return command
+end
+
 -- Returns true, or false and what to tell the user.
 function M.open(name, url)
   if not M.available() then
