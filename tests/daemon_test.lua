@@ -846,6 +846,126 @@ function T.archiving_or_deleting_a_workspace_leaves_the_projects_terminals_alone
   end
 end
 
+-- An IDE for a workspace, stopped when the test ends. Shown on a screen only when
+-- there is something to edit in it.
+local function start_ide(directory, text)
+  local helpers = require("ide_helpers")
+  helpers.isolate()
+  local address = helpers.start(directory)
+  if not text then return address end
+  helpers.attach(address)
+  local server = helpers.server(address)
+  server.lua("vim.cmd.edit('README.md'); vim.api.nvim_buf_set_lines(0, 0, -1, false, { ... })", text)
+  return address, server
+end
+
+function T.archiving_stops_the_workspaces_ide()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local ide = require("avi.ide")
+  for _, method in ipairs({ "archive", "delete" }) do
+    local started = call("start", { directory = t.repo(), text = "hello" })
+    idle(started.session)
+    local ws = workspace(started.workspace)
+    local address = start_ide(ws.dir)
+    t.ok(ide.running(address))
+    call(method, { workspace = ws.id })
+    t.eq(false, ide.running(address), method)
+    t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 5000, "worktree should be removed")
+  end
+end
+
+-- That is the main checkout's, which others may be using.
+function T.archiving_a_workspace_without_a_worktree_leaves_the_ide_alone()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local repo = t.repo()
+  local address, server = start_ide(repo, "changed")
+  for _, hidden in ipairs({ false, true }) do
+    if hidden then server.lua("vim.api.nvim_list_uis = function() return {} end") end
+    for _, method in ipairs({ "archive", "delete" }) do
+      local started = call("start", { directory = repo, text = "hello", worktree = false })
+      idle(started.session)
+      t.eq(repo, workspace(started.workspace).dir)
+      call(method, { workspace = started.workspace })
+    end
+  end
+  server.lua("vim.cmd('edit!')") -- one with nothing unsaved would be stopped
+  local started = call("start", { directory = repo, text = "hello", worktree = false })
+  idle(started.session)
+  call("archive", { workspace = started.workspace })
+  t.eq(true, require("avi.ide").running(address))
+end
+
+-- A configuration can write files as its Neovim quits.
+function T.what_the_ide_writes_as_it_stops_counts_as_uncommitted()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local address, server = start_ide(ws.dir, "changed")
+  server.lua([[
+    vim.cmd("edit!")
+    vim.api.nvim_list_uis = function() return {} end
+    vim.api.nvim_create_autocmd("VimLeavePre", { command = "call writefile(['notes'], 'notes.txt')" })
+  ]])
+  local refused = daemon.call("archive", { workspace = ws.id })
+  t.eq(false, require("avi.ide").running(address))
+  t.eq(true, refused.dirty)
+  t.eq(nil, ws.archived_at)
+  t.eq("notes\n", t.read(ws.dir .. "/notes.txt"))
+end
+
+-- Its worktree must not go while it still runs there.
+function T.a_workspace_whose_ide_is_slow_to_stop_is_not_archived_yet()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local _, server = start_ide(ws.dir, "changed")
+  local pid = server.lua([[
+    vim.cmd("edit!")
+    vim.api.nvim_list_uis = function() return {} end
+    vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
+      vim.uv.sleep(6000)
+      vim.fn.writefile({ "notes" }, "notes.txt")
+    end })
+    return vim.fn.getpid()
+  ]])
+  local function archive(force) return daemon.call("archive", { workspace = ws.id, force = force }) end
+  t.eq("The workspace's IDE is still stopping.", archive(true).error)
+  t.eq(nil, ws.archived_at)
+  t.wait(function() return vim.uv.kill(pid, 0) ~= 0 end, 8000, "the IDE never stopped")
+  t.eq("notes\n", t.read(ws.dir .. "/notes.txt"))
+  t.eq(true, archive().dirty)
+  t.eq(true, archive(true).result)
+  t.ok(ws.archived_at)
+end
+
+-- avi's screen asks about them first; whatever comes past it loses nothing.
+function T.a_workspace_with_unsaved_ide_files_is_not_archived_even_when_forced()
+  if vim.fn.executable("tmux") ~= 1 then return end
+  setup()
+  local started = call("start", { directory = t.repo(), text = "hello" })
+  idle(started.session)
+  local ws = workspace(started.workspace)
+  local _, server = start_ide(ws.dir, "changed")
+  local function refusal() return daemon.call("archive", { workspace = ws.id, force = true }).error end
+  t.eq("The workspace's IDE is on another screen.", refusal())
+  server.lua("vim.api.nvim_list_uis = function() return {} end")
+  t.eq("The workspace's IDE has unsaved files.", refusal())
+  local pid = server.lua("return vim.fn.getpid()")
+  vim.uv.kill(pid, "sigstop")
+  local why = refusal()
+  vim.uv.kill(pid, "sigcont")
+  t.eq("The workspace's IDE is not answering.", why)
+  t.eq(nil, ws.archived_at)
+  t.ok(vim.uv.fs_stat(ws.dir))
+  t.eq("changed", server.lua("return vim.fn.getline(1)"))
+end
+
 -- Regression tests from review ---------------------------------------------------
 
 function T.text_mentioning_the_title_tag_is_not_lost()
@@ -978,6 +1098,40 @@ function T.a_merge_archives_only_once_the_agent_is_idle()
   t.ok(vim.uv.fs_stat(ws.dir), "the worktree must stay while the agent uses it")
   call("interrupt", { session = started.session })
   t.wait(function() return ws.archived_at ~= nil end, 5000, "an idle merged workspace is archived")
+end
+
+function T.a_merged_workspace_with_unsaved_ide_files_is_not_archived_automatically()
+  local ide = require("avi.ide")
+  local original = ide.busy
+  t.defer(function() ide.busy = original end)
+  local asked, unsaved = nil, true
+  ide.busy = function(directory)
+    asked = directory
+    return unsaved
+  end
+  setup()
+  local merged, open = fake_gh()
+  local repo = t.repo()
+  local started = call("start", { directory = repo, text = "hello" })
+  local ws = workspace(started.workspace)
+  idle(started.session)
+  -- Its branch gets another name after the first turn.
+  t.wait(function() return ws.branch:find("friendly") end, 3000)
+  t.sh(repo, "git update-ref refs/remotes/origin/" .. ws.branch .. " " .. ws.branch)
+  t.write(open, "1")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr and ws.pr.state == "open" end, 5000, "the open pull request should be noticed")
+  t.write(merged, "1")
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.pr.state == "merged" and asked end, 5000, "the IDE was not asked")
+  t.eq(ws.dir, asked)
+  vim.wait(300)
+  t.eq(nil, ws.archived_at)
+  t.ok(vim.uv.fs_stat(ws.dir))
+  unsaved = false
+  call("refresh", { workspace = ws.id })
+  t.wait(function() return ws.archived_at ~= nil end, 5000, "with nothing unsaved it is archived")
+  t.wait(function() return not vim.uv.fs_stat(ws.dir) end, 5000, "worktree should be removed")
 end
 
 function T.a_github_sign_in_problem_keeps_the_known_pull_request_until_it_is_solved()

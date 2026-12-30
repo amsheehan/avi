@@ -238,6 +238,45 @@ function T.changes_files_and_search_are_the_machines()
   t.eq(nil, found)
 end
 
+-- An IDE runs on this computer, where the files are not.
+function T.a_cloud_workspace_has_no_ide()
+  local repo = setup()
+  local ide = require("avi.ide")
+  local address = ide.address
+  t.defer(function() ide.address = address end)
+  ide.address = function(directory) error("asked for the IDE of " .. directory) end
+  local id = start_cloud_chat("ECHO hi")
+  done(id)
+  local workspace = client.state.workspaces[client.state.sessions[id].workspace]
+  local shown = messages_shown()
+  local function refused(where)
+    local before = shown()
+    avi.ide()
+    t.match("^This workspace is on a cloud machine;", vim.trim(shown():sub(#before + 1)), where)
+  end
+  vim.cmd.stopinsert()
+  refused("from the conversation")
+  to_row(function(row) return row.workspace == workspace.id end)
+  refused("from the sidebar")
+  -- A file found with Ctrl-F opens in the main window.
+  local pane = avi.explore("files")
+  t.wait(function() return text_of(pane.list):find("src/app.lua", 1, true) end)
+  vim.api.nvim_buf_set_lines(pane.prompt, 0, -1, false, { "app.lua" })
+  vim.api.nvim_exec_autocmds("TextChanged", { buffer = pane.prompt })
+  vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+  t.wait(function() return vim.api.nvim_buf_get_name(0) == workspace.dir .. "/src/app.lua" end)
+  t.wait(function() return text_of(0):find("local a = 1", 1, true) end)
+  -- Archiving asks no IDE, here or there.
+  to_row(function(row) return row.workspace == workspace.id end)
+  avi._archive()
+  vim.api.nvim_feedkeys("y", "x", false)
+  t.wait(function()
+    local now = client.state.workspaces[workspace.id]
+    return not now or now.archived_at
+  end, 10000, "it was not archived: " .. shown())
+  t.ok(vim.uv.fs_stat(repo))
+end
+
 function T.changes_files_and_terminals_open_before_the_machine_answers()
   local _, _, fake = setup()
   local id = start_cloud_chat("ECHO hi")

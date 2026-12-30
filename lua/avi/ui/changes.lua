@@ -294,7 +294,7 @@ function M.locate(view, row)
 end
 
 -- Where a pane goes: the tree takes about a quarter of the float.
-local function layout()
+function M.layout()
   local width, height = math.max(20, vim.o.columns - 8), math.max(3, vim.o.lines - 6)
   local tree = math.min(44, math.max(math.min(26, math.floor(width / 2)), math.floor(width * 0.27)))
   local base = { relative = "editor", row = 1, height = height }
@@ -329,7 +329,7 @@ local function ask_agent(prompt)
   for _, view in pairs(views) do close(view) end
 end
 
--- Open the selected file in the editor: at the diff line under the cursor, or
+-- Open the selected file in the IDE: at the diff line under the cursor, or
 -- from the tree at the first change.
 local function edit(view)
   local row = 1
@@ -348,7 +348,7 @@ local function edit(view)
   local full = workspace_of(view).dir .. "/" .. path
   if not workspace_of(view).cloud and not vim.uv.fs_stat(full) then return vim.notify(path .. " no longer exists.") end
   close(view)
-  actions.edit(full, line)
+  actions.edit(full, line, workspace_of(view).dir)
 end
 
 local function commit(view)
@@ -522,7 +522,7 @@ function M.open(workspace_id)
   view.origin = vim.api.nvim_get_current_win()
   vim.cmd.stopinsert()
   -- Under the pickers and prompts that its keys open.
-  local tree, diff = layout()
+  local tree, diff = M.layout()
   local style = { style = "minimal", border = "rounded", zindex = 40 }
   view.tree_window = vim.api.nvim_open_win(view.tree_buffer, true, vim.tbl_extend("force", tree, style, {
     title = " Changes · " .. (workspace.name or workspace_id) .. " ", footer = " Tab diff · b scope · t split ",
@@ -548,7 +548,7 @@ function M.open(workspace_id)
   vim.api.nvim_create_autocmd("VimResized", {
     group = group,
     callback = function()
-      local left, right = layout()
+      local left, right = M.layout()
       vim.api.nvim_win_set_config(view.tree_window, left)
       vim.api.nvim_win_set_config(view.diff_window, right)
       M.render(view)

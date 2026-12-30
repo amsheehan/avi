@@ -5,6 +5,7 @@ local M = {}
 
 local empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 local env = { GIT_TERMINAL_PROMPT = "0", GIT_ASKPASS = "echo", SSH_ASKPASS = "echo", GIT_OPTIONAL_LOCKS = "0" }
+M.env = env -- for git commands run elsewhere: they must not ask anything on avi's screen
 
 function M.run(directory, args, options)
   local argv = { "git", "-C", directory }
@@ -329,7 +330,7 @@ end
 
 -- In a folder on a cloud machine, the same function runs over there.
 for name, run in pairs(M) do
-  if name ~= "error" then
+  if type(run) == "function" and name ~= "error" then
     M[name] = function(directory, ...)
       if vim.startswith(directory or "", "cloud://") then return require("avi.remote").git(name, directory, ...) end
       return run(directory, ...)

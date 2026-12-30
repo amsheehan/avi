@@ -32,9 +32,9 @@ fi
 [ "$checksum" = "$(cat "$source_dir/$archive.sha256")" ] || fail "checksum mismatch for $archive"
 
 command -v git >/dev/null 2>&1 || fail 'install Git first'
-command -v nvim >/dev/null 2>&1 || fail 'install Neovim 0.10 or newer first'
-nvim --headless -u NONE -i NONE '+lua if vim.fn.has("nvim-0.10") == 0 then vim.cmd("cquit") end' +qa ||
-  fail 'install Neovim 0.10 or newer first'
+command -v nvim >/dev/null 2>&1 || fail 'install Neovim 0.13 or newer first'
+nvim --headless -u NONE -i NONE '+lua if vim.fn.has("nvim-0.13") == 0 then vim.cmd("cquit") end' +qa ||
+  fail 'install Neovim 0.13 or newer first'
 
 root=${XDG_DATA_HOME:-"$HOME/.local/share"}/avi
 bin=${AVI_BIN_DIR:-"$HOME/.local/bin"}

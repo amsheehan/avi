@@ -4,6 +4,18 @@ function M.state_dir()
   return vim.env.AVI_STATE_DIR or (vim.fn.stdpath("state") .. "/avi")
 end
 
+-- The private directory for avi's sockets. /tmp keeps the paths short enough.
+function M.socket_dir()
+  local uid = vim.uv.os_get_passwd().uid
+  local directory = "/tmp/avi-" .. uid
+  vim.uv.fs_mkdir(directory, 448)
+  local stat = vim.uv.fs_lstat(directory)
+  if not stat or stat.type ~= "directory" or stat.uid ~= uid or bit.band(stat.mode, 63) ~= 0 then
+    return nil, "avi needs a private socket directory at " .. directory
+  end
+  return directory
+end
+
 -- Where the chats that belong to no project run.
 function M.chats_dir()
   return M.mkdir(M.state_dir() .. "/pinned-chats")
@@ -82,7 +94,9 @@ function M.async(fn, ...)
 end
 
 -- Run a command and return { code, stdout, stderr, ok }. With a callback it is
--- asynchronous. Without one it blocks, or yields when called inside M.async.
+-- asynchronous, and returns the process. Without one it blocks, or yields when
+-- called inside M.async.
+-- options.env adds to the environment, or replaces it with options.clear_env.
 function M.exec(argv, options, callback)
   options = options or {}
   local co, is_main = coroutine.running()
@@ -91,7 +105,8 @@ function M.exec(argv, options, callback)
     callback = function(result) step(co, result) end
   end
   local settings = {
-    text = true, cwd = options.cwd, env = options.env, timeout = options.timeout, stdin = options.stdin,
+    text = true, cwd = options.cwd, env = options.env, clear_env = options.clear_env,
+    timeout = options.timeout, stdin = options.stdin,
   }
   local function finish(result)
     result.stdout, result.stderr = result.stdout or "", result.stderr or ""
@@ -109,6 +124,7 @@ function M.exec(argv, options, callback)
     return finish(handle:wait())
   end
   if co then return coroutine.yield() end
+  return ok and handle or nil
 end
 
 -- Pause a coroutine started with M.async.

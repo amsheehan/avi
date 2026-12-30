@@ -8,7 +8,7 @@ and runs Claude Code, Codex or Gemini there, all in the background. You watch,
 steer, review the diff and ship from one keyboard-driven screen, and run as
 many sessions side by side as you like.
 
-Requires Neovim 0.10 or newer, Git, and at least one of `claude`, `codex` or
+Requires Neovim 0.13 or newer, Git, and at least one of `claude`, `codex` or
 `agy` (Google's Antigravity CLI, which runs Gemini).
 tmux is needed only for terminals and Dot, and `gh` for pull request status.
 
@@ -17,7 +17,7 @@ tmux is needed only for terminals and Dot, and `gh` for pull request status.
 Download a version from [GitHub Releases](https://github.com/amsheehan/avi/releases).
 The repository is private, so sign in to the GitHub CLI with an account that
 has access. On macOS, [Homebrew](https://brew.sh) can install the prerequisites
-with `brew install neovim git gh`. On Linux, install Neovim 0.10 or newer,
+with `brew install neovim git gh`. On Linux, install Neovim 0.13 or newer,
 Git, and the GitHub CLI through your package manager or their upstream releases.
 
 ```sh
@@ -53,8 +53,9 @@ From a source checkout run `./avi`. `./avi test` runs the test suite.
 
 avi opens on a welcome screen with single-key shortcuts: `n` new session,
 `N` new project, `p` pick a project to start a session in, `r` recent
-sessions, `f` find a file, `t` find text, `c` edit the configuration file,
-`?` keys and `q` quit. `Ctrl-]` goes to the sidebar from anywhere.
+sessions, `f` find a file, `t` find text, `c` edit the configuration file in
+the [IDE](#ide-mode) of the main checkout, `?` keys and `q` quit. `Ctrl-]` goes
+to the sidebar from anywhere.
 
 ## How it works
 
@@ -349,8 +350,8 @@ tree changes the diff. Going to another pane closes it.
 | `j` / `k` | In the tree: next / previous file. |
 | `]f` / `[f` | Next / previous file, from either side. |
 | `Tab` | Switch between the tree and the diff. |
-| `Enter` | In the tree: go to the diff. On a diff line: open the file there. |
-| `e` | Open the file, from either side. |
+| `Enter` | In the tree: go to the diff. On a diff line: open the file there, in the [IDE](#ide-mode). |
+| `e` | Open the file in the IDE, from either side. |
 | `Ctrl-D` / `Ctrl-U` | Scroll the diff, from either side. |
 | `t` | Switch between unified and side by side. Side by side cuts long lines. |
 | `b` | Switch between all changes since the base and uncommitted changes only. |
@@ -383,12 +384,80 @@ you type a capital letter. Files ignored by Git are left out of both.
 | --- | --- |
 | `Ctrl-N` / `Ctrl-P`, arrows | Move through the results. |
 | `Ctrl-D` / `Ctrl-U` | Scroll the preview. |
-| `Enter` | Open the file, at the matching line, in the main window. |
+| `Enter` | Open the file, at the matching line, in the [IDE](#ide-mode). |
 | `Tab` | Switch between files and text. |
 | `Esc` | Close. |
 
 With no workspace selected the pane looks at the repository itself. Files
-open as normal Neovim buffers, so you can edit alongside the agent.
+open in your own Neovim, the IDE of the workspace or checkout the pane looked
+at, so you can edit alongside the agent. Files of a [cloud
+session](#cloud-sessions-optional) open in avi's main window instead.
+
+## IDE mode
+
+`<Leader>;` switches the whole screen from avi to your own Neovim, and the same
+key there switches back. In avi, Leader is Space; in your Neovim it is the one
+your configuration sets (`\` when it sets none). Leader keys need Normal mode
+on both sides; from the composer's Insert mode use `Ctrl-G ;`.
+
+The IDE opens on the worktree of the workspace you are pointing at: the one
+under the cursor in the sidebar, otherwise the open session's. On a project's
+heading, or with no workspace, it opens on the main checkout. Each directory
+has its own IDE. Both sides stay alive while you look at the other: agents keep
+working, and the IDE keeps its files, windows and unsaved edits. Files an agent
+changed meanwhile are read again when you come back to them. One with unsaved
+edits keeps them, and Neovim's warning about it (W12) is shown; `:e!` reads the
+file from disk instead.
+
+While the IDE is on screen, avi's notifications and sound come for every session,
+also for the one you had open, which stays unread until you are back. The right end
+of the IDE's top row says what needs you, for example `avi  cograph 2 · tabby 1`:
+for each project, how many of its workspaces have `?` (an approval, a question or a
+plan to review), `✗` (failed) or `●` (unread) in avi's sidebar. Chats outside
+projects are counted under their agent, such as `Claude 1`. It follows along as
+that changes, takes no keys, and is gone when nothing is waiting. Its colour is the
+highlight group `AviIdeBadge`.
+
+Quitting the IDE (`:qa`) ends it and returns the screen to avi. Neovim asks or
+refuses as usual when files are unsaved. When the terminal closes, on either
+side, avi's screen stops within a few seconds and so does every IDE with nothing
+unsaved. An IDE with unsaved files keeps running until they are saved, and the
+next switch to its directory returns to it. Agents and dev servers carry on as
+always.
+
+Quitting avi with `q` stops the IDEs you switched to, and archiving or deleting a
+workspace stops its IDE. When files in them are unsaved, avi shows them first, in
+a pane like the Changes pane: the files of each IDE on the left, and on the right
+what saving the selected one would change on disk. Archiving and deleting ask their
+usual question first; the IDE is not touched before you have answered both.
+
+| Key | Action |
+| --- | --- |
+| `s` | Save all and go on. What cannot be saved, such as a buffer without a name, stays in the pane, and avi goes no further. |
+| `x` | Go on without saving: the edits are lost. |
+| `q`, `Esc` | Cancel: nothing is saved, stopped or lost. |
+
+`j` / `k`, `Tab` and `Ctrl-D` / `Ctrl-U` work as in the Changes pane. An IDE that
+does not answer is listed as such, as avi cannot tell what is unsaved in it: `x`
+leaves it running when you quit, but archiving or deleting removes its directory
+all the same. One that another avi is using is left alone when you quit, and its
+workspace cannot be archived or deleted while it is on that screen. An IDE that
+takes more than a few seconds to quit puts the archiving or deleting off: avi says
+so, and you try again once it has ended. A merged pull request does not archive a
+workspace whose IDE has unsaved files. A workspace without a worktree of its own
+uses the main checkout's IDE, which archiving or deleting it leaves alone.
+
+On a machine with no Neovim configuration, where `~/.config/nvim` is missing or
+empty, avi asks the first time whether to set up
+[LazyVim](https://www.lazyvim.org) there. `y` fetches its official starter with
+Git and then opens the IDE, where LazyVim installs its plugins; from then on the
+configuration is yours to change. `n` writes nothing and stays in avi, which
+asks again the next time. A directory that has anything in it is used as it is,
+and avi never writes into it.
+
+The IDE is your own Neovim configuration, with your plugins, keys and colours.
+avi adds only the `<Leader>;` key, the transition and the note about what needs
+you, and writes nothing into a configuration you have. `"animations": false` switches without the transition.
 
 ## The floating terminal
 
@@ -467,8 +536,8 @@ default: until you add your own, avi creates nothing. Put one of these in
   `fly auth login`, and name an organization that you own. Joining someone
   else's organization would put your machines on their bill.
 - **Your own server**: any Linux machine you can reach with `ssh` that has
-  Neovim 0.10, Git, tmux, `gh`, and `codex`, `claude` or `agy`. avi sets no spending
-  limit there. Avoid Neovim 0.11.6, which crashes.
+  Neovim 0.13 or newer, Git, tmux, `gh`, and `codex`, `claude` or `agy`. avi sets
+  no spending limit there.
 
 Then press `C` on a project with a GitHub `origin`. The first time, a floating
 pane asks before creating the machine, has you sign in, and clones the project
@@ -527,8 +596,10 @@ not counted, so set a spend alert in Fly's billing page too.
 **What differs.** `o` brings the dev server's port to your computer before it
 opens the browser. Attached files are copied to the machine. `Ctrl-\` in a cloud
 session opens a terminal over there; what you copy in it lands in your own
-clipboard if your terminal accepts OSC 52, as most do. Spotlight only works for
-sessions on this computer. Commits stay on the machine until they are pushed.
+clipboard if your terminal accepts OSC 52, as most do. Files open in avi's main
+window, where `:w` saves them on the machine. The [IDE](#ide-mode) and Spotlight
+only work for sessions on this computer. Commits stay on the machine until they
+are pushed.
 
 **The icon** comes from [Nerd Fonts](https://www.nerdfonts.com), which Ghostty,
 kitty and WezTerm have built in. If you see an empty box, use a patched font or

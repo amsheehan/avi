@@ -8,6 +8,7 @@ local config = require("avi.config")
 local devserver = require("avi.devserver")
 local floats = require("avi.floats")
 local git = require("avi.git")
+local ide = require("avi.ide")
 local names = require("avi.names")
 local spotlight = require("avi.spotlight")
 local tmux = require("avi.tmux")
@@ -277,7 +278,7 @@ local function refresh_git(workspace, with_pr)
         end
       end
       if workspace.archive_when_idle and workspace.managed and settings(workspace).auto_archive_merged then
-        local idle = true
+        local idle = not ide.busy(workspace.dir)
         for _, session in ipairs(sessions_of(workspace.id)) do
           if session.agent == "active" or #session.queue > 0 then idle = false end
         end
@@ -1168,9 +1169,27 @@ local function has_conversation(workspace)
   return false
 end
 
-local function teardown(workspace, force)
-  if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not force and git.is_dirty(workspace.dir) then
-    error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
+-- `params` are those of api.archive: `force` discards uncommitted changes, `abandon_ide`
+-- leaves an IDE behind that does not answer.
+local function teardown(workspace, params)
+  local function refuse_changes()
+    if workspace.managed and workspace.dir and vim.uv.fs_stat(workspace.dir) and not params.force and git.is_dirty(workspace.dir) then
+      error({ avi = "The worktree has uncommitted changes.", dirty = true }, 0)
+    end
+  end
+  refuse_changes()
+  -- While the directory exists, as the address comes from its real path. The UI has
+  -- asked about unsaved files by now; what turned up since then is not dropped.
+  -- Without a worktree of its own, the IDE there is the main checkout's.
+  local address = workspace.managed and workspace.dir and ide.address(workspace.dir)
+  if address and vim.uv.fs_stat(address) then
+    local gone, stays = ide.stop(address, {})
+    if stays == "shown" then fail("The workspace's IDE is on another screen.") end
+    if stays == "unsaved" then fail("The workspace's IDE has unsaved files.") end
+    if not gone and not params.abandon_ide then
+      fail(stays and "The workspace's IDE is not answering." or "The workspace's IDE is still stopping.")
+    end
+    refuse_changes() -- it can write files as it quits
   end
   local spotlighted = workspace.repository and state.spotlights and state.spotlights[workspace.repository]
   if spotlighted and spotlighted.workspace == workspace.id then
@@ -1215,7 +1234,7 @@ function api.archive(params)
   if workspace.archived_at then return true end
   if workspace.status == "preparing" then fail("The workspace is still being prepared.") end
   local keep = has_conversation(workspace)
-  teardown(workspace, params.force)
+  teardown(workspace, params)
   if keep then
     workspace.archived_at = os.time()
   else
@@ -1228,7 +1247,7 @@ end
 function api.delete(params)
   local workspace = get_workspace(params.workspace)
   if workspace.status == "preparing" then fail("The workspace is still being prepared.") end
-  if not workspace.archived_at then teardown(workspace, params.force) end
+  if not workspace.archived_at then teardown(workspace, params) end
   delete_workspace(workspace)
   touch()
   return true

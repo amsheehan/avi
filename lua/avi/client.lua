@@ -22,13 +22,8 @@ local real = {} -- id of a stand-in -> the id of what it stood for
 local in_process = vim.env.AVI_INPROCESS == "1"
 
 local function socket_path()
-  local uid = vim.uv.os_get_passwd().uid
-  local directory = "/tmp/avi-" .. uid
-  vim.uv.fs_mkdir(directory, 448)
-  local stat = vim.uv.fs_lstat(directory)
-  if not stat or stat.type ~= "directory" or stat.uid ~= uid or bit.band(stat.mode, 63) ~= 0 then
-    return nil, "avi needs a private socket directory at " .. directory
-  end
+  local directory, err = util.socket_dir()
+  if not directory then return nil, err end
   return directory .. "/" .. vim.fn.sha256(util.state_dir()):sub(1, 24) .. ".sock"
 end
 

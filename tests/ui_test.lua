@@ -62,6 +62,14 @@ local function to_row(test)
 end
 local function to_heading() to_row(function(row) return row.project end) end
 local function session(id) return client.state.sessions[id] end
+-- Collect what avi would open in the IDE. tests/ide_test.lua opens it for real,
+-- which needs a terminal.
+local function opened_in_ide()
+  local switch, opened = avi.ide, {}
+  t.defer(function() avi.ide = switch end)
+  avi.ide = function(options) opened[#opened + 1] = options end
+  return opened
+end
 local function type_prompt(text)
   local view = chat.active()
   vim.api.nvim_buf_set_lines(view.composer, 0, -1, false, vim.split(text, "\n"))
@@ -520,6 +528,56 @@ function T.sidebar_groups_sorts_and_navigates()
   t.match("└ ✓ ECHO tab", sidebar_text())
 end
 
+function T.attention_counts_workspaces_that_need_you_by_project()
+  local repo = setup()
+  t.eq({}, sidebar.attention())
+  local beta = client.call("project_create", { directory = t.repo(), name = "beta" }).project
+  local alpha = client.call("project_create", { directory = repo, name = "Alpha" }).project
+  -- A workspace is done once its session is as given.
+  local function start(project, text, agent, unread)
+    local started = client.call("start", { project = project, text = text, worktree = false })
+    t.wait(function()
+      local one = session(started.session)
+      return one and (agent == "asks" and #one.requests == 1 or one.agent == agent)
+    end, 10000, text .. " did not get there")
+    client.call("session_update", { session = started.session, fields = { unread = unread } })
+    client.poll()
+    return started
+  end
+  start(alpha, "ASK", "asks", false)
+  local finished = start(alpha, "ECHO finished", "done", true)
+  local failed = start(beta, "FAIL", "failed", false)
+  start(beta, "ECHO idle", "done", false)
+  t.eq({ { name = "Alpha", count = 2 }, { name = "beta", count = 1 } }, sidebar.attention())
+  -- Two unread sessions are still one workspace.
+  local tab = client.call("session_create", { workspace = finished.workspace, text = "ECHO tab" })
+  t.wait(function() return session(tab.session) and session(tab.session).agent == "done" end)
+  t.eq({ { name = "Alpha", count = 2 }, { name = "beta", count = 1 } }, sidebar.attention())
+  t.ok(client.call("archive", { workspace = failed.workspace, force = true }))
+  client.poll()
+  t.ok(client.state.workspaces[failed.workspace].archived_at)
+  t.eq({ { name = "Alpha", count = 2 } }, sidebar.attention())
+end
+
+function T.attention_counts_chats_by_agent()
+  setup()
+  local function start(text, agent, unread)
+    local id = client.call("start", { chat = true, provider = "claude", text = text }).session
+    t.wait(function()
+      local one = session(id)
+      return one and (agent == "asks" and #one.requests == 1 or one.agent == agent)
+    end, 10000, text .. " did not get there")
+    client.call("session_update", { session = id, fields = { unread = unread } })
+    client.poll()
+  end
+  start("ECHO read", "done", false)
+  start("FAIL", "failed", false) -- its row does not show this either
+  t.eq({}, sidebar.attention())
+  start("ASK", "asks", false)
+  start("ECHO unread", "done", true)
+  t.eq({ { name = "Claude", count = 2 } }, sidebar.attention())
+end
+
 -- Put the sidebar cursor on a session's row, in the pinned list or under its workspace.
 local function sidebar_cursor(id, pinned)
   vim.api.nvim_set_current_win(sidebar.window)
@@ -764,9 +822,9 @@ function T.changes_view_lists_files_and_drives_git()
   -- Enter on a diff line opens the file at that line.
   avi.changes()
   diff_cursor(view, "src/app.lua", "return a")
+  local opened = opened_in_ide()
   keys("<CR>")
-  t.match("src/app.lua$", vim.api.nvim_buf_get_name(0))
-  t.eq(2, vim.api.nvim_win_get_cursor(0)[1])
+  t.eq({ { directory = workspace.dir, file = workspace.dir .. "/src/app.lua", line = 2 } }, opened)
   t.eq(nil, view.tree_window, "opening a file closes the float")
 end
 
@@ -946,10 +1004,10 @@ function T.explore_pane_finds_files_and_text_and_opens_the_match()
     "a capital letter makes the search case-sensitive")
   query(pane, "Needle")
   t.wait(function() return buffer_text(pane.list):find("other.lua:3", 1, true) end)
+  local opened = opened_in_ide()
   keys("<CR>")
-  t.wait(function() return vim.api.nvim_buf_get_name(0):find("src/other.lua", 1, true) end, 3000, "Enter opens the file")
-  t.eq(3, vim.api.nvim_win_get_cursor(0)[1], "at the matching line")
-  t.eq("", vim.api.nvim_win_get_config(0).relative, "in the main window")
+  t.wait(function() return #opened > 0 end, 3000, "Enter opens the file")
+  t.eq({ { directory = repo, file = repo .. "/src/other.lua", line = 3 } }, opened, "at the matching line")
 end
 
 function T.cancelling_the_command_palette_returns_to_where_you_were()
@@ -1813,7 +1871,7 @@ function T.sending_from_insert_mode_returns_to_normal_mode()
 end
 
 function T.avi_opens_on_a_welcome_screen_with_working_keys()
-  setup()
+  local repo = setup()
   vim.wait(50)
   local _, main = unpack(vim.api.nvim_tabpage_list_wins(0))
   t.eq(main, vim.api.nvim_get_current_win(), "the welcome screen has focus")
@@ -1821,8 +1879,9 @@ function T.avi_opens_on_a_welcome_screen_with_working_keys()
   for _, label in ipairs({ "New session", "New project", "Projects", "Recent sessions", "Find text", "Configuration", "Quit" }) do
     t.match(label, text)
   end
+  local opened = opened_in_ide()
   keys("c")
-  t.eq(vim.env.AVI_CONFIG, vim.api.nvim_buf_get_name(0), "c opens the configuration file")
+  t.eq({ { directory = repo, file = vim.env.AVI_CONFIG } }, opened, "c opens the configuration file")
   avi.new_session()
   send("ECHO a")
   local id = active_id()
@@ -1857,7 +1916,7 @@ function T.the_first_prompt_is_pinned_to_the_top_of_the_transcript()
   local window = chat.windows()
   t.eq(vim.fn.screenpos(window, vim.fn.line("w0", window), 1).row, vim.fn.win_screenpos(chat._pin_window())[1],
     "the pin sits on the first line under the header")
-  avi.edit(vim.env.AVI_WORKSPACE .. "/src/app.lua")
+  vim.api.nvim_win_set_buf(window, vim.api.nvim_create_buf(false, true))
   t.wait(function() return chat._pin() == nil end, 3000, "it is hidden while another view covers the transcript")
   chat.restore()
   t.wait(function() return chat._pin() end, 3000, "and comes back with the conversation")
