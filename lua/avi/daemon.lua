@@ -402,6 +402,7 @@ local function runtime_for(session)
   end
   function hooks.session(patch)
     if patch.tool_session_id ~= nil then session.tool_session_id = patch.tool_session_id or nil end
+    if patch.codex_instructions ~= nil then session.codex_instructions = patch.codex_instructions or nil end
     if patch.mode then session.mode = patch.mode end
     if patch.usage then session.usage = patch.usage end
     if patch.usage_delta then
@@ -488,10 +489,10 @@ local function start_turn(session, message, is_retry)
   local told = session.instructions
   session.instructions = common.instructions({
     autosave = workspace.managed and session.autosave or nil, base = workspace.managed and workspace.base or nil,
-    browser = browser.available() and browser.instructions(browser.name(workspace.id)) or nil,
+    browser = browser.instructions(workspace.id),
   })
   if told and told ~= session.instructions then
-    -- An agent that stays open between turns (Codex) reads them only when it starts.
+    -- Reopen to set the thread's instructions for future context rebuilds.
     runtime:close()
     runtimes[session.id] = nil
     runtime = runtime_for(session)
@@ -1101,6 +1102,12 @@ function api.dev(params)
   end
   touch()
   return true
+end
+
+function api.browser_open(params)
+  local workspace = get_workspace(params.workspace)
+  local ok, message = browser.open(browser.name(workspace.id), params.url or (workspace.dev and workspace.dev.url))
+  return { opened = ok, message = message }
 end
 
 -- Show this workspace's commits in the repository's main checkout, or stop

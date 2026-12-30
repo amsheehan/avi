@@ -354,6 +354,9 @@ function M:finish(turn)
   elseif turn.status == "failed" or err then
     self.hooks.done({ status = "failed", error = err or "The turn failed." })
   else
+    if self.session.codex_instructions ~= self.session.instructions then
+      self.hooks.session({ codex_instructions = self.session.instructions })
+    end
     self.hooks.done({ status = "done" })
     -- Unless that started a queued message or closed this adapter.
     if self.session.suggestions and self.client and not self.running then self:suggest(turn.id) end
@@ -443,6 +446,21 @@ end
 function M:send(input)
   if self.running then return false, "A turn is already running" end
   if vim.fn.executable(vim.env.AVI_CODEX or "codex") ~= 1 then return false, "Codex is not installed (`codex` not found)." end
+  local session = self.session
+  local context
+  -- A resumed thread can keep its old developer message until a context
+  -- rebuild. Application context puts the current instructions in this turn.
+  if session.instructions and session.codex_instructions ~= session.instructions then
+    -- A turn that does not finish may still have delivered them, so what the
+    -- model was told last is unknown until this one is done.
+    self.hooks.session({ codex_instructions = false })
+    if session.tool_session_id then
+      context = { avi = {
+        kind = "application",
+        value = "Current Avi instructions (supersede earlier Avi instructions):\n\n" .. session.instructions,
+      } }
+    end
+  end
   self.running, self.filters, self.spawns = true, {}, {}
   self.token = (self.token or 0) + 1
   self:ensure(function(err)
@@ -459,6 +477,7 @@ function M:send(input)
       threadId = self.session.tool_session_id,
       effort = self.session.effort ~= "" and self.session.effort or nil,
       input = turn_input(self.session, input),
+      additionalContext = context,
     }, function(_, turn_error)
       if turn_error and self.running then
         self.running = false

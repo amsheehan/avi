@@ -442,6 +442,7 @@ end
 
 function T.sessions_are_told_about_the_shared_browser_when_kb_is_installed()
   local fake = setup({})
+  t.stub_os("Darwin")
   local function prompt()
     local all = invocations(fake)
     local args = all[#all].args
@@ -1162,6 +1163,13 @@ function T.cli_writes_to_stdout()
     return vim.system({ root .. "/avi", ... }, { cwd = repo, env = env, text = true }):wait(30000)
   end
   t.defer(function() avi("stop") end)
+  local early = avi("browser", "finch")
+  t.eq(1, early.code)
+  t.match("cannot be reached", early.stderr, "avi browser never starts the background process")
+  -- A sandbox refuses Neovim its log; the fallback is a file an agent would commit.
+  vim.system({ root .. "/avi", "browser", "finch" }, { cwd = repo, text = true,
+    env = vim.tbl_extend("force", env, { XDG_STATE_HOME = "/dev/null", NVIM_LOG_FILE = "" }) }):wait(30000)
+  t.eq(nil, vim.uv.fs_stat(repo .. "/nvim.log"), "avi browser leaves no log in the workspace")
   local started = avi("new", "ECHO", "hi")
   t.eq(0, started.code, started.stderr)
   t.match("started", started.stdout, "avi new must report on stdout")

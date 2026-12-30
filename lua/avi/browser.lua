@@ -2,6 +2,7 @@
 -- sees in a Ghostty window of its own and the agent drives with `kb ctl`.
 local util = require("avi.util")
 local M = {}
+local launching = {}
 
 local function kb() return vim.env.AVI_KB or "kb" end
 
@@ -29,20 +30,40 @@ function M.open(name, url)
   if not M.available() then
     return false, "The shared browser needs kittybrowser. Install it with: brew install graiz/tap/kittybrowser"
   end
-  if running(name) then return false, "The shared browser is already open." end
+  if url and not url:match("^https?://") then
+    return false, "The address must start with http:// or https://, not: " .. url
+  end
+  if running(name) then
+    launching[name] = nil
+    return false, "The shared browser is already open."
+  end
+  if launching[name] then return false, "The shared browser is opening." end
+  local launch = {}
+  launching[name] = launch
+  local function clear()
+    if launching[name] == launch then launching[name] = nil end
+  end
   local result = util.exec(M.window_command(name, url))
-  if not result.ok then return false, "Could not open a Ghostty window: " .. vim.trim(result.stderr) end
+  if not result.ok then
+    clear()
+    return false, "Could not open a Ghostty window: " .. vim.trim(result.stderr)
+  end
+  -- macOS open returns before kb can answer status.
+  vim.defer_fn(clear, 3000)
   return true
 end
 
 -- What a session is told, as part of its standing instructions.
-function M.instructions(name)
+function M.instructions(workspace_id)
+  if vim.uv.os_uname().sysname ~= "Darwin" or not M.available() then return nil end
+  local name = M.name(workspace_id)
+  local command = vim.fn.shellescape(vim.env.AVI_ROOT .. "/avi") .. " browser " .. vim.fn.shellescape(workspace_id)
   return ("A shared browser: you and the user can look at the same web page. It is kittybrowser, and this workspace's is named %s. "
     .. "The user sees it in a window of its own; you drive it from the shell with `kb ctl -i %s <command>`: `open <url>`, `text`, "
     .. "`find <text>`, `click <selector>`, `type <selector> <text>`, `screenshot --out <file>`, `console`. `kb ctl --help` lists the rest. "
     .. "If it is not running, open its window with: `%s <url>`. "
     .. "Use it when the user refers to a page you should both see, or to show them one; it is not for reading the web in general.")
-    :format(name, name, table.concat(M.window_command(name), " "))
+    :format(name, name, command)
 end
 
 -- A workspace is gone for good: stop its browser and remove its logins, so

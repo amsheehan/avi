@@ -4,7 +4,9 @@ root=$(CDPATH='' cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 export AVI_ROOT="$root"
 export AVI_WORKSPACE="$PWD"
 case "${1:-}" in
-  new|ls|stop|cloud|help|--help|-h)
+  new|ls|stop|browser|cloud|help|--help|-h)
+    # In an agent's sandbox Neovim's log would land in the current folder.
+    [ "$1" != browser ] || export NVIM_LOG_FILE=/dev/null
     exec nvim --headless -u NONE -i NONE -l "$root/lua/avi/cli.lua" "$@" ;;
   test)
     exec nvim --headless -u NONE -i NONE -l "$root/tests/run.lua" ;;

@@ -8,7 +8,6 @@ local chat = require("avi.ui.chat")
 local chats = require("avi.ui.chats")
 local client = require("avi.client")
 local command_key = require("avi.command_key")
-local browser = require("avi.browser")
 local cloud = require("avi.cloud")
 local config = require("avi.config")
 local dot = require("avi.ui.dot")
@@ -547,8 +546,8 @@ end
 function M.browser(workspace_id)
   local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
   if not workspace then return vim.notify("Select a workspace first.") end
-  local ok, why = browser.open(browser.name(workspace.id), workspace.dev and workspace.dev.url)
-  if not ok then vim.notify(why) end
+  local result = call("browser_open", { workspace = workspace.id })
+  if result and result.message then vim.notify(result.message) end
 end
 
 local spotlight

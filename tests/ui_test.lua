@@ -2270,9 +2270,24 @@ end
 
 function T.O_opens_the_workspaces_browser_on_the_dev_servers_url()
   local workspace, dir = browser_setup()
-  workspace.dev = { status = "running", port = 4000, url = "http://localhost:4000" }
+  daemon._state().workspaces[workspace.id].dev = { status = "running", port = 4000, url = "http://localhost:4000" }
   keys("O")
   t.match("%-%-name avi%-" .. vim.pesc(workspace.id) .. " http://localhost:4000\n$", t.read(dir .. "/open.log"))
+end
+
+function T.O_shares_the_startup_check_with_agent_window_requests()
+  local workspace, dir = browser_setup()
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+
+  local result = assert(client.call("browser_open", { workspace = workspace.id, url = "https://example.com" }))
+  t.eq(true, result.opened)
+  local opened = t.read(dir .. "/open.log")
+  t.match("https://example%.com\n$", opened)
+  keys("O")
+  t.eq("The shared browser is opening.", messages[1])
+  t.eq(opened, t.read(dir .. "/open.log"))
 end
 
 function T.O_works_without_a_dev_server_and_says_when_kb_is_missing()

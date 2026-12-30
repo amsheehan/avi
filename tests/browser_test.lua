@@ -33,29 +33,52 @@ function T.open_starts_a_window_once()
   local dir = setup()
   t.eq(true, (browser.open("avi-finch", "http://localhost:3000")))
   t.match("%-na Ghostty %-%-args %-e .*kb %-%-name avi%-finch http://localhost:3000", t.read(dir .. "/open.log"))
-  t.write(dir .. "/running-avi-finch", "")
+  local first_launch = t.read(dir .. "/open.log")
   local ok, why = browser.open("avi-finch")
+  t.eq(false, ok, "a second request arrives before kb answers status")
+  t.eq("The shared browser is opening.", why)
+  t.eq(first_launch, t.read(dir .. "/open.log"), "Ghostty was launched only once")
+  t.eq(true, (browser.open("avi-lark")), "another workspace can open its own window")
+
+  t.write(dir .. "/running-avi-finch", "")
+  ok, why = browser.open("avi-finch")
   t.eq(false, ok)
   t.eq("The shared browser is already open.", why)
+  os.remove(dir .. "/running-avi-finch")
+  t.eq(true, (browser.open("avi-finch")), "once kb has run and quit it can be opened again")
 end
 
 function T.open_says_what_is_missing()
   setup()
   vim.env.FAKE_OPEN_EXIT = "1"
-  local ok, why = browser.open("avi-finch")
+  local ok, why = browser.open("avi-wren")
   t.eq(false, ok)
   t.match("Could not open a Ghostty window: Unable to find application", why)
+  vim.env.FAKE_OPEN_EXIT = "0"
+  t.eq(true, (browser.open("avi-wren")), "a failed open can be retried immediately")
   vim.env.AVI_KB = "/nonexistent/kb"
-  ok, why = browser.open("avi-finch")
+  ok, why = browser.open("avi-wren")
   t.eq(false, ok)
   t.eq("The shared browser needs kittybrowser. Install it with: brew install graiz/tap/kittybrowser", why)
 end
 
+function T.open_refuses_an_address_it_would_not_pass_on()
+  local dir = setup()
+  for _, url in ipairs({ "localhost:3000", "/tmp/report.html" }) do
+    local ok, why = browser.open("avi-robin", url)
+    t.eq(false, ok)
+    t.match("must start with http", why)
+  end
+  t.eq(nil, vim.uv.fs_stat(dir .. "/open.log"), "no window opens without the page")
+end
+
 function T.the_agent_is_told_the_name_and_how_to_open_the_window()
   setup()
-  local text = browser.instructions("avi-finch")
+  t.stub_os("Darwin")
+  local text = browser.instructions("finch")
   t.match("kb ctl %-i avi%-finch", text)
-  t.match("%-na Ghostty %-%-args %-e .*kb %-%-name avi%-finch", text)
+  local command = vim.fn.shellescape(vim.env.AVI_ROOT .. "/avi") .. " browser " .. vim.fn.shellescape("finch")
+  t.ok(text:find(command .. " <url>", 1, true), "agents use the same launcher as O")
 end
 
 function T.forget_stops_the_browser_and_removes_its_logins()
