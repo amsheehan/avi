@@ -336,7 +336,10 @@ end
 function M.draw(prefer)
   if not M.buffer or not vim.api.nvim_buf_is_valid(M.buffer) then return end
   local state = client.state
-  local previous = M.current()
+  local previous_view = vim.api.nvim_win_is_valid(M.window) and vim.api.nvim_win_call(M.window, vim.fn.winsaveview)
+  local previous_row = previous_view and previous_view.lnum
+  local previous = rows[previous_row]
+  local was_drawn = next(rows) ~= nil
   -- A session opened from the pinned list keeps the cursor there.
   if previous and previous.pinned and previous.session == prefer and not selected_agent then prefer = nil end
   -- Every project is listed, with or without workspaces.
@@ -584,7 +587,10 @@ function M.draw(prefer)
   end
   if not vim.api.nvim_win_is_valid(M.window) then return end
   local target = cursor_row
-  if not target and previous then
+  if not target and was_drawn and previous_row and previous_row <= #lines
+      and (same(rows[previous_row], previous) or (not rows[previous_row] and not previous)) then
+    target = previous_row
+  elseif not target and previous then
     for row = 1, #lines do
       if same(rows[row], previous) then
         target = row
@@ -601,7 +607,11 @@ function M.draw(prefer)
       if rows[row] and rows[row].workspace then target = row end
     end
   end
-  if target then vim.api.nvim_win_set_cursor(M.window, { math.min(target, #lines), 0 }) end
+  if target and target == previous_row and not cursor_row then
+    vim.api.nvim_win_call(M.window, function() vim.fn.winrestview(previous_view) end)
+  elseif target then
+    vim.api.nvim_win_set_cursor(M.window, { target, 0 })
+  end
   update_cursor()
   draw_numbers()
 end

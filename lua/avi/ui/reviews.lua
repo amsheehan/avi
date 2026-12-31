@@ -11,11 +11,13 @@ local headings = {
 }
 local check_marks = { passing = { "✓", "AviOk" }, failing = { "✗", "AviError" }, pending = { "●", "AviInfo" } }
 local footer = "Enter review · o open in browser · r refresh"
+local namespace = vim.api.nvim_create_namespace("avi-review-spinners")
+local group = vim.api.nvim_create_augroup("avi-review-list", { clear = true })
 
 local list    -- the open picker
 local reply   -- what the background process said last
 local actions
-local turning -- whether a mark in the list is a spinner
+local spinners, frame = {}, nil
 local pending -- what the review that is starting in the background was started with
 
 local function is_open() return list ~= nil and vim.api.nvim_win_is_valid(list.window) end
@@ -52,8 +54,8 @@ local function mark_of(pr)
   local starting = pending and pending.repo == pr.repo and pending.number == pr.number
   local status = (starting or pr.stage and pr.stage ~= "asking") and "active" or pr.status
   if not status then return " " end
-  turning = turning or status == "active" or status == "preparing"
-  return sidebar.icon(status)
+  if status == "active" or status == "preparing" then return "◌", true end
+  return sidebar.icon(status), false
 end
 
 -- The row of a pull request, `width` columns wide, and its highlights. The
@@ -64,7 +66,8 @@ local function label(pr, mine, reference_width, width)
     if group and pr.project then marks[#marks + 1] = { #text, #text + #piece, group } end
     text = text .. piece
   end
-  add(mark_of(pr))
+  local icon, turning = mark_of(pr)
+  add(icon)
   add(" " .. pad(reference(pr), reference_width) .. "  ")
   local about = notes(pr, mine)
   local room = width - columns(text) - 9 -- the checks and the age
@@ -77,7 +80,7 @@ local function label(pr, mine, reference_width, width)
   local age = sidebar.ago(pr.updated_at)
   add(string.rep(" ", 6 - columns(age)) .. age, "AviDim")
   if not pr.project then marks = { { 0, #text, "AviDim" } } end
-  return text, marks
+  return text, marks, turning
 end
 
 -- `text` in lines of at most `width` columns, broken between words.
@@ -101,7 +104,6 @@ local function items()
   local room = picker.max_width() - 4
   local found, reference_width, width = {}, 0, columns(footer) + 2
   local function say(text, group) found[#found + 1] = { text = text, marks = { { 0, #text, group } } } end
-  turning = false
   if reply.problem and not reply.loading then
     for _, line in ipairs(wrapped(reply.problem, room)) do say(line, "AviWarn") end
   end
@@ -121,8 +123,13 @@ local function items()
     end
   end
   width = math.min(width, room)
-  for _, item in ipairs(found) do
-    if item.pr then item.text, item.marks = label(item.pr, item.mine, reference_width, width) end
+  spinners, frame = {}, nil
+  for row, item in ipairs(found) do
+    if item.pr then
+      local turning
+      item.text, item.marks, turning = label(item.pr, item.mine, reference_width, width)
+      if turning then spinners[row - 1] = item.pr.project == nil end
+    end
   end
   if #found == 0 then say(reply.loading and "Loading…" or "No open pull requests.", "AviDim") end
   return found
@@ -136,12 +143,20 @@ end
 
 local function ask(params)
   local found, problem = client.call("reviews", params)
-  reply = found or { groups = {}, problem = problem }
+  found = found or { groups = {}, problem = problem }
+  if vim.deep_equal(reply, found) then return false end
+  reply = found
+  return true
 end
 
 local function draw()
-  if is_open() then list.update(items(), title()) end
+  if not is_open() then return end
+  vim.api.nvim_buf_clear_namespace(list.buffer, namespace, 0, -1)
+  list.update(items(), title())
+  M.tick()
 end
+
+vim.api.nvim_create_autocmd("VimResized", { group = group, callback = draw })
 
 -- What a review is refused for unless the user agrees: the flag of the
 -- failure, the question, and the parameter that says yes.
@@ -216,17 +231,28 @@ function M.open(given)
       end,
     },
   })
+  M.tick()
 end
 
 function M.on_state()
   if pending then check_pending() end
   if not is_open() then return end
-  ask()
-  draw()
+  if ask() then draw() end
 end
 
 function M.tick()
-  if turning and motion.enabled then draw() end
+  if not is_open() or not next(spinners) then return end
+  local icon = motion.enabled and motion.frame(motion.spinner, 120) or nil
+  if frame == icon then return end
+  frame = icon
+  vim.api.nvim_buf_clear_namespace(list.buffer, namespace, 0, -1)
+  if not icon then return end
+  for row, dim in pairs(spinners) do
+    -- The picker indents selectable rows by two spaces.
+    vim.api.nvim_buf_set_extmark(list.buffer, namespace, row, 2, {
+      virt_text = { { icon, dim and "AviDim" or nil } }, virt_text_pos = "overlay", hl_mode = "combine",
+    })
+  end
 end
 
 return M
