@@ -570,6 +570,49 @@ function T.modes_and_permissions_become_cli_flags_and_prefixes()
   t.match("PROMPT%[ECHO again%]", last_text(started.session))
 end
 
+function T.sessions_are_told_about_the_shared_browser_when_kb_is_installed()
+  local fake = setup({})
+  t.stub_os("Darwin")
+  local function prompt()
+    local all = invocations(fake)
+    local args = all[#all].args
+    return args[vim.fn.index(args, "--append-system-prompt") + 2]
+  end
+  local first = call("start", { directory = t.repo(), text = "ECHO go" })
+  idle(first.session)
+  t.ok(not prompt():find("kb ctl", 1, true), "nothing without kb")
+
+  -- Installed while avi runs: the next turn knows.
+  vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
+  local before = #invocations(fake)
+  call("send", { session = first.session, text = "ECHO again" })
+  idle(first.session)
+  t.eq(before + 1, #invocations(fake))
+  t.match("kb ctl %-i avi%-" .. vim.pesc(session(first.session).workspace) .. " ", prompt())
+
+  -- Not only managed worktrees.
+  local plain = call("start", { directory = t.repo(), text = "ECHO go", worktree = false })
+  idle(plain.session)
+  t.match("kb ctl %-i avi%-", prompt())
+  t.match("avi%-title", prompt())
+  t.ok(not prompt():find("save your work", 1, true))
+end
+
+function T.deleting_a_workspace_removes_its_browsers_logins()
+  setup({})
+  local started = call("start", { directory = t.repo(), text = "ECHO go" })
+  idle(started.session)
+  local id = session(started.session).workspace
+  local profile = vim.env.AVI_KB_DIR .. "/profiles/avi-" .. id
+  vim.fn.mkdir(profile, "p")
+
+  call("archive", { workspace = id, force = true })
+  t.ok(workspace(id).archived_at, "it has a conversation, so it is kept")
+  t.ok(vim.uv.fs_stat(profile), "archiving keeps the logins: the workspace may come back")
+  call("delete", { workspace = id })
+  t.wait(function() return vim.uv.fs_stat(profile) == nil end, 2000, "the profile is still there")
+end
+
 function T.the_configured_model_is_not_given_to_another_agent()
   setup({ provider = "codex", model = "gpt-fake", effort = "medium" })
   local started = call("start", { directory = t.repo(), text = "ECHO q", provider = "claude" })
@@ -1435,6 +1478,13 @@ function T.cli_writes_to_stdout()
     return vim.system({ root .. "/avi", ... }, { cwd = repo, env = env, text = true }):wait(30000)
   end
   t.defer(function() avi("stop") end)
+  local early = avi("browser", "finch")
+  t.eq(1, early.code)
+  t.match("cannot be reached", early.stderr, "avi browser never starts the background process")
+  -- A sandbox refuses Neovim its log; the fallback is a file an agent would commit.
+  vim.system({ root .. "/avi", "browser", "finch" }, { cwd = repo, text = true,
+    env = vim.tbl_extend("force", env, { XDG_STATE_HOME = "/dev/null", NVIM_LOG_FILE = "" }) }):wait(30000)
+  t.eq(nil, vim.uv.fs_stat(repo .. "/nvim.log"), "avi browser leaves no log in the workspace")
   local started = avi("new", "ECHO", "hi")
   t.eq(0, started.code, started.stderr)
   t.match("started", started.stdout, "avi new must report on stdout")

@@ -3299,4 +3299,68 @@ function T.the_list_closes_when_the_user_goes_elsewhere()
   t.eq(asked, #calls.reviews, "a closed list asks for nothing")
 end
 
+-- A session, the sidebar cursor on it, and where the stand-ins log.
+local function browser_setup()
+  setup()
+  local dir = t.tmp()
+  vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
+  vim.env.AVI_OPEN = vim.env.AVI_ROOT .. "/tests/bin/open"
+  vim.env.FAKE_KB_DIR = dir
+  vim.api.nvim_set_current_win(sidebar.window)
+  keys("n")
+  send("hello")
+  local id = active_id()
+  settled(id)
+  vim.api.nvim_set_current_win(sidebar.window)
+  return client.state.workspaces[session(id).workspace], dir
+end
+
+function T.O_opens_the_workspaces_browser_on_the_dev_servers_url()
+  local workspace, dir = browser_setup()
+  daemon._state().workspaces[workspace.id].dev = { status = "running", port = 4000, url = "http://localhost:4000" }
+  keys("O")
+  t.match("%-%-name avi%-" .. vim.pesc(workspace.id) .. " http://localhost:4000\n$", t.read(dir .. "/open.log"))
+end
+
+function T.O_shares_the_startup_check_with_agent_window_requests()
+  local workspace, dir = browser_setup()
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+
+  local result = assert(client.call("browser_open", { workspace = workspace.id, url = "https://example.com" }))
+  t.eq(true, result.opened)
+  local opened = t.read(dir .. "/open.log")
+  t.match("https://example%.com\n$", opened)
+  keys("O")
+  t.eq("The shared browser is opening.", messages[1])
+  t.eq(opened, t.read(dir .. "/open.log"))
+end
+
+function T.O_says_that_a_cloud_session_has_no_shared_browser()
+  local _, dir = browser_setup()
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  client.state.workspaces["finch@avi-x"] = { id = "finch@avi-x", cloud = "avi-x" }
+  require("avi").browser("finch@avi-x")
+  t.eq({ "The shared browser works only for sessions on this computer." }, messages)
+  t.eq(nil, vim.uv.fs_stat(dir .. "/open.log"))
+end
+
+function T.O_works_without_a_dev_server_and_says_when_kb_is_missing()
+  local workspace, dir = browser_setup()
+  local messages, notify = {}, vim.notify
+  vim.notify = function(message) messages[#messages + 1] = message end
+  t.defer(function() vim.notify = notify end)
+  keys("O")
+  t.match("%-%-name avi%-" .. vim.pesc(workspace.id) .. "\n$", t.read(dir .. "/open.log"))
+  t.eq({}, messages)
+
+  vim.env.AVI_KB = "/nonexistent/kb"
+  keys("O")
+  t.match("brew install graiz/tap/kittybrowser", messages[1])
+  t.eq(1, #vim.split(vim.trim(t.read(dir .. "/open.log")), "\n"), "no window without kb")
+end
+
 return T

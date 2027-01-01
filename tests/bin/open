@@ -1,0 +1,5 @@
+#!/bin/sh
+# A stand-in for macOS `open`: logs its arguments and exits $FAKE_OPEN_EXIT.
+printf '%s\n' "$*" >> "$FAKE_KB_DIR/open.log"
+[ "${FAKE_OPEN_EXIT:-0}" = 0 ] || echo "Unable to find application named 'Ghostty'" >&2
+exit "${FAKE_OPEN_EXIT:-0}"

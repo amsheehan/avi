@@ -10,8 +10,9 @@ many sessions side by side as you like.
 
 Requires Neovim 0.13 or newer, Git, and at least one of `claude`, `codex` or
 `agy` (Google's Antigravity CLI, which runs Gemini).
-tmux is needed only for terminals and Dot, and `gh` for pull request status and
-code review.
+tmux is needed only for terminals and Dot, `gh` for pull request status and
+code review, and [kittybrowser](https://github.com/graiz/kittybrowser) for the
+[shared browser](#the-shared-browser).
 
 ## Install
 
@@ -190,6 +191,7 @@ once the server accepts connections.
 | `d` | Changes: diff, commit, push. |
 | `p` | Pull request: create, open, merge. |
 | `s` / `o` | Dev server log (starts the server if needed) / open the preview. |
+| `O` | Open the [shared browser](#the-shared-browser), which the agent sees too. |
 | `S` | Spotlight: show the workspace's commits in your main checkout. |
 | `A` / `D` | Archive (stops everything and removes the worktree, keeps the conversation) / delete. On a heading, `D` deletes the project. |
 | `R` / `u` / `x` | Rename (on a heading, the project) / toggle unread / close one session. |
@@ -664,6 +666,33 @@ that pick their own port. At most three servers run at a time; the one you
 used least recently stops first. `s` shows the log, where `R` restarts and `S`
 stops the server.
 
+## The shared browser
+
+`O` opens a web page that you and the agent both look at, so that "this
+button" means the same thing to both of you. It needs
+[kittybrowser](https://github.com/graiz/kittybrowser), Chrome and
+[Ghostty](https://ghostty.org):
+
+```sh
+brew install graiz/tap/kittybrowser
+```
+
+The page opens in a Ghostty window of its own, live and clickable, on the dev
+server's URL when the workspace has one. `O` is also in the dev server's log
+and in the command palette; `o` still opens your ordinary browser. `Ctrl-Q` in
+the window closes it.
+
+When kittybrowser is installed, every agent is told about its workspace's
+browser. It reads and drives the same page from its shell (`kb ctl`), and can
+open the window by itself to show you something. Those are shell commands like
+any other and follow the session's permission level. Codex's sandbox cannot
+reach kittybrowser, so a Codex session below `auto` asks before each of them.
+
+Each workspace has a browser of its own, named `avi-<workspace>`. What you
+sign in to there stays signed in until the workspace is deleted; archiving
+keeps it. Anything that runs as you can drive pages you are signed in to in
+kittybrowser, so sign in there only to what you would let an agent use.
+
 ## Spotlight
 
 Some projects can only run one dev server (fixed ports, one database). For
@@ -771,9 +800,9 @@ not counted, so set a spend alert in Fly's billing page too.
 opens the browser. Attached files are copied to the machine. `Ctrl-\` in a cloud
 session opens a terminal over there; what you copy in it lands in your own
 clipboard if your terminal accepts OSC 52, as most do. Files open in avi's main
-window, where `:w` saves them on the machine. The [IDE](#ide-mode) and Spotlight
-only work for sessions on this computer. Commits stay on the machine until they
-are pushed.
+window, where `:w` saves them on the machine. The [IDE](#ide-mode), Spotlight and
+the [shared browser](#the-shared-browser) only work for sessions on this
+computer. Commits stay on the machine until they are pushed.
 
 **The icon** comes from [Nerd Fonts](https://www.nerdfonts.com), which Ghostty,
 kitty and WezTerm have built in. If you see an empty box, use a patched font or

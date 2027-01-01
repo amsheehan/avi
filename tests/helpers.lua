@@ -8,9 +8,19 @@ function M.reset()
   vim.env.AVI_STATE_DIR = dir .. "/state"
   vim.env.AVI_CONFIG = dir .. "/config.json"
   vim.env.AVI_WORKTREES_DIR = nil
+  -- No test sees a kittybrowser unless it points these at the stand-ins.
+  vim.env.AVI_KB, vim.env.AVI_OPEN = "/nonexistent/kb", nil
+  -- Deleting a test workspace must not remove a real browser's logins.
+  vim.env.AVI_KB_DIR = dir .. "/kittybrowser"
 end
 
 function M.defer(fn) table.insert(cleanups, 1, fn) end
+
+function M.stub_os(name)
+  local os_uname = vim.uv.os_uname
+  vim.uv.os_uname = function() return vim.tbl_extend("force", os_uname(), { sysname = name }) end
+  M.defer(function() vim.uv.os_uname = os_uname end)
+end
 
 function M.cleanup()
   for _, fn in ipairs(cleanups) do pcall(fn) end

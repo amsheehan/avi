@@ -856,6 +856,7 @@ local function dev_view(workspace)
     map("R", function() later("Restarting the dev server…", "dev", { workspace = id, action = "restart" }) end)
     map("S", function() later("Stopping the dev server…", "dev", { workspace = id, action = "stop" }) end)
     map("o", function() M.preview(id) end)
+    map("O", function() M.browser(id) end)
     map("q", function() chat.restore() end)
     map("gs", function() chat.restore() end)
     map("<C-]>", focus_sidebar)
@@ -894,6 +895,16 @@ function M.preview(workspace_id)
     if not here then return report(why) end
     vim.ui.open(scheme .. "://localhost:" .. here .. path)
   end)
+end
+
+-- The workspace's shared browser, in a Ghostty window: the page the agent
+-- sees too. It starts on the dev server's URL when there is one.
+function M.browser(workspace_id)
+  local workspace = workspace_id and client.state.workspaces[workspace_id] or current_workspace()
+  if not workspace then return vim.notify("Select a workspace first.") end
+  if workspace.cloud then return vim.notify("The shared browser works only for sessions on this computer.") end
+  local result = call("browser_open", { workspace = workspace.id })
+  if result and result.message then vim.notify(result.message) end
 end
 
 local spotlight
@@ -1198,6 +1209,7 @@ local help_lines = {
   "  p           pull request",
   "  s           dev server log",
   "  o           open the preview URL",
+  "  O           open the shared browser, which the agent sees too",
   "  S           spotlight: show the workspace's commits in your main checkout",
   "  A           archive",
   "  D           delete; on a project heading, the project (once it is empty)",
@@ -1440,6 +1452,7 @@ local function palette()
       if workspace then call("dev", { workspace = workspace.id, action = "stop" }) end
     end },
     { "Open preview in the browser", function() M.preview() end },
+    { "Open the shared browser", function() M.browser() end },
     { "Spotlight: show this workspace in the main checkout (toggle)", function() spotlight() end },
     { "Find a file in this workspace", function() M.explore("files") end },
     { "Find text in this workspace", function() M.explore("text") end },
@@ -1707,7 +1720,7 @@ function M.setup()
   local commands = {
     AviAgents = pick_agent,
     AviSessions = focus_sidebar, AviNew = function() M.new_session() end, AviAdd = function() M.new_tab() end,
-    AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviCommands = palette,
+    AviChanges = M.changes, AviDev = M.dev, AviPreview = function() M.preview() end, AviBrowser = function() M.browser() end, AviCommands = palette,
     AviHelp = help, AviFiles = function() M.explore("files") end, AviGrep = function() M.explore("text") end,
     AviTerminal = function() M.terminal() end, AviIde = function() M.ide() end,
     -- During a switch the demo would replace the transition, and the switch with it.
@@ -1773,6 +1786,7 @@ function M.setup()
   map("s", M.dev)
   map("gs", M.dev)
   map("o", function() M.preview() end)
+  map("O", function() M.browser() end)
   map("S", function() spotlight() end)
   map("f", function() M.explore("files") end)
   map("/", search_from_sidebar)

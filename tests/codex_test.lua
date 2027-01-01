@@ -38,6 +38,89 @@ local function last_text(id)
   return list[#list] and list[#list].text
 end
 
+function T.changed_instructions_reach_the_next_turn_of_a_live_thread()
+  local fake = setup()
+  t.stub_os("Darwin")
+  local id = call("start", { directory = t.repo(), text = "hi" }).session
+  idle(id)
+  call("send", { session = id, text = "ECHO same" })
+  idle(id)
+  t.eq(1, #vim.tbl_filter(function(entry) return entry["thread/start"] or entry["thread/resume"] end, log(fake)),
+    "unchanged instructions leave the thread alone")
+
+  -- kittybrowser is installed while the thread is open.
+  vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
+  call("send", { session = id, text = "ECHO again" })
+  idle(id)
+  local resumes = vim.tbl_filter(function(entry) return entry["thread/resume"] end, log(fake))
+  t.eq(1, #resumes)
+  t.match("kb ctl %-i avi%-", resumes[1]["thread/resume"].developerInstructions)
+
+  local function turns() return vim.tbl_filter(function(entry) return entry.turn end, log(fake)) end
+  local sent = turns()
+  t.eq(nil, sent[1].turn.additionalContext, "a fresh thread gets its instructions from thread/start")
+  t.eq(nil, sent[2].turn.additionalContext, "unchanged instructions need no update")
+  local context = t.ok(sent[3].turn.additionalContext, "resume parameters alone do not reach the model")
+  t.eq("application", context.avi.kind)
+  t.match("kb ctl %-i avi%-", context.avi.value)
+  t.eq("ECHO again", sent[3].text)
+
+  call("send", { session = id, text = "ECHO once more" })
+  idle(id)
+  t.eq(nil, turns()[4].turn.additionalContext, "a delivered update is not sent again")
+end
+
+function T.saved_threads_receive_instructions_even_if_avi_previously_sent_them_only_on_resume()
+  local fake = setup()
+  t.stub_os("Darwin")
+  vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
+  local id = call("start", { directory = t.repo(), text = "hi" }).session
+  idle(id)
+  session(id).codex_instructions = nil -- A session saved by an older Avi.
+  local thread_id = session(id).tool_session_id
+  daemon._reset()
+
+  call("send", { session = id, text = "FAIL" })
+  idle(id)
+  t.eq("failed", session(id).agent)
+  call("send", { session = id, text = "Try again" })
+  idle(id)
+  t.eq("done", session(id).agent)
+  t.eq(thread_id, session(id).tool_session_id)
+  local turns = vim.tbl_filter(function(entry) return entry.turn end, log(fake))
+  t.match("kb ctl %-i avi%-", turns[2].turn.additionalContext.avi.value)
+  t.eq(turns[2].turn.additionalContext, turns[3].turn.additionalContext, "retry an update after a failed turn")
+end
+
+function T.instructions_that_return_after_an_unfinished_turn_are_sent_again()
+  local fake = setup()
+  local id = call("start", { directory = t.repo(), text = "hi" }).session
+  idle(id)
+  call("session_update", { session = id, fields = { mode = "ask" } })
+  call("send", { session = id, text = "FAIL" })
+  idle(id)
+  t.eq("failed", session(id).agent)
+  call("session_update", { session = id, fields = { mode = "code" } })
+  call("send", { session = id, text = "ECHO back" })
+  idle(id)
+  local turns = vim.tbl_filter(function(entry) return entry.turn end, log(fake))
+  t.eq(nil, turns[2].turn.additionalContext.avi.value:find("save your work", 1, true))
+  local context = t.ok(turns[3].turn.additionalContext, "the failed turn may have replaced the first instructions")
+  t.match("save your work", context.avi.value)
+end
+
+function T.linux_threads_omit_the_shared_window_instructions_even_with_kb_installed()
+  local fake = setup()
+  t.stub_os("Linux")
+  vim.env.AVI_KB = vim.env.AVI_ROOT .. "/tests/bin/kb"
+  t.eq(1, vim.fn.executable(vim.env.AVI_KB))
+  local id = call("start", { directory = t.repo(), text = "hi" }).session
+  idle(id)
+  local instructions = log(fake)[1]["thread/start"].developerInstructions
+  t.match("avi%-title", instructions)
+  t.eq(nil, instructions:find("A shared browser", 1, true), "Linux has no shared Ghostty window")
+end
+
 function T.a_turn_streams_text_tools_todos_and_usage()
   local fake = setup()
   local started = call("start", { directory = t.repo(), text = "hi" })

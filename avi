@@ -3,6 +3,8 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 export AVI_ROOT="$root"
 export AVI_WORKSPACE="$PWD"
+# In an agent's sandbox Neovim's log would land in the current folder.
+[ "${1:-}" != browser ] || export NVIM_LOG_FILE=/dev/null
 # Stop here with a clear message: an older Neovim would only fail later with a confusing Lua error.
 # A missing nvim leaves the version empty.
 version=$(nvim --version 2>/dev/null | sed -n '1s/^NVIM v//p')
@@ -11,7 +13,7 @@ case $version in
   *) echo "avi needs Neovim 0.13 or newer; found ${version:-none}." >&2; exit 1 ;;
 esac
 case "${1:-}" in
-  new|ls|stop|cloud|bridge|help|--help|-h)
+  new|ls|stop|browser|cloud|bridge|help|--help|-h)
     exec nvim --headless -u NONE -i NONE -l "$root/lua/avi/cli.lua" "$@" ;;
   test)
     if [ ! -f "$root/tests/run.lua" ]; then

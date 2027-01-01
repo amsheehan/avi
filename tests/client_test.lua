@@ -2,6 +2,18 @@
 local t = require("helpers")
 local T = {}
 
+function T.attach_leaves_a_socket_it_cannot_connect_to()
+  local client = require("avi.client")
+  local path = "/tmp/avi-" .. vim.uv.os_get_passwd().uid .. "/"
+    .. vim.fn.sha256(vim.env.AVI_STATE_DIR):sub(1, 24) .. ".sock"
+  t.defer(function() os.remove(path) end)
+  t.eq(false, (client.attach()))
+  t.eq(nil, vim.uv.fs_stat(path), "no background process was started")
+  t.write(path, "") -- Refuses connections, like a live socket seen from a sandbox.
+  t.eq(false, (client.attach()))
+  t.ok(vim.uv.fs_stat(path), "the socket of a running process must survive")
+end
+
 function T.the_ui_recovers_after_the_background_process_exits()
   local client = require("avi.client")
   client._reset()

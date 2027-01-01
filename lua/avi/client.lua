@@ -303,6 +303,17 @@ function M.connect()
   return connected, why
 end
 
+-- Connect only to a process that is already running. An agent's sandbox can
+-- refuse the connection while that process is fine, so a failure here must
+-- not remove its socket or start another one.
+function M.attach()
+  if in_process then return true end
+  local path, err = socket_path()
+  if not path then return false, err end
+  if connect_channel(path) then return true end
+  return false, "The avi background process cannot be reached from here. Start avi, or run this outside the sandbox."
+end
+
 local function apply_transcript(id, update)
   local data = M.transcripts[id]
   if update.reset and data and update.run and vim.deep_equal(data.items, update.items) then

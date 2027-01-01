@@ -2,6 +2,7 @@
 -- message queues, worktree preparation, dev servers and pull request tracking
 -- all keep going while no UI is attached. UIs talk to it through M.call.
 local agents = require("avi.agents")
+local browser = require("avi.browser")
 local cloud = require("avi.cloud")
 local common = require("avi.provider.common")
 local config = require("avi.config")
@@ -457,6 +458,7 @@ local function runtime_for(session)
   end
   function hooks.session(patch)
     if patch.tool_session_id ~= nil then session.tool_session_id = patch.tool_session_id or nil end
+    if patch.codex_instructions ~= nil then session.codex_instructions = patch.codex_instructions or nil end
     if patch.mode then session.mode = patch.mode end
     if patch.usage then session.usage = patch.usage end
     if patch.usage_delta then
@@ -567,7 +569,17 @@ local function start_turn(session, message, is_retry)
       and loaded_settings.autosave or nil
     -- Codex may write there, and so plant a hook. avi makes no commits in someone else's code.
     session.git_dir = not workspace.untrusted and workspace.git_dir or nil
-    session.instructions = common.instructions({ autosave = session.autosave, base = workspace.base })
+  end
+  local told = session.instructions
+  session.instructions = common.instructions({
+    autosave = workspace.managed and session.autosave or nil, base = workspace.managed and workspace.base or nil,
+    browser = browser.instructions(workspace.id),
+  })
+  if told and told ~= session.instructions then
+    -- Reopen to set the thread's instructions for future context rebuilds.
+    runtime:close()
+    runtimes[session.id] = nil
+    runtime = runtime_for(session)
   end
   session.agent, session.started_at, session.error = "active", os.time(), nil
   session.interrupting, session.suggestion = nil, nil
@@ -1280,6 +1292,12 @@ function api.dev(params)
   return true
 end
 
+function api.browser_open(params)
+  local workspace = get_workspace(params.workspace)
+  local ok, message = browser.open(browser.name(workspace.id), params.url or (workspace.dev and workspace.dev.url))
+  return { opened = ok, message = message }
+end
+
 -- Show this workspace's commits in the repository's main checkout, or stop
 -- doing so if it is already the one shown.
 function api.spotlight(params)
@@ -1410,6 +1428,7 @@ end
 local function delete_workspace(workspace)
   for _, session in ipairs(sessions_of(workspace.id)) do forget_session(session) end
   state.workspaces[workspace.id] = nil
+  browser.forget(browser.name(workspace.id)) -- the id will be used again
 end
 
 -- Stop everything in a workspace and remove its worktree. The conversation is kept.

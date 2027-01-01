@@ -1,4 +1,4 @@
--- Non-interactive commands: avi new | ls | stop. Run with `nvim -l`.
+-- Non-interactive commands. Run with `nvim -l`.
 vim.opt.runtimepath:prepend(assert(vim.env.AVI_ROOT, "AVI_ROOT is not set"))
 local client = require("avi.client")
 local sidebar = require("avi.ui.sidebar")
@@ -25,6 +25,8 @@ Usage:
       --base <branch>         Base branch for the worktree
   avi ls                      List sessions
   avi stop                    Stop the background process and its dev servers
+  avi browser <workspace> [url]
+                              Open the workspace's shared browser
   avi cloud                   Set up this project's cloud machine (see the README)
       login [codex|claude|gemini|github]
                               Sign in on the machine
@@ -42,7 +44,9 @@ if command == "cloud" then
   require("avi.cloud_cli").run(vim.list_slice(arg, 2), say, die)
   os.exit(0)
 end
-local ok, err = client.connect()
+-- Agents run `browser`, possibly in a sandbox: it never starts the process.
+local connect = command == "browser" and client.attach or client.connect
+local ok, err = connect()
 if not ok then die(err) end
 
 if command == "bridge" then -- on a cloud machine, for the UI
@@ -92,6 +96,11 @@ elseif command == "ls" then
 elseif command == "stop" then
   client.call("shutdown")
   say("Stopped the avi background process.")
+elseif command == "browser" then
+  local workspace = arg[2] or die("Give a workspace ID, e.g. avi browser finch")
+  local result, open_error = client.call("browser_open", { workspace = workspace, url = arg[3] })
+  if not result then die(open_error) end
+  if not result.opened then die(result.message) end
 else
   io.stderr:write(usage)
   os.exit(64)
